@@ -135,6 +135,26 @@ elif [[ -e "$ci_vm_config" || -L "$ci_vm_config" ]]; then
   item "exists: $ci_vm_config — not managed for profile $profile (left as-is)"
 fi
 
+section "CI runner autostart (apply impact)"
+# When ci-runner-autostart is active (#656 part 2), apply places the launchd
+# user agent and its wrapper. launchd reads ~/Library/LaunchAgents at the
+# next login, so placing the plist installs the autostart; an existing file
+# at either path is replaced. Existence only; neither file is read here, and
+# nothing asks launchd. See docs/ci-runner-autostart.md.
+for ci_autostart_target in \
+  "$HOME/Library/LaunchAgents/local.dotfiles.ci-runner.plist" \
+  "$HOME/.config/dotfiles/ci-runner-autostart"; do
+  if module_active_for_profile "$profile" ci-runner-autostart; then
+    if [[ -e "$ci_autostart_target" || -L "$ci_autostart_target" ]]; then
+      warn "exists: $ci_autostart_target — apply (ci-runner-autostart) replaces it, so diff first (see docs/ci-runner-autostart.md)"
+    else
+      ok "absent: $ci_autostart_target (apply creates it; launchd starts the CI runner from the next login)"
+    fi
+  elif [[ -e "$ci_autostart_target" || -L "$ci_autostart_target" ]]; then
+    item "exists: $ci_autostart_target — not managed for profile $profile (left as-is)"
+  fi
+done
+
 section "agent-tools usage reader (apply impact)"
 # When agent-tools-usage-reader is active (#301), apply replaces
 # ~/.config/agent-tools/usage-reader.json with the managed version. agent-tools'

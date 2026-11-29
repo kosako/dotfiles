@@ -622,3 +622,16 @@ check_git_env_isolation() {
   fail "test failed: inherited Git environment escaped the fixture or changed parent HEAD/refs/index/config"
   return 1
 }
+
+# The ci VM's answers when it is guarded (Colima 0.10.3, measured
+# 2026-11-29): the guard's table as nft prints it in the VM, a mount table
+# without a host share, and the default route via the host gateway. doctor's
+# CI runner VM section (test-doctor.sh CV) and the autostart wrapper
+# (test-ci-runner-autostart.sh) read the VM with the same three commands and
+# must agree on these, so both tests take the answers from here.
+# shellcheck disable=SC2034  # used by the tests that source this file
+ci_vm_nft_measured="$(printf 'table inet dotfiles_ci_guard {\n\tchain forward {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n\t\tip daddr 192.168.5.2 drop\n\t\tmeta nfproto ipv6 drop\n\t}\n}')"
+# shellcheck disable=SC2034
+ci_vm_mount_healthy="$(printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw,nosuid,nodev,noexec,relatime)')"
+# shellcheck disable=SC2034
+ci_vm_route_healthy='default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3 metric 200 '

@@ -1,0 +1,284 @@
+#!/bin/bash
+# Managed by chezmoi from kosako/dotfiles (ci-runner-autostart module, #656).
+#
+# The login start of the CI self-hosted runner. launchd runs this from
+# ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist. It starts the ci VM
+# from the managed profile, confirms the VM is guarded, and only then execs
+# agent-tools' personal-ci-runner serve, so launchd's TERM reaches serve
+# itself. Whatever it cannot confirm stops it before serve (exit 1; launchd
+# starts it again after the plist's ThrottleInterval).
+#
+# Colima starts the VM even when the guard's provision script fails, and
+# nobody reads the start output here. So the guard is read back from the VM
+# with the same three reads and the same expected table as doctor's
+# "CI runner VM" section; keep the two equal (test-ci-runner-autostart.sh
+# feeds both the same answers). See docs/ci-runner-autostart.md.
+set -u
+
+profile=ci
+config="$HOME/.colima/$profile/colima.yaml"
+runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
+table=dotfiles_ci_guard
+log="$HOME/Library/Logs/dotfiles-ci-runner.log"
+
+# Append everything (this script's lines and serve's) to one log. When the
+# log cannot be opened, the output stays where launchd sends it (nowhere).
+if : >>"$log" 2>/dev/null; then
+  exec >>"$log" 2>&1
+fi
+
+say() {
+  printf '%s ci-runner-autostart: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"
+}
+
+# bounded_pl (perl: SECONDS OUT COMMAND...) — run COMMAND with a deadline
+# (bash 3.2 and macOS have no timeout(1)), so a hung read is a failure.
+# - Its stdout goes to the file OUT ("-": this script's own output, the
+#   log), never to a pipe: a grandchild that keeps a pipe open would hold a
+#   $(...) reader past any deadline (Codex review, PR #664).
+# - The timer stays in the perl parent: colima is a Go program and carries
+#   on through a SIGALRM of its own (measured: alarm then exec let
+#   `colima ssh -- sleep 20` run its 20s).
+# - COMMAND runs in a process group led by a holder process, which forks
+#   COMMAND, reports its exit status on a pipe and then stays, ignoring
+#   TERM, until the parent KILLs the group. The parent reaps the holder
+#   last, so the group's id (the holder's pid) cannot be taken by another
+#   group while the parent still signals it (Codex review, PR #664 rounds 3
+#   and 4). The signals are held over the forks, so none finds the group
+#   missing.
+# - At the deadline, or on TERM / INT / HUP, the group gets TERM, COMMAND 2s
+#   to end, then KILL; perl returns 124 or 143. After a read exits, what is
+#   left of its group gets TERM, then KILL 0.2s later: a grandchild that
+#   shrugs off TERM would otherwise outlive the read, and bootout would not
+#   stop it (AbandonProcessGroup). After the start exits only the holder
+#   goes; the start's group is left alone (the VM's hostagent detaches).
+# - The wait is cut into 0.1s selects that look at the signal mark again:
+#   perl runs a handler at its next safe point, so a signal that lands
+#   between the look at the mark and the select would not wake a long
+#   select (measured; Codex review, PR #664 round 5). A signal ends any
+#   wait within 0.1s.
+bounded_pl='
+    use POSIX ();
+    use Time::HiRes ();
+    my ($t, $out) = (shift @ARGV, shift @ARGV);
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
+    my $mask = POSIX::SigSet->new();
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $mask);
+    pipe(my $r, my $w) or exit 126;
+    my $h = fork();
+    exit 126 unless defined $h;
+    if ($h == 0) {
+      close($r);
+      $SIG{$_} = "DEFAULT" for qw(TERM INT HUP);
+      setpgrp(0, 0);
+      $SIG{TERM} = "IGNORE";
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $mask);
+      my $rc = 126;
+      my $c = fork();
+      if (defined $c && $c == 0) {
+        close($w);
+        $SIG{TERM} = "DEFAULT";
+        if ($out ne "-") { open(STDOUT, ">", $out) or POSIX::_exit(126); }
+        exec { $ARGV[0] } @ARGV;
+        POSIX::_exit(127);
+      }
+      while (defined $c) {
+        my $got = waitpid($c, 0);
+        if ($got == $c) { $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8; last; }
+        last if $got == -1 && !$!{EINTR};
+      }
+      syswrite($w, "$rc\n");
+      close($w);
+      select(undef, undef, undef, 3600) while 1;
+    }
+    close($w);
+    setpgrp($h, $h);
+    my $signalled = 0;
+    $SIG{$_} = sub { $signalled = 1 } for qw(TERM INT HUP);
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $mask);
+    my ($buf, $status) = ("", undef);
+    my $wait_status = sub {
+      my $until = shift;
+      while (!defined $status && !$signalled) {
+        my $left = $until - Time::HiRes::time();
+        last if $left <= 0;
+        my $rin = "";
+        vec($rin, fileno($r), 1) = 1;
+        my $rout;
+        my $n = select($rout = $rin, undef, undef, $left < 0.1 ? $left : 0.1);
+        next if $n <= 0;
+        my $got = sysread($r, $buf, 64, length $buf);
+        next if !defined $got && $!{EINTR};
+        last if !$got;
+        ($status) = $buf =~ /\A(\d+)\n/;
+      }
+    };
+    my $deadline = Time::HiRes::time() + $t;
+    $wait_status->($deadline);
+    my $code;
+    if ($signalled) { $code = 143; }
+    elsif (!defined $status) { $code = Time::HiRes::time() >= $deadline ? 124 : 1; }
+    else { $code = $status; }
+    if ($signalled || !defined $status) {
+      kill("TERM", -$h);
+      $signalled = 0;
+      $wait_status->(Time::HiRes::time() + 2);
+      kill("KILL", -$h);
+    } elsif ($out ne "-") {
+      kill("TERM", -$h);
+      Time::HiRes::sleep(0.2);
+      kill("KILL", -$h);
+    } else {
+      kill("KILL", $h);
+    }
+    waitpid($h, 0);
+    exit $code;
+'
+
+# A signal from launchd (bootout, logout) reaches this script only: the
+# commands run in groups of their own. bounded_pl runs in the background and
+# is waited for, so the trap runs at once (a trap waits for a foreground
+# command) and passes the signal on; nothing of the start or the reads is
+# left running when this script ends. The trap finds what to signal with
+# `jobs -p`, not with a variable set after the `&`: bash runs a trap between
+# commands, so a job started by `&` is in the job table by then, while a
+# TERM between the `&` and an assignment of $! would find the variable
+# still empty (Codex review, PR #664 round 2).
+tmp=""
+cleanup() {
+  if [[ -n "$tmp" ]]; then
+    rm -f "$tmp/out"
+    rmdir "$tmp" 2>/dev/null
+  fi
+}
+on_signal() {
+  local pids
+  trap '' TERM INT HUP
+  pids="$(jobs -p)"
+  if [[ -n "$pids" ]]; then
+    # shellcheck disable=SC2086  # one pid per word
+    kill -TERM $pids 2>/dev/null
+    wait 2>/dev/null
+  fi
+  say "stopped by a signal before serve started"
+  exit 143
+}
+trap cleanup EXIT
+trap on_signal TERM INT HUP
+# run SECONDS OUT COMMAND... — bounded_pl, started in the background as a
+# simple command so that $! is perl itself (the signal goes to perl, not
+# to a subshell around it), and waited for.
+run() {
+  local rc=0
+  /usr/bin/perl -e "$bounded_pl" "$@" </dev/null &
+  wait "$!" || rc=$?
+  return "$rc"
+}
+# read_vm WHAT COMMAND... — one 60s read of the VM into $answer; on failure
+# log why and exit 1 (the answer is never trusted after a failed read).
+read_vm() {
+  local what="$1" rc=0
+  shift
+  : > "$tmp/out"
+  run 60 "$tmp/out" colima ssh --profile "$profile" -- "$@" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ "$rc" -eq 124 ]]; then
+      say "not starting serve: $what did not answer within 60s"
+    else
+      say "not starting serve: $what could not be read (exit $rc)"
+    fi
+    exit 1
+  fi
+  answer="$(cat "$tmp/out")"
+}
+
+if [[ ! -f "$config" ]]; then
+  say "not starting: the managed VM file $config is missing (colima start --profile $profile without it makes a VM on Colima's defaults, which share \$HOME writable); run chezmoi apply"
+  exit 1
+fi
+if [[ ! -x "$runner" ]]; then
+  say "not starting: the runner $runner is missing or not executable (agent-tools sync deploys it)"
+  exit 1
+fi
+
+if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart.XXXXXX")"; then
+  tmp=""
+  say "not starting: no temporary directory for the VM's answers"
+  exit 1
+fi
+
+rc=0
+run 600 - colima start --profile "$profile" --save-config=false || rc=$?
+if [[ "$rc" -eq 124 ]]; then
+  say "not starting serve: colima start --profile $profile did not finish within 600s"
+  exit 1
+elif [[ "$rc" -ne 0 ]]; then
+  say "not starting serve: colima start --profile $profile failed (exit $rc)"
+  exit 1
+fi
+
+# No host directory may be shared with the VM: any virtiofs / 9p / sshfs
+# line counts, and "none" needs the root filesystem's line to stand on.
+read_vm "the VM's mount table" mount
+mounts="$answer"
+shares=0
+root=0
+share_re=' type (virtiofs|9p|fuse\.sshfs)( |$)'
+root_re='^[^ ]+ on / type [^ ]+ \('
+while IFS= read -r line; do
+  [[ "$line" =~ $share_re ]] && shares=$((shares + 1))
+  [[ "$line" =~ $root_re ]] && root=1
+done <<< "$mounts"
+if [[ "$shares" -gt 0 ]]; then
+  say "not starting serve: the VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) (the managed file shares none; stop the VM, chezmoi apply, start it again)"
+  exit 1
+fi
+if [[ "$root" -eq 0 ]]; then
+  say "not starting serve: the VM's mount table has no root filesystem line (not a mount table)"
+  exit 1
+fi
+
+# The guard drops forwarded traffic to the VM's one default gateway (lima
+# maps it to the host's loopback) and all forwarded IPv6.
+read_vm "the VM's default route" ip -4 route show default
+routes="$answer"
+count=0
+gw=""
+route_re='^default via ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)( |$)'
+while IFS= read -r line; do
+  [[ -n "$line" ]] || continue
+  count=$((count + 1))
+  [[ "$line" =~ $route_re ]] && gw="${BASH_REMATCH[1]}"
+done <<< "$routes"
+if [[ "$count" -ne 1 || -z "$gw" ]]; then
+  say "not starting serve: the VM's default route is not one gateway address"
+  exit 1
+fi
+rc=0
+: > "$tmp/out"
+run 60 "$tmp/out" colima ssh --profile "$profile" -- sudo -n nft list table inet "$table" || rc=$?
+if [[ "$rc" -eq 124 ]]; then
+  say "not starting serve: the guard's nftables table did not answer within 60s"
+  exit 1
+elif [[ "$rc" -ne 0 ]]; then
+  say "not starting serve: the guard's nftables table is not in the VM (its provision script failed?); stop the VM, chezmoi apply, start it again"
+  exit 1
+fi
+guard="$(cat "$tmp/out")"
+got=""
+while IFS= read -r line; do
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
+  [[ -n "$line" ]] && got+="$line"$'\n'
+done <<< "$guard"
+want="table inet $table {"$'\n'"chain forward {"$'\n'"type filter hook forward priority filter - 10; policy accept;"$'\n'"ip daddr $gw drop"$'\n'"meta nfproto ipv6 drop"$'\n'"}"$'\n'"}"$'\n'
+if [[ "$got" != "$want" ]]; then
+  say "not starting serve: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway)"
+  exit 1
+fi
+
+say "VM $profile is up with no host share and its guard; starting personal-ci-runner serve"
+# exec skips the EXIT trap: clean up first, and let serve take the signals.
+cleanup
+trap - EXIT TERM INT HUP
+exec "$runner" serve

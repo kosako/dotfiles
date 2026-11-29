@@ -1912,8 +1912,9 @@ SH
 chmod +x "$cv_fakebin/colima"
 cv_list_default='{"name":"default","status":"Running","arch":"aarch64","cpus":2,"memory":4294967296,"disk":32212254720,"runtime":"docker"}'
 cv_list_ci_running='{"name":"ci","status":"Running","arch":"aarch64","cpus":4,"memory":6442450944,"disk":42949672960,"runtime":"docker"}'
-# The table as nft printed it in the VM (Colima 0.10.3, measured 2026-11-29).
-cv_nft_measured="$(printf 'table inet dotfiles_ci_guard {\n\tchain forward {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n\t\tip daddr 192.168.5.2 drop\n\t\tmeta nfproto ipv6 drop\n\t}\n}')"
+# The table as nft printed it in the VM (Colima 0.10.3, measured 2026-11-29;
+# shared with the autostart wrapper's test through test-lib.sh).
+cv_nft_measured="$ci_vm_nft_measured"
 # The same table taken from the managed provision script (the lines from
 # its `table ... {` to the closing brace), so the script and doctor's
 # expectation cannot drift apart.
@@ -1926,9 +1927,9 @@ cv_healthy() {
   rm -f "$cv_state/list-hang" "$cv_state/nft-hang"
   printf '%s\n%s\n' "$cv_list_default" "$cv_list_ci_running" > "$cv_state/list-out"
   printf '0' > "$cv_state/list-rc"
-  printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw,nosuid,nodev,noexec,relatime)' > "$cv_state/mount-out"
+  printf '%s\n' "$ci_vm_mount_healthy" > "$cv_state/mount-out"
   printf '0' > "$cv_state/mount-rc"
-  printf 'default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3 metric 200 \n' > "$cv_state/route-out"
+  printf '%s\n' "$ci_vm_route_healthy" > "$cv_state/route-out"
   printf '0' > "$cv_state/route-rc"
   printf '%s\n' "$cv_nft_measured" > "$cv_state/nft-out"
   printf '0' > "$cv_state/nft-rc"
@@ -2198,6 +2199,208 @@ if [[ -s "$cv_state/calls" ]]; then
   status=1
 fi
 rm -rf "$cv_home" "$cv_fakebin" "$cv_state" "$cv_tools" "$cv_sysbin" "$cv_nojq"
+
+# CA) CI runner autostart (ci-runner-autostart module, #656 part 2). doctor
+#     stays report-only / exit 0. With both managed files present doctor
+#     reports them, the runner body, the runner config (presence only) and
+#     the launchd job's state from `launchctl print gui/<uid>/<label>`, and
+#     must tell apart: running (ok), not loaded (exit 113: item naming the
+#     bootstrap), loaded but not running (warn with the last exit code), a
+#     failure or an answer without a state line (not checked), and launchctl
+#     not on PATH (item). A managed file missing -> action naming the apply,
+#     nothing probed. The config absent (item), not a regular file or its
+#     dir not searchable (warn), the runner missing (warn). The
+#     module-inactive profile (work): a plist left in place -> action
+#     naming bootout and rm; none -> not managed; nothing probed either way.
+#     launchctl is a PATH-front fake that answers from files and logs every
+#     call, so only the one fixed `launchctl print` is ever run.
+ca_home="$fixture_home/ca"
+ca_fakebin="$fixture_home/cafake"
+ca_state="$fixture_home/castate"
+ca_label="local.dotfiles.ci-runner"
+ca_domain="gui/$(id -u)"
+ca_plist="$ca_home/Library/LaunchAgents/$ca_label.plist"
+ca_wrapper="$ca_home/.config/dotfiles/ci-runner-autostart"
+ca_runner="$ca_home/.claude/agent-tools/scripts/personal-ci-runner"
+ca_config="$ca_home/.config/agent-tools/ci-runner.json"
+ca_log="$ca_home/Library/Logs/dotfiles-ci-runner.log"
+mkdir -p "${ca_plist%/*}" "${ca_wrapper%/*}" "${ca_runner%/*}" "${ca_config%/*}" "$ca_fakebin" "$ca_state"
+cat > "$ca_fakebin/launchctl" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$ca_state")
+printf 'launchctl %s\n' "\$*" >> "\$d/calls"
+case "\$*" in
+  "print $ca_domain/$ca_label")
+    [ -e "\$d/print-out" ] && cat "\$d/print-out"
+    exit "\$(cat "\$d/print-rc")"
+    ;;
+esac
+exit 97
+SH
+chmod +x "$ca_fakebin/launchctl"
+# ca_print STATE LAST — launchctl print's top-level lines (one tab) around
+# a nested block whose deeper state lines must not be read.
+ca_print() {
+  printf '%s = {\n\tactive count = 1\n\tpath = %s\n\tstate = %s\n\n\tprogram = /bin/sh\n\tendpoints = {\n\t\tstate = active\n\t}\n\tlast exit code = %s\n}\n' \
+    "$ca_domain/$ca_label" "$ca_plist" "$1" "$2"
+}
+# ca_healthy — both managed files, the runner and its config in place, and
+# the job loaded and running. The call log starts empty.
+ca_healthy() {
+  cp "$DOTFILES_ROOT/private_Library/private_LaunchAgents/$ca_label.plist" "$ca_plist"
+  cp "$DOTFILES_ROOT/private_dot_config/dotfiles/executable_ci-runner-autostart" "$ca_wrapper"
+  chmod 755 "$ca_wrapper"
+  printf '#!/bin/sh\nexit 0\n' > "$ca_runner"
+  chmod 755 "$ca_runner"
+  rm -rf "$ca_config"
+  printf '{}\n' > "$ca_config"
+  chmod 755 "${ca_config%/*}"
+  ca_print running '(never exited)' > "$ca_state/print-out"
+  printf '0' > "$ca_state/print-rc"
+  : > "$ca_state/calls"
+}
+ca_doctor() {
+  env -i PATH="$1" HOME="$ca_home" "$SCRIPT_DIR/doctor.sh" "$2"
+}
+ca_path="$ca_fakebin:$PATH"
+ca_expect() {
+  doctor_expect "CI runner autostart $1" ca_doctor "$ca_path" personal "${@:2}"
+}
+ca_plist_ok="[ok] CI runner autostart: managed $ca_plist present"
+ca_wrapper_ok="[ok] CI runner autostart: managed wrapper $ca_wrapper present and executable"
+ca_runner_ok="[ok] CI runner autostart: runner body $ca_runner present"
+ca_config_ok="[ok] CI runner autostart: runner config $ca_config present (contents never read; it names the repos a person approved)"
+ca_running="[ok] CI runner autostart: job $ca_label is loaded and running"
+ca_print_call="launchctl print $ca_domain/$ca_label"
+ca_calls_are() {
+  [[ "$(cat "$ca_state/calls")" == "$(printf '%s\n' "$@" | sed '/^$/d')" ]]
+}
+# CA-1) everything in place and the job running -> ok for each, and exactly
+#       the one launchctl print. The nested `state = active` is not read.
+ca_healthy
+ca_expect "healthy -> ok for both files, the runner, its config and the running job" -- \
+  "$ca_plist_ok" "$ca_wrapper_ok" "$ca_runner_ok" "$ca_config_ok" "$ca_running" \
+  ! "CI runner autostart job not checked" "not loaded" "loaded but"
+if ca_calls_are "$ca_print_call"; then
+  ok "test passed: CI runner autostart check runs only the one launchctl print"
+else
+  cat "$ca_state/calls" >&2
+  fail "test failed: CI runner autostart check must run exactly launchctl print $ca_domain/$ca_label"
+  status=1
+fi
+# CA-2) not loaded (exit 113) -> item naming the bootstrap.
+ca_healthy
+: > "$ca_state/print-out"
+printf '113' > "$ca_state/print-rc"
+ca_expect "not loaded -> item naming the bootstrap" -- \
+  "[info] - CI runner autostart not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $ca_domain $(printf '%q' "$ca_plist")" \
+  ! "$ca_running" "CI runner autostart job not checked"
+# CA-3) loaded, between restarts -> warn with the last exit code and the log.
+ca_healthy
+ca_print 'not running' 1 > "$ca_state/print-out"
+ca_expect "loaded but not running -> warn with the last exit code" -- \
+  "[warn] CI runner autostart: job $ca_label is loaded but not running (last exit code 1); launchd starts it again after 60s, and the wrapper writes why it stopped to $ca_log" \
+  ! "$ca_running"
+# CA-4) launchctl print failing otherwise -> not checked, never not loaded.
+ca_healthy
+printf '5' > "$ca_state/print-rc"
+ca_expect "launchctl print failing -> not checked" -- \
+  "[warn] CI runner autostart job not checked: launchctl print failed (exit 5)" \
+  ! "not loaded" "$ca_running"
+# CA-5) an answer without a top-level state line -> not checked.
+ca_healthy
+printf '%s = {\n\tendpoints = {\n\t\tstate = active\n\t}\n}\n' "$ca_domain/$ca_label" > "$ca_state/print-out"
+ca_expect "no top-level state line -> not checked" -- \
+  "[warn] CI runner autostart job not checked: launchctl print showed no state line" \
+  ! "$ca_running"
+# CA-6) a managed file missing -> action naming the apply, nothing probed.
+ca_healthy
+rm -f "$ca_plist"
+ca_expect "plist missing -> action naming the apply" -- \
+  "[warn] CI runner autostart plist missing: $ca_plist (ci-runner-autostart module)" \
+  "        \$ chezmoi apply $(printf '%q' "$ca_plist")" \
+  "$ca_wrapper_ok" ! "$ca_running" "not loaded"
+ca_healthy
+chmod 644 "$ca_wrapper"
+: > "$ca_state/calls"
+ca_expect "wrapper not executable -> action naming the apply" -- \
+  "[warn] CI runner autostart wrapper missing or not executable: $ca_wrapper (ci-runner-autostart module)" \
+  "        \$ chezmoi apply $(printf '%q' "$ca_wrapper")" \
+  "$ca_plist_ok" ! "$ca_running"
+if [[ -s "$ca_state/calls" ]]; then
+  cat "$ca_state/calls" >&2
+  fail "test failed: with a managed file missing the job must not be probed"
+  status=1
+fi
+# CA-7) the runner missing -> warn; the config absent -> item; the config
+#       a directory -> warn.
+ca_healthy
+rm -f "$ca_runner"
+ca_expect "runner missing -> warn" -- \
+  "[warn] CI runner autostart: runner body $ca_runner missing or not executable (agent-tools sync deploys it); the wrapper does not start without it" \
+  ! "$ca_runner_ok"
+ca_healthy
+rm -f "$ca_config"
+ca_expect "config absent -> item" -- \
+  "[info] - CI runner autostart: runner config $ca_config absent — serve stops with a config error (exit 2) until a person writes it (agent-tools docs/ci-runner.md)" \
+  ! "$ca_config_ok"
+ca_healthy
+rm -f "$ca_config"
+mkdir "$ca_config"
+ca_expect "config a directory -> warn" -- \
+  "[warn] CI runner autostart: runner config $ca_config could not be checked or is not a regular file — serve accepts only a regular file of this user (agent-tools docs/ci-runner.md)" \
+  ! "$ca_config_ok" "config $ca_config absent"
+# CA-8) the config's directory not searchable -> warn, never absent.
+if [[ "$(id -u)" != "0" ]]; then
+  ca_healthy
+  chmod 000 "${ca_config%/*}"
+  ca_expect "config dir not searchable -> warn, never absent" -- \
+    "[warn] CI runner autostart: runner config $ca_config could not be checked or is not a regular file — serve accepts only a regular file of this user (agent-tools docs/ci-runner.md)" \
+    ! "config $ca_config absent" "$ca_config_ok"
+  chmod 755 "${ca_config%/*}"
+fi
+# CA-9) launchctl not on PATH -> item, nothing probed. The PATHs: yq and
+#       git, the host stubs, and a copy of the system dirs without
+#       launchctl.
+ca_tools="$fixture_home/ca-tools"
+ca_sysbin="$fixture_home/ca-sysbin"
+mkdir -p "$ca_tools" "$ca_sysbin"
+ln -sf "$(command -v yq)" "$ca_tools/yq"
+ln -sf "$(command -v git)" "$ca_tools/git"
+for host_tool in op herdr codex opencode brew npm gh; do
+  ln -sf "$host_stub_dir/bin/$host_tool" "$ca_tools/$host_tool"
+done
+ln -s /bin/* "$ca_sysbin/"
+ln -sf /usr/bin/* "$ca_sysbin/"
+rm -f "$ca_sysbin/launchctl"
+ca_healthy
+doctor_expect "CI runner autostart without launchctl on PATH -> item, nothing probed" ca_doctor "$ca_tools:$ca_sysbin" personal -- \
+  "$ca_plist_ok" "[info] - CI runner autostart job not checked: launchctl not on PATH (not macOS?)" \
+  ! "$ca_running" "not loaded"
+if [[ -s "$ca_state/calls" ]]; then
+  cat "$ca_state/calls" >&2
+  fail "test failed: without launchctl on PATH the fake launchctl must not have been called"
+  status=1
+fi
+# CA-10) work does not list the module: a plist left in place -> action
+#        naming bootout and rm (launchd still loads it at every login); none
+#        -> not managed. Nothing probed either way.
+ca_healthy
+doctor_expect "CI runner autostart work with a plist left in place -> action naming bootout and rm" ca_doctor "$ca_path" work -- \
+  "[warn] CI runner autostart plist left in place: $ca_plist (ci-runner-autostart module inactive for profile work) — launchd still loads it at every login" \
+  "        \$ launchctl bootout $ca_domain/$ca_label   # if it is loaded" \
+  "        \$ rm -i $(printf '%q' "$ca_plist")" \
+  ! "$ca_plist_ok"
+rm -f "$ca_plist"
+doctor_expect "CI runner autostart work without a plist -> not managed" ca_doctor "$ca_path" work -- \
+  "[ok] CI runner autostart not managed (ci-runner-autostart module inactive for profile work)" \
+  ! "left in place"
+if [[ -s "$ca_state/calls" ]]; then
+  cat "$ca_state/calls" >&2
+  fail "test failed: an inactive ci-runner-autostart module must not probe launchctl"
+  status=1
+fi
+rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 
 # UR) agent-tools usage reader (agent-tools-usage-reader module, #301).
 #     doctor stays report-only / exit 0. Presence is its own check: missing

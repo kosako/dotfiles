@@ -3769,6 +3769,117 @@ else
   ok "CI runner VM not managed (ci-runner-vm module inactive for profile $profile)"
 fi
 
+section "CI runner autostart (report-only)"
+# ci-runner-autostart module (#656 part 2): a launchd user agent
+# (~/Library/LaunchAgents/local.dotfiles.ci-runner.plist) runs the managed
+# wrapper (~/.config/dotfiles/ci-runner-autostart), which starts the ci VM,
+# confirms its guard and execs agent-tools' personal-ci-runner serve. Apply
+# only places the two files; launchd reads the plist at the next login. This
+# section reports the two files, the runner body and its config (presence
+# only: the config names the repos a person approved, agent-tools
+# docs/ci-runner.md), and the job's state from `launchctl print` through
+# bounded_probe. It starts and stops nothing. The VM's own checks are the
+# section above; the wrapper repeats them before every serve.
+ci_autostart_label="local.dotfiles.ci-runner"
+ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
+ci_autostart_wrapper="$HOME/.config/dotfiles/ci-runner-autostart"
+ci_autostart_runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
+ci_autostart_config="$HOME/.config/agent-tools/ci-runner.json"
+ci_autostart_log="$HOME/Library/Logs/dotfiles-ci-runner.log"
+# report_ci_autostart_job — the job's state in the login session's domain.
+# `launchctl print` exits 113 for a service it does not know; any other
+# failure, or no answer, is "not checked", never "not loaded". The state and
+# last exit code are the top-level lines (one tab); nested blocks indent more.
+report_ci_autostart_job() {
+  local domain state="" last="" line
+  if ! command -v launchctl >/dev/null 2>&1; then
+    item "CI runner autostart job not checked: launchctl not on PATH (not macOS?)"
+    return 0
+  fi
+  domain="gui/$(id -u)"
+  bounded_probe launchctl print "$domain/$ci_autostart_label"
+  case "$probe_rc" in
+    0) ;;
+    113)
+      item "CI runner autostart not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$ci_autostart_plist")"
+      return 0
+      ;;
+    "")
+      warn "CI runner autostart job not checked: launchctl print gave no answer within ${probe_deadline}s"
+      return 0
+      ;;
+    *)
+      warn "CI runner autostart job not checked: launchctl print failed (exit $probe_rc)"
+      return 0
+      ;;
+  esac
+  while IFS= read -r line; do
+    case "$line" in
+      $'\tstate = '*) [[ -z "$state" ]] && state="${line#$'\tstate = '}" ;;
+      $'\tlast exit code = '*) [[ -z "$last" ]] && last="${line#$'\tlast exit code = '}" ;;
+    esac
+  done <<< "$probe_lines"
+  case "$state" in
+    running)
+      ok "CI runner autostart: job $ci_autostart_label is loaded and running"
+      ;;
+    "")
+      warn "CI runner autostart job not checked: launchctl print showed no state line"
+      ;;
+    *)
+      warn "CI runner autostart: job $ci_autostart_label is loaded but $(display_safe "$state") (last exit code $(display_safe "${last:-unknown}")); launchd starts it again after 60s, and the wrapper writes why it stopped to $ci_autostart_log"
+      ;;
+  esac
+}
+if module_active_for_profile "$profile" ci-runner-autostart; then
+  ci_autostart_missing=0
+  if [[ -f "$ci_autostart_plist" ]]; then
+    ok "CI runner autostart: managed $ci_autostart_plist present"
+  else
+    ci_autostart_missing=1
+    action "CI runner autostart plist missing: $ci_autostart_plist (ci-runner-autostart module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$ci_autostart_plist")"
+  fi
+  if [[ -f "$ci_autostart_wrapper" && -x "$ci_autostart_wrapper" ]]; then
+    ok "CI runner autostart: managed wrapper $ci_autostart_wrapper present and executable"
+  else
+    ci_autostart_missing=1
+    action "CI runner autostart wrapper missing or not executable: $ci_autostart_wrapper (ci-runner-autostart module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$ci_autostart_wrapper")"
+  fi
+  if ! module_active_for_profile "$profile" ci-runner-vm; then
+    warn "CI runner autostart without the ci-runner-vm module: the wrapper refuses to start without ~/.colima/ci/colima.yaml (list ci-runner-vm for profile $profile)"
+  fi
+  if [[ -x "$ci_autostart_runner" ]]; then
+    ok "CI runner autostart: runner body $ci_autostart_runner present"
+  else
+    warn "CI runner autostart: runner body $ci_autostart_runner missing or not executable (agent-tools sync deploys it); the wrapper does not start without it"
+  fi
+  ci_autostart_config_state="$(claude_settings_dir_state "$HOME/.config/agent-tools")"
+  [[ "$ci_autostart_config_state" == open ]] \
+    && ci_autostart_config_state="$(claude_settings_file_state "$ci_autostart_config")"
+  case "$ci_autostart_config_state" in
+    file)
+      ok "CI runner autostart: runner config $ci_autostart_config present (contents never read; it names the repos a person approved)"
+      ;;
+    absent)
+      item "CI runner autostart: runner config $ci_autostart_config absent — serve stops with a config error (exit 2) until a person writes it (agent-tools docs/ci-runner.md)"
+      ;;
+    *)
+      warn "CI runner autostart: runner config $ci_autostart_config could not be checked or is not a regular file — serve accepts only a regular file of this user (agent-tools docs/ci-runner.md)"
+      ;;
+  esac
+  if [[ "$ci_autostart_missing" -eq 0 ]]; then
+    report_ci_autostart_job
+  fi
+elif [[ -e "$ci_autostart_plist" || -L "$ci_autostart_plist" ]]; then
+  action "CI runner autostart plist left in place: $ci_autostart_plist (ci-runner-autostart module inactive for profile $profile) — launchd still loads it at every login" \
+    "\$ launchctl bootout gui/$(id -u)/$ci_autostart_label   # if it is loaded" \
+    "\$ rm -i $(shell_quote_safe "$ci_autostart_plist")"
+else
+  ok "CI runner autostart not managed (ci-runner-autostart module inactive for profile $profile)"
+fi
+
 section "Codex review / worker profiles (report-only)"
 # #264 (agent-tools#339 hand-off): codex-settings renders the Codex profile
 # files that agent-tools' personal-codex-review and personal-codex-worker pick
