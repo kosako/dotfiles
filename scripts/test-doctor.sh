@@ -4563,7 +4563,7 @@ pw_expect() {
 }
 #     OP-a) personal with op on PATH -> found, sign-in named as not checked,
 #           and none of the verdicts of the probe doctor had before.
-pw_expect "1Password: op on PATH is reported found and never run (allowSecretsAccess=true)" "$pw_fakebin:$PATH" personal -- \
+pw_expect "1Password: op on PATH is reported found and never run (allowSecretsAccess=true)" "$pw_fakebin:$PATH" personal \
   "$pw_found" ! "$pw_missing" "op signed in" "not signed in" "sign-in state not checked" "$pw_disabled"
 #     OP-b) personal without op on PATH -> the not-found warn. The PATH: yq,
 #           the host stubs but op, and a copy of the system dirs without op
@@ -4576,11 +4576,11 @@ done
 ln -s /bin/* "$pw_sysbin/"
 ln -sf /usr/bin/* "$pw_sysbin/"
 rm -f "$pw_sysbin/op"
-pw_expect "1Password: no op on PATH is the not-found warn (allowSecretsAccess=true)" "$pw_tools:$pw_sysbin" personal -- \
+pw_expect "1Password: no op on PATH is the not-found warn (allowSecretsAccess=true)" "$pw_tools:$pw_sysbin" personal \
   "$pw_missing" ! "op found" "$pw_disabled"
 #     OP-c) work (allowSecretsAccess=false) with op on PATH -> disabled, as
 #           before, and op never run.
-pw_expect "1Password: secret access disabled for work, op on PATH never run" "$pw_fakebin:$PATH" work -- \
+pw_expect "1Password: secret access disabled for work, op on PATH never run" "$pw_fakebin:$PATH" work \
   "$pw_disabled" ! "op found" "$pw_missing"
 rm -rf "${pw_fakebin:?}" "${pw_tools:?}" "${pw_sysbin:?}" "$pw_calls"
 
