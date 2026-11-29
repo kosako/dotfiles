@@ -975,17 +975,18 @@ done
 
 # ---- bounded external-command probe ----
 # doctor asks a few external commands for an answer it wants but must not
-# wait for forever: a signed-out `op whoami` blocks on the 1Password app's
-# unlock prompt (#231), a broken herdr could block likewise (#225). The
-# rule, set by the herdr section under Codex review (PR #226) and shared
-# here since #231: every such probe runs under one deadline, reads no
-# terminal input, uses no temp file (a failing mktemp must not break the
-# report-only contract), and its output is adopted only on a clean exit 0
-# (or an exit status whose output the probed command's contract defines).
+# wait for forever: a broken herdr could block (#225), as a signed-out
+# `op whoami` did on the 1Password app's unlock prompt (#231; doctor no
+# longer runs op, #662). The rule, set by the herdr section under Codex
+# review (PR #226) and shared here since #231: every such probe runs under
+# one deadline, reads no terminal input, uses no temp file (a failing mktemp
+# must not break the report-only contract), and its output is adopted only
+# on a clean exit 0 (or an exit status whose output the probed command's
+# contract defines).
 # A command that gives no exit status in time (hung, so killed at the
 # deadline) is reported as "not checked", never as a partial answer read as
 # a definite one; what a prompt non-zero exit means is the caller's call
-# (herdr: currency not checked; op: not signed in). At the deadline, and
+# (herdr: currency not checked). At the deadline, and
 # when doctor itself is interrupted, the probe's whole process tree is
 # reaped.
 #
@@ -1076,17 +1077,14 @@ bounded_probe() {
 
 section "1Password"
 if [[ "$(capability_value "$profile" allowSecretsAccess)" == "true" ]]; then
+  # Presence only: doctor never runs op (#662). An op command reaches for
+  # the 1Password app's data, so each doctor run an agent started raised
+  # the macOS privacy prompt for the terminal app; granting it would let
+  # every agent in that terminal read other apps' data. The sign-in state
+  # is the user's to check by running op whoami. (Before #662 doctor ran
+  # op whoami under bounded_probe, #231.)
   if command -v op >/dev/null 2>&1; then
-    # A signed-out op (or one waiting on the 1Password app's unlock prompt)
-    # gives `op whoami` no answer; unbounded, it stalled the whole doctor
-    # here (#231). The deadline is reported as exactly that — unknown — not
-    # as "not signed in".
-    bounded_probe op whoami
-    case "$probe_rc" in
-      0) ok "op signed in" ;;
-      "") warn "op sign-in state not checked: op whoami gave no answer within ${probe_deadline}s (waiting on an unlock / sign-in prompt, or stuck; the probe was killed) — unlock or sign in to 1Password, then re-run doctor" ;;
-      *) warn "op available but not signed in" ;;
-    esac
+    ok "op found (sign-in not checked: doctor does not run op; run op whoami yourself to check)"
   else
     warn "op not found"
   fi

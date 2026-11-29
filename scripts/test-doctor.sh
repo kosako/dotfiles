@@ -91,15 +91,17 @@ doctor_exit_fail() {
 status=0
 fixture_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-test.XXXXXX")"
 # Host tools doctor would otherwise launch for real on a developer machine
-# (`op whoami`, `herdr integration status`, claude / codex / opencode probes,
+# (`herdr integration status`, claude / codex / opencode probes,
 # and the brew / npm queries of the software catalog and npm hardening; claude
 # since the CLI checked versions section, #566): hundreds of
 # runs below inherit this PATH, and the real tools are credential-bearing,
 # slow to answer, or write to the fixture HOME (brew fetches its formula API
 # into a fresh HOME's cache, npm writes logs there). A PATH-front dir of stubs
 # that record the call and exit 1 keeps every run hermetic: the tools are
-# present on PATH but fail when run (e.g. op reads as "not signed in", not
-# "not found"; the catalog and npm hardening then only warn). Sections that
+# present on PATH but fail when run (the catalog and npm hardening then only
+# warn). op is among them although doctor only looks for it on PATH (#662):
+# the 1Password section reads it as found, and the check after the last part
+# fails the suite if any run reached it. Sections that
 # need a specific answer put their own fake in front of these, as before
 # (#306, #458).
 # Kept outside the fixture HOME so no section's cleanup removes it.
@@ -4141,8 +4143,14 @@ if doctor_part 2; then
 #     `interrupt` does the same and then, from inside the running probe,
 #     sends SIGTERM to the doctor whose pid the test left in doctor.pid —
 #     the only way to deliver the interrupt while the probe is provably
-#     running, with no timing window (Codex review, PR #226). Own fixture
-#     copy; doctor stays exit 0 throughout.
+#     running, with no timing window (Codex review, PR #226). Every mode
+#     leaves stdin-leaked when its stdin is NOT /dev/null (test -ef), so
+#     HI-b, whose doctor stdin carries a line, proves the probe reads no
+#     terminal input. HI-d4 writes a fake of its own (a probe that starts
+#     its next command when the one before ends). Since doctor no longer
+#     runs op (#662), these cases are where the shared bounded_probe is
+#     checked through a doctor section: stdin, the deadline, an interrupt
+#     and the tree reap. Own fixture copy; doctor stays exit 0 throughout.
 hi_root="$fixture_home/.dotfiles-herdr"
 copy_repo_fixture "$hi_root"
 hi_claude_body="$fixture_home/.claude/hooks/herdr-agent-state.sh"
@@ -4154,6 +4162,7 @@ write_fake_herdr_status() {
   cat > "$hi_fakebin/herdr" <<SH
 #!/bin/sh
 [ "\$1" = integration ] && [ "\$2" = status ] || exit 2
+[ /dev/fd/0 -ef /dev/null ] || : > "$hi_fakebin/stdin-leaked"
 if [ "$3" = hang ]; then sleep 60 & printf '%s\\n' "\$!" > "$hi_fakebin/sleep.pid"; wait; fi
 if [ "$3" = interrupt ]; then sleep 60 & printf '%s\\n' "\$!" > "$hi_fakebin/sleep.pid"; kill -TERM "\$(cat "$hi_fakebin/doctor.pid")"; wait; fi
 if [ "$3" = ok-nonl ]; then printf '%s\\n%s' "claude: $1 ($hi_claude_body)" "codex: $2 ($hi_codex_body)"; exit 0; fi
@@ -4191,17 +4200,24 @@ fi
 #           `ok-nonl`: the unterminated last status line must still be seen
 #           and the answer adopted, no "unchecked") -> both ok lines (Codex
 #           with its trust / config.toml honest-label). A newline-terminated
-#           answer (mode `ok`) is adopted in HI-c, HI-e and HI-f.
+#           answer (mode `ok`) is adopted in HI-c, HI-e and HI-f. doctor's
+#           stdin is a pipe with a line in it, and the fake records a stdin
+#           that is not /dev/null: the probe must read no terminal input.
 mkdir -p "$(dirname "$hi_claude_body")" "$(dirname "$hi_codex_body")"
 printf '#!/bin/sh\nexit 0\n' > "$hi_claude_body"
 printf '#!/bin/sh\nexit 0\n' > "$hi_codex_body"
 chmod 0644 "$hi_claude_body" "$hi_codex_body"
 write_fake_herdr_status "current (v9)" "current (v8)" ok-nonl
-if hi_out="$(HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "$hi_claude_ok and current per herdr integration status" <<< "$hi_out" \
+rm -f "$hi_fakebin/stdin-leaked"
+if hi_out="$(printf 'typed input\n' | HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
+  if [[ -e "$hi_fakebin/stdin-leaked" ]]; then
+    printf '%s\n' "$hi_out" >&2
+    fail "test failed: the herdr integration status probe did not run with stdin from /dev/null"
+    status=1
+  elif grep -Fq "$hi_claude_ok and current per herdr integration status" <<< "$hi_out" \
     && grep -Fq "$hi_codex_ok and current per herdr integration status $hi_codex_note" <<< "$hi_out" \
     && ! grep -Fq "re-run: herdr integration install" <<< "$hi_out"; then
-    ok "test passed: herdr integration reported wired and current in both homes with non-executable bodies and a status answer without a trailing newline (Codex line carries the trust + config.toml caveats)"
+    ok "test passed: herdr integration reported wired and current in both homes with non-executable bodies and a status answer without a trailing newline (Codex line carries the trust + config.toml caveats), and the probe reads /dev/null, not doctor's stdin"
   else
     printf '%s\n' "$hi_out" >&2
     fail "test failed: current herdr integration (non-executable bodies, answer without a trailing newline) not reported as wired in both homes"
@@ -4287,12 +4303,9 @@ fi
 #            report the same unchecked state (a stuck herdr must not stall
 #            the whole diagnosis). The fake's grandchild sleeps 60s; the run
 #            must return well before that AND the grandchild must be dead
-#            afterwards (tree reap, not just the wrapper). With HI-d3 this is
-#            also the op probe's check that a grandchild already running at
-#            the deadline is reaped (the same bounded_probe): OP has no hang
-#            case of its own and OP-e does not catch a kill_tree that skips
-#            grandchildren, so changing HI-d2 or HI-d3 means bringing such a
-#            case back to OP.
+#            afterwards (tree reap, not just the wrapper). HI-d4 does not
+#            catch a kill_tree that skips grandchildren, so changing HI-d2 or
+#            HI-d3 means keeping such a case for the shared bounded_probe.
 write_fake_herdr_status "current (v9)" "current (v8)" hang
 rm -f "$hi_fakebin/sleep.pid"
 hi_started=$SECONDS
@@ -4350,6 +4363,96 @@ else
   status=1
   [[ -n "$hi_sleep_pid" ]] && kill "$hi_sleep_pid" 2>/dev/null || true
 fi
+#     HI-d4) herdr gives no answer and is a probe that starts its next
+#            command when the one before ends (#423; the op probe's case
+#            until doctor stopped running op, #662): killed at the deadline,
+#            reported as currency unchecked (never as current), doctor goes
+#            on to the next section, and nothing is left behind. The fake
+#            herdr waits (in its own process) until the listing of its
+#            children has been taken, then starts its next command, a
+#            `sleep 3000.<digits>` (C; pid in c.pid). A PATH-front pgrep shim
+#            takes the real listing of the fake herdr's children, marks it
+#            taken (held), then holds the answer until the fake herdr is
+#            stopped or C has started. A cleanup that lists the children of
+#            a running process and kills them before the process itself (the
+#            kill_process_tree doctor had before) therefore leaves C behind
+#            every time: C cannot start before the listing, and the listing
+#            is returned only after it has started. The held answer is the
+#            one of the moment pgrep was asked, as the real pgrep's would be.
+#            The shim records how the hold ended; a timeout fails the case
+#            (Codex review, PR #427: a fixed sleep let a slow run start C
+#            before the listing, and the old cleanup passed).
+hi_real_pgrep="$(command -v pgrep)"
+hi_respawn_sleep="3000.${RANDOM}${RANDOM}"
+cat > "$hi_fakebin/herdr" <<SH
+#!/bin/sh
+[ "\$1" = integration ] && [ "\$2" = status ] || exit 2
+printf '%s\\n' "\$\$" > "$hi_fakebin/probe.pid"
+while [ ! -e "$hi_fakebin/held" ]; do sleep 0.05; done
+sleep $hi_respawn_sleep &
+printf '%s\\n' "\$!" > "$hi_fakebin/c.pid"
+wait
+SH
+cat > "$hi_fakebin/pgrep" <<SH
+#!/bin/sh
+if [ "\$#" -eq 2 ] && [ "\$1" = -P ] && [ -s "$hi_fakebin/probe.pid" ] && [ "\$2" = "\$(cat "$hi_fakebin/probe.pid")" ]; then
+  listing="\$("$hi_real_pgrep" -P "\$2")"
+  rc=\$?
+  : > "$hi_fakebin/held"
+  sync=timeout
+  i=0
+  while [ "\$i" -lt 150 ]; do
+    case "\$(ps -o stat= -p "\$2" 2>/dev/null)" in *T*) sync=stopped; break ;; esac
+    [ -s "$hi_fakebin/c.pid" ] && { sync=started; break; }
+    sleep 0.1
+    i=\$((i + 1))
+  done
+  printf '%s\\n' "\$sync" >> "$hi_fakebin/sync"
+  [ -z "\$listing" ] || printf '%s\\n' "\$listing"
+  exit "\$rc"
+fi
+exec "$hi_real_pgrep" "\$@"
+SH
+chmod +x "$hi_fakebin/herdr" "$hi_fakebin/pgrep"
+rm -f "$hi_fakebin/probe.pid" "$hi_fakebin/c.pid" "$hi_fakebin/held" "$hi_fakebin/sync"
+hi_started=$SECONDS
+hi_rc=0
+hi_out="$(HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)" || hi_rc=$?
+hi_elapsed=$((SECONDS - hi_started))
+sleep 0.5
+hi_left="$("$hi_real_pgrep" -f "^sleep $hi_respawn_sleep\$" || true)"
+hi_sync="$(cat "$hi_fakebin/sync" 2>/dev/null || true)"
+# Each condition that fails is named in the message, so a failure points at
+# its own cause (an extra verdict, or doctor stopping after the deadline,
+# is not read as a hold that did not end as stopped).
+hi_why=""
+[[ "$hi_rc" -eq 0 ]] || hi_why+="; doctor exited $hi_rc"
+[[ -s "$hi_fakebin/probe.pid" ]] || hi_why+="; the fake herdr never ran"
+[[ "$hi_sync" == stopped ]] || hi_why+="; the hold ended as '${hi_sync:-never asked}' instead of stopped"
+[[ -z "$hi_left" ]] || hi_why+="; the respawning probe left a process behind ($hi_left)"
+(( hi_elapsed < 45 )) || hi_why+="; doctor took ${hi_elapsed}s (45s or more)"
+grep -Fq "$hi_claude_ok $hi_unchecked" <<< "$hi_out" || hi_why+="; the Claude home's unchecked verdict is missing"
+grep -Fq "$hi_codex_ok $hi_unchecked $hi_codex_note" <<< "$hi_out" || hi_why+="; the Codex home's unchecked verdict is missing"
+grep -Fq "current per herdr integration status" <<< "$hi_out" && hi_why+="; also reported as current"
+grep -Fq "== agent-tools (report-only) ==" <<< "$hi_out" || hi_why+="; doctor did not go on to the agent-tools section"
+grep -Fq "kill_tree:" <<< "$hi_out" && hi_why+="; kill_tree warned"
+if [[ -z "$hi_why" ]]; then
+  ok "test passed: a herdr integration status with no answer is killed at the deadline (${hi_elapsed}s), reported as currency unchecked, doctor continues, and a probe that starts its next command when one ends leaves nothing behind"
+else
+  printf '%s\n' "$hi_out" >&2
+  fail "test failed: a herdr integration status with no answer (rc=$hi_rc, ${hi_elapsed}s): ${hi_why#; }"
+  status=1
+  [[ -z "$hi_left" ]] || kill $hi_left 2>/dev/null || true
+  # A cleanup that never reached the fake herdr leaves it looping on the
+  # held mark, which the removal below takes away for good: stop its tree
+  # too, only while that pid is still the fake herdr (kill_tree stops and
+  # kills a whole tree, so a reused pid must not be taken for it).
+  hi_probe_pid="$(cat "$hi_fakebin/probe.pid" 2>/dev/null || true)"
+  if [[ -n "$hi_probe_pid" ]] && ps -o command= -p "$hi_probe_pid" 2>/dev/null | grep -Fq "$hi_fakebin/herdr"; then
+    kill_tree "$hi_probe_pid"
+  fi
+fi
+rm -f "$hi_fakebin/pgrep" "$hi_fakebin/probe.pid" "$hi_fakebin/c.pid" "$hi_fakebin/held" "$hi_fakebin/sync"
 #     HI-e) capability off with the settings modules ACTIVE (personal as
 #           committed) -> the not-wired ok line labelled as declared state,
 #           none of the wired / dangling lines, and herdr's own per-agent
@@ -4426,162 +4529,62 @@ else
 fi
 rm -rf "$hi_fakebin" "$hi_claude_body" "$hi_codex_body"
 
-# OP) 1Password sign-in probe (#231): `op whoami` runs through the shared
-#     bounded_probe, so a signed-out op blocking on the app's unlock prompt
-#     cannot stall doctor. PATH-front fake op (same pattern as the fake herdr
-#     above). MODE `ok` answers exit 0; `fail` exits 1 (signed out). Both
-#     leave stdin-leaked when their stdin is NOT /dev/null (test -ef), so
-#     OP-a, whose doctor stdin carries a line, proves the probe reads no
-#     terminal input. The deadline (a probe with no answer) is OP-e's: its
-#     fake op never answers on its own. Committed personal has
-#     allowSecretsAccess=true; doctor stays exit 0 throughout.
-op_fakebin="$fixture_home/opfake"
-mkdir -p "$op_fakebin"
-# write_fake_op MODE
-write_fake_op() {
-  cat > "$op_fakebin/op" <<SH
-#!/bin/sh
-[ "\$1" = whoami ] || exit 2
-[ /dev/fd/0 -ef /dev/null ] || : > "$op_fakebin/stdin-leaked"
-printf 'URL: https://example.1password.com\\n'
-[ "$1" = ok ]
-SH
-  chmod +x "$op_fakebin/op"
+# OP) 1Password (#662): doctor only looks for op on PATH and never runs it
+#     (an op command reaches for the 1Password app's data, which raised the
+#     macOS privacy prompt each time an agent ran doctor). The PATH-front
+#     fake op records every call, whatever its arguments, so an absent
+#     record pins "never run" in each case; the check after the last part
+#     does the same for every other run of the suite, through the host stub
+#     op. Committed personal has allowSecretsAccess=true, work false; doctor
+#     stays exit 0 throughout. Until #662 these cases checked the op whoami
+#     probe (#231); their checks of the shared bounded_probe moved to HI-b
+#     (stdin) and HI-d4 (a probe that starts its next command when one ends).
+pw_fakebin="$fixture_home/pwfake"
+pw_calls="$fixture_home/pw-calls"
+pw_tools="$fixture_home/pw-tools"
+pw_sysbin="$fixture_home/pw-sysbin"
+mkdir -p "$pw_fakebin" "$pw_tools" "$pw_sysbin"
+write_call_recorders "$pw_fakebin" "$pw_calls" 0 op
+pw_found="[ok] op found (sign-in not checked: doctor does not run op; run op whoami yourself to check)"
+pw_missing="[warn] op not found"
+pw_disabled="[ok] secret access disabled for profile"
+# pw_expect LABEL PATH PROFILE CHECK... — doctor_expect for PROFILE under PATH
+# and the fixture HOME, and a failure when the fake op was called.
+pw_expect() {
+  local label="$1" path="$2" profile="$3"
+  shift 3
+  rm -f "$pw_calls"
+  doctor_expect "$label" env HOME="$fixture_home" PATH="$path" "$SCRIPT_DIR/doctor.sh" "$profile" -- "$@"
+  if [[ -e "$pw_calls" ]]; then
+    cat "$pw_calls" >&2
+    fail "test failed: doctor ran op ($label)"
+    status=1
+  fi
 }
-op_signed_in="[ok] op signed in"
-op_signed_out="[warn] op available but not signed in"
-op_unchecked="[warn] op sign-in state not checked: op whoami gave no answer within 5s (waiting on an unlock / sign-in prompt, or stuck; the probe was killed) — unlock or sign in to 1Password, then re-run doctor"
-#     OP-a) signed in -> ok, and no other verdict on the same run. doctor's
-#           stdin is a pipe with a line in it, and the fake records a stdin
-#           that is not /dev/null: the probe must read no terminal input.
-write_fake_op ok
-rm -f "$op_fakebin/stdin-leaked"
-if op_out="$(printf 'typed input\n' | HOME="$fixture_home" PATH="$op_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
-  if [[ -e "$op_fakebin/stdin-leaked" ]]; then
-    printf '%s\n' "$op_out" >&2
-    fail "test failed: the op probe did not run with stdin from /dev/null"
-    status=1
-  elif grep -Fxq "$op_signed_in" <<< "$op_out" \
-    && ! grep -Fq "$op_signed_out" <<< "$op_out" && ! grep -Fq "$op_unchecked" <<< "$op_out"; then
-    ok "test passed: a signed-in op is reported ok, and the probe reads /dev/null, not doctor's stdin"
-  else
-    printf '%s\n' "$op_out" >&2
-    fail "test failed: signed-in op not reported as the single ok line"
-    status=1
-  fi
-else
-  printf '%s\n' "$op_out" >&2
-  fail "test failed: doctor must stay exit 0 (1Password, op signed in)"
-  status=1
-fi
-#     OP-b) signed out (op whoami answers exit 1) -> the existing warn, not
-#           the deadline one.
-write_fake_op fail
-if op_out="$(HOME="$fixture_home" PATH="$op_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
-  if grep -Fxq "$op_signed_out" <<< "$op_out" \
-    && ! grep -Fq "$op_signed_in" <<< "$op_out" && ! grep -Fq "$op_unchecked" <<< "$op_out"; then
-    ok "test passed: a signed-out op is reported as not signed in"
-  else
-    printf '%s\n' "$op_out" >&2
-    fail "test failed: signed-out op not reported as the single not-signed-in line"
-    status=1
-  fi
-else
-  printf '%s\n' "$op_out" >&2
-  fail "test failed: doctor must stay exit 0 (1Password, op signed out)"
-  status=1
-fi
-#     OP-e) op gives no answer (#231), and is a probe that starts its next
-#           command when the one before ends (#423): killed at the deadline,
-#           reported as NOT CHECKED (never as signed in / out), doctor goes
-#           on to the next section, and nothing is left behind. The fake op
-#           waits (in its own process) until the listing of its children
-#           has been taken, then starts its next command, a
-#           `sleep 3000.<digits>` (C; pid in c.pid). A PATH-front pgrep shim
-#           takes the real listing of the fake op's children, marks it taken
-#           (held), then holds the answer until the fake op is stopped or C
-#           has started. A cleanup that lists the children of a running
-#           process and kills them before the process itself (the
-#           kill_process_tree doctor had before) therefore leaves C behind
-#           every time: C cannot start before the listing, and the listing
-#           is returned only after it has started. The held answer is the
-#           one of the moment pgrep was asked, as the real pgrep's would be.
-#           The shim records how the hold ended; a timeout fails the case
-#           (Codex review, PR #427: a fixed sleep let a slow run start C
-#           before the listing, and the old cleanup passed).
-op_real_pgrep="$(command -v pgrep)"
-op_respawn_sleep="3000.${RANDOM}${RANDOM}"
-cat > "$op_fakebin/op" <<SH
-#!/bin/sh
-[ "\$1" = whoami ] || exit 2
-printf '%s\\n' "\$\$" > "$op_fakebin/op.pid"
-while [ ! -e "$op_fakebin/held" ]; do sleep 0.05; done
-sleep $op_respawn_sleep &
-printf '%s\\n' "\$!" > "$op_fakebin/c.pid"
-wait
-SH
-cat > "$op_fakebin/pgrep" <<SH
-#!/bin/sh
-if [ "\$#" -eq 2 ] && [ "\$1" = -P ] && [ -s "$op_fakebin/op.pid" ] && [ "\$2" = "\$(cat "$op_fakebin/op.pid")" ]; then
-  listing="\$("$op_real_pgrep" -P "\$2")"
-  rc=\$?
-  : > "$op_fakebin/held"
-  sync=timeout
-  i=0
-  while [ "\$i" -lt 150 ]; do
-    case "\$(ps -o stat= -p "\$2" 2>/dev/null)" in *T*) sync=stopped; break ;; esac
-    [ -s "$op_fakebin/c.pid" ] && { sync=started; break; }
-    sleep 0.1
-    i=\$((i + 1))
-  done
-  printf '%s\\n' "\$sync" >> "$op_fakebin/sync"
-  [ -z "\$listing" ] || printf '%s\\n' "\$listing"
-  exit "\$rc"
-fi
-exec "$op_real_pgrep" "\$@"
-SH
-chmod +x "$op_fakebin/op" "$op_fakebin/pgrep"
-rm -f "$op_fakebin/op.pid" "$op_fakebin/c.pid" "$op_fakebin/held" "$op_fakebin/sync"
-op_started=$SECONDS
-op_rc=0
-op_out="$(HOME="$fixture_home" PATH="$op_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || op_rc=$?
-op_elapsed=$((SECONDS - op_started))
-sleep 0.5
-op_left="$("$op_real_pgrep" -f "^sleep $op_respawn_sleep\$" || true)"
-op_sync="$(cat "$op_fakebin/sync" 2>/dev/null || true)"
-# Each condition that fails is named in the message, so a failure points at
-# its own cause (an extra verdict, or doctor stopping after the deadline,
-# is not read as a hold that did not end as stopped).
-op_why=""
-[[ "$op_rc" -eq 0 ]] || op_why+="; doctor exited $op_rc"
-[[ -s "$op_fakebin/op.pid" ]] || op_why+="; the fake op never ran"
-[[ "$op_sync" == stopped ]] || op_why+="; the hold ended as '${op_sync:-never asked}' instead of stopped"
-[[ -z "$op_left" ]] || op_why+="; the respawning probe left a process behind ($op_left)"
-(( op_elapsed < 45 )) || op_why+="; doctor took ${op_elapsed}s (45s or more)"
-grep -Fxq "$op_unchecked" <<< "$op_out" || op_why+="; the not-checked verdict is missing"
-grep -Fq "$op_signed_in" <<< "$op_out" && op_why+="; also reported as signed in"
-grep -Fq "$op_signed_out" <<< "$op_out" && op_why+="; also reported as not signed in"
-grep -Fq "== SSH (1Password agent) ==" <<< "$op_out" || op_why+="; doctor did not go on to the SSH section"
-grep -Fq "kill_tree:" <<< "$op_out" && op_why+="; kill_tree warned"
-if [[ -z "$op_why" ]]; then
-  ok "test passed: an op whoami with no answer is killed at the deadline (${op_elapsed}s), reported as not checked, doctor continues, and a probe that starts its next command when one ends leaves nothing behind"
-else
-  printf '%s\n' "$op_out" >&2
-  fail "test failed: an op whoami with no answer (rc=$op_rc, ${op_elapsed}s): ${op_why#; }"
-  status=1
-  [[ -z "$op_left" ]] || kill $op_left 2>/dev/null || true
-  # A cleanup that never reached the fake op leaves it looping on the
-  # held mark, which the rm -rf below removes for good: stop its tree too,
-  # only while that pid is still the fake op (kill_tree stops and kills a
-  # whole tree, so a reused pid must not be taken for it).
-  op_pid="$(cat "$op_fakebin/op.pid" 2>/dev/null || true)"
-  if [[ -n "$op_pid" ]] && ps -o command= -p "$op_pid" 2>/dev/null | grep -Fq "$op_fakebin/op"; then
-    kill_tree "$op_pid"
-  fi
-fi
-rm -rf "$op_fakebin"
+#     OP-a) personal with op on PATH -> found, sign-in named as not checked,
+#           and none of the verdicts of the probe doctor had before.
+pw_expect "1Password: op on PATH is reported found and never run (allowSecretsAccess=true)" "$pw_fakebin:$PATH" personal \
+  "$pw_found" ! "$pw_missing" "op signed in" "not signed in" "sign-in state not checked" "$pw_disabled"
+#     OP-b) personal without op on PATH -> the not-found warn. The PATH: yq,
+#           the host stubs but op, and a copy of the system dirs without op
+#           (the NT pattern), so a real op on the developer's machine or the
+#           CI runner cannot answer.
+ln -sf "$(command -v yq)" "$pw_tools/yq"
+for host_tool in herdr claude codex opencode brew npm gh; do
+  ln -sf "$host_stub_dir/bin/$host_tool" "$pw_tools/$host_tool"
+done
+ln -s /bin/* "$pw_sysbin/"
+ln -sf /usr/bin/* "$pw_sysbin/"
+rm -f "$pw_sysbin/op"
+pw_expect "1Password: no op on PATH is the not-found warn (allowSecretsAccess=true)" "$pw_tools:$pw_sysbin" personal \
+  "$pw_missing" ! "op found" "$pw_disabled"
+#     OP-c) work (allowSecretsAccess=false) with op on PATH -> disabled, as
+#           before, and op never run.
+pw_expect "1Password: secret access disabled for work, op on PATH never run" "$pw_fakebin:$PATH" work \
+  "$pw_disabled" ! "op found" "$pw_missing"
+rm -rf "${pw_fakebin:?}" "${pw_tools:?}" "${pw_sysbin:?}" "$pw_calls"
 
-# KT) kill_tree itself (lib-policy.sh, #440). OP-e and the suite interrupt
+# KT) kill_tree itself (lib-policy.sh, #440). HI-d4 and the suite interrupt
 #     check catch a kill_tree that lists a process's children before it
 #     stops the process, but not its wait for the stop: SIGSTOP is delivered
 #     asynchronously, so kill_tree lists the children only once ps shows the
@@ -8667,6 +8670,14 @@ fi
 rm -rf "${nt_home:?}" "${nt_fakebin:?}" "${nt_sysbin:?}" "$nt_calls"
 
 fi # end of part 3
+
+# doctor never runs op (#662): no run of this suite, in any part and for any
+# profile, may have reached the host stub op, which records each call.
+if grep -q '^op ' "$host_stub_dir/calls" 2>/dev/null; then
+  grep '^op ' "$host_stub_dir/calls" >&2
+  fail "test failed: a doctor run of this suite ran op (doctor only looks for it on PATH, #662)"
+  status=1
+fi
 
 if [[ "$status" -eq 0 ]]; then
   ok "doctor tests passed${TEST_DOCTOR_PART:+ (part $TEST_DOCTOR_PART of $doctor_parts)}"
