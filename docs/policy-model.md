@@ -489,6 +489,24 @@ container runtime(Colima・docker の CLI・docker-compose)は software catalog 
 - 初回の手順(2 つの directory だけを mount し、`~/.ssh/config` を書き換えさせない Colima の引数)、image の更新、
   残る risk は [otel-backend](otel-backend.md)。
 
+## CI の runner 用の VM(`ci-runner-vm` module、#656)
+
+agent-tools の `personal-ci-runner`(agent-tools#803)が private の repo の CI の job を動かす VM を、Colima の profile `ci`
+(`~/.colima/ci/colima.yaml`)として managed にする。otel backend の default の VM とは別の VM にする。
+
+- **module 列挙だけで gate**(capability 無し)。personal のみ列挙する。
+- **apply は file を置くだけ**。VM の作成と起動は人が `colima start --profile ci --save-config=false` で行う(flag を付けない
+  start は file を Colima の書式に書き直す)。VM の中身と Colima の状態は管理しない。自動起動は #656 の後半で足す。
+- file が守る性質: host の directory を共有しない(`mounts: null`。`[]` は `$HOME` を書き込み可で共有する)、docker の context を
+  切り替えない、VM の port を host に転送しない、`~/.ssh/config` を書き換えない。provision の script が、起動のたびに専用の
+  nftables の table で、container から host の gateway(lima が host の loopback につなぐ address)への転送と、IPv6 の転送を落とす。
+  Colima 0.10.3 が書く key をすべて書く(書かない key は既定になる)。`test-ci-runner-vm.sh` が pin する。
+- **doctor**: file の presence。file があるときは、profile の状態と、動いている VM の host の共有と規則を読むだけで確かめる
+  (provision の script が失敗しても VM は起動するため)。答えが取れないときは「未確認」と書き、ok にはしない。**preflight**:
+  既存 file の置換 warn(中身は読まない)。
+- 塞ぐのは host の gateway だけ。LAN の機器や host の全 interface の service には届きうる。初回の手順・実測・限界は
+  [ci-runner-vm](ci-runner-vm.md)。
+
 ## dormant capability の扱い(残す基準)
 
 宣言だけで実装が無い capability を schema に置いてよいのは、次の**両方**を満たすときだけ

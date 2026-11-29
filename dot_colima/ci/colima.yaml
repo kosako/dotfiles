@@ -1,0 +1,90 @@
+# Managed by chezmoi from kosako/dotfiles (ci-runner-vm module, #656).
+# The Colima profile `ci`: the VM that runs the CI jobs of private repos for
+# agent-tools' personal-ci-runner (docker context `colima-ci`), apart from the
+# default profile's VM (the otel backend). Apply starts nothing: a person runs
+#   colima start --profile ci --save-config=false
+# and no other flag, so the VM is made from this file as it is.
+# Measured on Colima 0.10.3 (see docs/ci-runner-vm.md):
+#   - Every key is written out. A key left out takes Colima's default, and
+#     the defaults mount $HOME writable, rewrite ~/.ssh/config and switch the
+#     active docker context.
+#   - A start without --save-config=false rewrites this file in Colima's own
+#     layout (its comments instead of these; the values stay), which the
+#     doctor's managed drift section then reports; chezmoi apply restores it.
+#     Any other flag makes the VM differ from this file.
+#   - A failing provision script does not stop the start: the VM comes up
+#     without the guard. doctor checks the running VM for it.
+cpu: 4
+# GiB. Disk can only grow (colima start --disk), never shrink.
+disk: 40
+memory: 6
+# arm64: personal-ci-runner pins the linux/arm64 runner image.
+arch: aarch64
+runtime: docker
+modelRunner: docker
+hostname: colima-ci
+kubernetes:
+  enabled: false
+  version: v1.35.0+k3s1
+  k3sArgs:
+    - --disable=traefik
+  port: 0
+# false: starting this profile must not switch the active docker context
+# (the otel backend and the user's own docker commands stay on `colima`).
+# The runner names its context (colima-ci) explicitly.
+autoActivate: false
+network:
+  address: false
+  mode: shared
+  interface: en0
+  preferredRoute: false
+  dns: null
+  dnsHosts: {}
+  hostAddresses: false
+  # The host gateway: lima maps this address to the host's loopback. The
+  # guard below drops forwarded traffic to it; the two must stay equal.
+  gatewayAddress: 192.168.5.2
+forwardAgent: false
+docker: {}
+vmType: vz
+# none: no port of the VM appears on the host. With the default (ssh) lima
+# forwards the ports the VM listens on to the host, some of them on every
+# interface of the host; the CI VM has nothing to offer the host.
+portForwarder: none
+rosetta: false
+binfmt: true
+nestedVirtualization: false
+mountType: virtiofs
+mountInotify: false
+cpuType: ""
+# The guard: containers (the CI jobs) must not reach services that listen on
+# the host's loopback, which they otherwise do through the host gateway.
+# after-boot runs at every start, after the VM boots and before docker
+# starts, as the VM's user (hence sudo). Its own nftables table, so docker's
+# iptables rules cannot come before it. IPv6 is not forwarded at all (the
+# default bridge has none). Measured: the host's 127.0.0.1:4318 answers a
+# container without the guard and times out with it; DNS and GitHub work.
+provision:
+  - mode: after-boot
+    script: |
+      set -eu
+      sudo nft -f - <<'NFT'
+      table inet dotfiles_ci_guard
+      delete table inet dotfiles_ci_guard
+      table inet dotfiles_ci_guard {
+        chain forward {
+          type filter hook forward priority filter - 10; policy accept;
+          ip daddr 192.168.5.2 drop
+          meta nfproto ipv6 drop
+        }
+      }
+      NFT
+sshConfig: false
+sshPort: 0
+# null, not []: [] is Colima's default, which mounts $HOME writable. null is
+# what `--mount none` saves, and shares no host directory with the VM.
+mounts: null
+diskImage: ""
+forceDiskImage: false
+rootDisk: 20
+env: {}

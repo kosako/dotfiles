@@ -1,0 +1,147 @@
+# CI の runner 用の VM(`ci-runner-vm` module、#656)
+
+private の repo の CI を手元で走らせる agent-tools の `personal-ci-runner`(agent-tools#803)は、job ごとに container を
+作って self-hosted runner を動かす。その container を動かす VM を、Colima の profile `ci` として dotfiles が用意する。
+otel backend が載る default の profile とは別の VM にし、CI の job と同居させない。
+
+## 何を管理するか
+
+| もの | 正本 | 誰が動かすか |
+| --- | --- | --- |
+| profile `ci` の設定 `~/.colima/ci/colima.yaml` | dotfiles(`dot_colima/ci/colima.yaml`) | `chezmoi apply` が置く |
+| VM の起動・停止 | 人 | `colima start --profile ci --save-config=false` |
+| VM の中身(disk、docker の image と container)、Colima の状態(`~/.colima/_lima/` など) | Colima(管理しない) | Colima |
+| runner の本体と設定(`~/.config/agent-tools/ci-runner.json`。`docker_context` は `colima-ci`) | agent-tools | 人が設定を書き、runner を起動する |
+| login のときの自動起動 | dotfiles(#656 の後半。agent-tools#803 の PR 2 の後) | まだ無い |
+
+apply は file を置くだけで、VM を作りも起動もしない。personal の profile だけが module を列挙する。
+
+## 設定の値
+
+- CPU 4・memory 6 GiB・disk 40 GiB(2026-11-29 に決めた)。job を 1 つずつ動かす前提で、runner の設定の例の container
+  (CPU 2・memory 4096 MB)が 1 つ入り、VM と docker の分の余裕がある。disk は後から増やせるが、減らせない。
+- arch は `aarch64`。runner は linux/arm64 の image を digest で固定する。
+- 次の 5 つが守りの値で、`test-ci-runner-vm.sh` がそれぞれを pin する。
+  - `mounts: null`。host の directory を VM に見せない。**`[]` にしない**。`[]` は Colima の既定で、`$HOME` を書き込み可で
+    共有する(実測)。`null` は `--mount none` が保存する値。
+  - `autoActivate: false`。起動しても、今の docker の context(`colima`)を切り替えない。otel backend と、人の docker の
+    command は default の VM のまま。runner は context の名前(`colima-ci`)を明示して使う。
+  - `portForwarder: none`。VM の port を host に出さない。既定(`ssh`)では、lima が VM の中で待ち受ける port を host に
+    転送し、host の全 interface に出る port もある。CI の VM は host に何も出す必要がない。
+  - `sshConfig: false`。`~/.ssh/config` を書き換えない。
+  - 下の「塞ぐ規則」の provision の script。
+- Colima 0.10.3 が書く key をすべて書く。書かない key は Colima の既定になり、既定は上の守りを外す。
+
+## 初回の手順
+
+1. file を置く(全体の `chezmoi apply` でもよい)。
+
+   ```sh
+   mkdir -p ~/.colima
+   chezmoi apply ~/.colima/ci ~/.colima/ci/colima.yaml
+   ```
+
+2. VM を作る。**flag は `--save-config=false` だけを付ける**(下の「Colima の動き」)。
+
+   ```sh
+   colima start --profile ci --save-config=false
+   ```
+
+   出力に `error running after-boot provision script(s)` の warning が出たら、塞ぐ規則がかかっていない。VM は起動して
+   しまうので、止めて原因を見る(`colima stop --profile ci`)。
+
+3. 確かめる。`./scripts/doctor.sh` の「CI runner VM」の節が、host の共有なしと、規則ありを ok で出す。docker の context が
+   `colima` のままであることも見る(`docker context show`)。
+
+4. 塞いでいることを、container から確かめる。default の profile の otel backend が動いていて、host の `127.0.0.1:4318` が
+   答える状態で行う(答える相手がいないと、塞いだのか待ち受けがないのかを見分けられない)。
+
+   ```sh
+   docker --context colima-ci run --rm alpine:3.22 sh -c \
+     'wget -q -O /dev/null -T 5 http://host.lima.internal:4318/; echo "host rc=$?"; wget -q -O /dev/null -T 10 https://github.com/; echo "github rc=$?"'
+   ```
+
+   host は `download timed out` で終わり、GitHub は `rc=0` になる。規則がないと、host は `404 Not Found` を返す。
+
+## 起動するとき
+
+- いつも `colima start --profile ci --save-config=false` で起動する。`--save-config=false` が無いと、Colima はこの file を
+  自分の書式(Colima の comment)に書き直す。値は変わらないが、managed の file と違うので doctor の managed drift の節が
+  報告する。`chezmoi apply` で戻る。
+- ほかの flag(`--cpu` など)を付けない。VM がこの file と違う設定で動く。値を変えるときは、下の「値を変えるとき」。
+- 止めるときは `colima stop --profile ci`。
+
+## 塞ぐ規則
+
+CI の job(container)から、host の loopback で待ち受ける service(otel backend など)に届かないようにする。
+
+- 入口は lima の host の gateway(`192.168.5.2`、名前は `host.lima.internal`)。lima はこの address を host の loopback に
+  つなぐ。docker の bridge の gateway(`172.17.0.1`)からは届かない(agent-tools#803 の smoke)。
+- provision の script(`mode: after-boot`)が、起動のたびに専用の nftables の table(`inet dotfiles_ci_guard`)を作り直す。
+  forward の hook で、gateway への転送と、IPv6 の転送をすべて落とす。docker の default の bridge は IPv6 を持たない。
+- docker の iptables の規則とは別の table にする。docker の規則の並びに関係なく、落とす規則が効く。
+- after-boot は、VM の起動の後、docker の起動の前に、VM の user で走る(だから `sudo`)。`mode: system` は root で走るが、
+  失敗しても warning すら出ない(実測)。
+- gateway の address は、file の `network.gatewayAddress` と script の address の 2 か所にある。2 つを揃える
+  (`test-ci-runner-vm.sh` が見る)。doctor は、VM の今の default route の gateway と table を比べる。
+
+実測(2026-11-29、使い捨ての profile)では、規則がないとき container から host の `127.0.0.1:4318` が `404` を返し、規則が
+あると timeout になった。DNS と GitHub には届いた。規則は VM の再起動の後にもかかり、VM の中で docker を再起動しても残った。
+
+## Colima の動き(実測、colima 0.10.3)
+
+- `~/.colima/<profile>/colima.yaml` が先にあれば、`colima start --profile <profile>` はそれで VM を作る。
+- `--save-config=false` が無い start は、file を Colima の書式で書き直す(comment を Colima の template のものに替える。値は
+  同じ)。`--save-config=false` を付けると、作るときも、起動し直すときも、file に触れない。
+- `mounts: []` は `$HOME` を書き込み可で共有する。`mounts: null` は何も共有しない。
+- provision の script が失敗しても、`colima start` は成功で終わる(exit 0)。after-boot は warning を 1 行出し、system は何も
+  出さない。VM は規則なしで動く。
+- `autoActivate: false` で、docker の context は変わらない。context `colima-ci` は作られる。
+- `portForwarder: none` でも、docker の context は使える。lima は host の port を 1 つも持たない。
+
+## 値を変えるとき
+
+1. `dot_colima/ci/colima.yaml` を直し、`test-ci-runner-vm.sh` の pin も直す(PR)。
+2. 使い捨ての profile で確かめる。file を `~/.colima/<使い捨ての名前>/colima.yaml` に写し(hostname だけ替える)、
+   `colima start --profile <名前> --save-config=false` で起動して、上の「初回の手順」の 3 と 4 を当てる。終わったら
+   `colima delete --profile <名前> --data --force` で消す。
+3. merge の後に apply し、`colima stop --profile ci` と `colima start --profile ci --save-config=false` で起動し直す。
+
+disk は増やすことしかできない。memory と CPU は、起動し直すと効く。
+
+## doctor
+
+「CI runner VM (report-only)」の節。値(address、共有の path)は出さない。どれも期限付きの読み取りで、起動も変更もしない。
+
+| 確かめること | 結果 |
+| --- | --- |
+| managed の file があるか | 無ければ action(`mkdir -p ~/.colima` → `chezmoi apply`)。何も問い合わせない |
+| colima と jq があるか | 無ければ item で、何も問い合わせない |
+| profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
+| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(止める → apply → 起動) |
+| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(止める → apply → 起動)。route が読めない → 未確認 |
+
+login の常駐の登録の有無は、自動起動と一緒に足す。
+
+preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply が置き換えることを warn する(中身は読まない)。
+
+## 限界
+
+- 塞ぐのは host の gateway だけ(2026-11-29 に決めた)。自宅の LAN の機器や、host の全 interface で待ち受ける service には、
+  container から届きうる(測っていない)。届く先を internet だけにするなら、private の address の範囲も塞ぐ(別に決める)。
+- 規則は VM の中にある。VM の中で root になれる process は外せる。job は container の中で、capability を持たずに動く
+  (runner が `--cap-drop ALL` と `no-new-privileges` で起動する)ので、container の中からは VM の規則を変えられない。
+- 規則の script が失敗しても VM は起動する。doctor が見るのは doctor を走らせた時点だけで、runner は起動の前に規則を
+  確かめない。
+- Colima や VM の image を上げると、nft の表示の形が変わりうる。そのときは doctor が action を出す。上の「初回の手順」の 4 で
+  確かめ直し、doctor の期待を直す。
+- `--save-config=false` を付け忘れた start は、file を書き直す(値は同じ)。doctor の managed drift の節で分かる。
+- 自動起動はまだ無い。machine を再起動したら、人が起動する。
+
+## 検証
+
+- `scripts/test-ci-runner-vm.sh`: personal だけが apply すること、managed-by の見出し、pin した値、守りの値の 1 つずつ、
+  mode(0644 / 0755)、`~/.colima` のほかの file に触れないこと。
+- `scripts/test-doctor.sh` の CV の case: 偽の colima で、上の doctor の表の分岐と、読み取りだけの command を走らせることを
+  見る。規則の table は、実測の表示と、managed の script から取り出したものの 2 つで ok になる。
+- 実機の確かめ方は上の「初回の手順」の 3 と 4。

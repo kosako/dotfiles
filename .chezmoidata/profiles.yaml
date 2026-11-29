@@ -54,6 +54,12 @@ profiles:
       # not distributed to work (decided 2026-11-11). Apply places the files
       # and starts nothing.
       - otel-backend
+      # #656: managed Colima profile for the CI self-hosted runner
+      # (~/.colima/ci/colima.yaml: a VM apart from the otel backend's, no
+      # host share, no port forwarded to the host, and a guard that keeps
+      # the CI containers off the host's loopback). Module-gated, personal
+      # only. Apply places the file and starts nothing.
+      - ci-runner-vm
     capabilities:
       installPackages: true
       installGuiApps: true
