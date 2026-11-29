@@ -169,6 +169,16 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
 - host に `*:53` の待ち受けが見える(`limactl`)。Lima の pseudoloopback で、loopback 以外からの接続は拒否される
   (LAN の address からの DNS の問い合わせが reset されることを確認)。特権 port を `127.0.0.1` に bind できない
   macOS の制約への、Lima の対処。
+  - VM の中の dnsmasq が `127.0.0.1:53` で待ち受けるので、Lima の `127.0.0.1` の規則で host の `127.0.0.1:53` に
+    出る。53 は特権 port で、root でない process は `127.0.0.1` には bind できず、`0.0.0.0` にはできる(1023 番で
+    確かめた)。そこで Lima は全 interface で待ち受け、相手の address が loopback でない接続を転送せずに閉じる。
+  - LAN の address からも TCP の接続(handshake)は成り立つので、port の scan では 53/tcp が開いて見える。DNS の
+    答えは返らない。転送されるのは TCP だけで、host に UDP の 53 番の待ち受けは無い(#658 で 2026-11-29 に
+    再確認。macOS の firewall は無効のまま)。
+  - 確かめ方: `lsof -nP -iTCP:53 -sTCP:LISTEN` で `limactl` の `*:53`、`dig +tcp @<LAN の address> example.com`
+    で `connection reset`、`dig +tcp @127.0.0.1 example.com` で答え。拒否は `~/.colima/_lima/colima/ha.stderr.log`
+    に `pseudoloopback forwarder: rejecting non-loopback remoteAddr` の行で残る。塞ぐ設定は足していない。LAN からは届かず、
+    VM の `127.0.0.1` を host の `127.0.0.1` に出す規則は otel backend の 3 つの port も使うため。
 - Codex の sandbox の中からは、docker の socket に届かない(`codex sandbox -- docker ps` が permission denied)。
   sandbox の外で動く agent からは届くので、docker の command を許可するかは各 agent の承認の設定で決まる。
 
