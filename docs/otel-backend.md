@@ -89,10 +89,11 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
    ./scripts/install-packages.sh --apply
    ```
 
-2. 定義を置き、保管の directory を作る。VM が mount する 2 つの directory は、VM を起動する前に在る必要がある。
+2. 定義と Lima の override を置き、保管の directory を作る。VM が mount する 2 つの directory は、VM を起動する前に
+   在る必要がある。override (VM の 53 番を host に転送しない規則。下の「Colima の動き」) も、VM を起動する前に置く。
 
    ```sh
-   chezmoi apply ~/.config/otel-lgtm
+   chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
    mkdir -p ~/.local/share/otel-lgtm/archive
    chmod 700 ~/.local/share/otel-lgtm ~/.local/share/otel-lgtm/archive
    ```
@@ -152,7 +153,7 @@ mount は、VM を止めて引数を付けて起動し直せば変わる(実測�
 保たれる)。VM の disk はそのままなので、backend の data も残る。
 
 ```sh
-chezmoi apply ~/.config/otel-lgtm
+chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
 mkdir -p ~/.local/share/otel-lgtm/archive
 chmod 700 ~/.local/share/otel-lgtm ~/.local/share/otel-lgtm/archive
 colima stop
@@ -180,7 +181,8 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
   - 規則に `guestIP` を書かない。既定の `127.0.0.1` は、bind の address の `0.0.0.0`・`::`・`::1` にも当たる。
     `guestIP: "0.0.0.0"` の規則は `127.0.0.1:53` に当たらず、53 番は転送されたままだった(使い捨ての profile で実測)。
   - 効くのは VM の次の起動から。file を置いた・変えた後は、VM を起動し直す。`brew services` で常駐させた default の
-    VM は `brew services restart colima`、手で起動した VM は `colima stop` の後に `colima start`(`ci` は
+    VM は、`brew services stop colima` → `colima stop` → `brew services start colima` の順。`brew services stop` だけでは
+    VM は動いたまま残る(2026-11-30 に実測)。手で起動した VM は `colima stop` の後に `colima start`(`ci` は
     `--profile ci --save-config=false`)。
   - 確かめ方: `lsof -nP -iTCP:53 -sTCP:LISTEN` に `limactl` の行が無いこと。VM の起動の log
     (`~/.colima/_lima/<VM>/ha.stderr.log`。default は `colima`)に `Not forwarding TCP 127.0.0.1:53` の行があること。
@@ -188,6 +190,11 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
   - 実測(2026-11-30、Colima 0.10.3・Lima 2.3.0、使い捨ての profile): override の規則があると、VM の
     `127.0.0.1:53` と `[::1]:53` は転送されず、VM の中で `127.0.0.1:18080` に開いた port は host の `127.0.0.1:18080` に
     出て、HTTP の 200 を返した。
+  - 実測(2026-11-30、otel backend の default の VM を上の順で起動し直した後): host に `*:53` の待ち受けは無く、
+    LAN の address と `127.0.0.1` の 53 番への TCP の接続は `Connection refused`。VM の起動の log に
+    `Not forwarding TCP 127.0.0.1:53` と `Not forwarding TCP [::1]:53`。otel backend の 3 つの port は `127.0.0.1` で
+    待ち受け、container は healthy、Grafana の `/api/health` は `database: ok`、OTLP/HTTP の `/v1/logs` への POST は
+    200。VM を止めてから port が戻るまで、約 30 秒だった。
 - Codex の sandbox の中からは、docker の socket に届かない(`codex sandbox -- docker ps` が permission denied)。
   sandbox の外で動く agent からは届くので、docker の command を許可するかは各 agent の承認の設定で決まる。
 

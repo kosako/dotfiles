@@ -148,7 +148,7 @@ section "otel-backend: managed content"
 # 2) Header on line 1 (doctor's managed-path orphan scan keys on it). A
 #    dashboard is strict JSON, so it carries the header in its description
 #    (the scan searches the whole file).
-for f in "$managed" "$archive_cfg" "$provider_cfg"; do
+for f in "$managed" "$archive_cfg" "$provider_cfg" "$lima_override"; do
   if head -n 1 "$f" | grep -Fq "Managed by chezmoi"; then
     ok "test passed: line 1 of ${f#"$personal_root/home/"} carries the managed-by header"
   else
