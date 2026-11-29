@@ -118,8 +118,8 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 | managed の file があるか | 無ければ action(`mkdir -p ~/.colima` → `chezmoi apply`)。何も問い合わせない |
 | colima と jq があるか | 無ければ item で、何も問い合わせない |
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
-| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(止める → apply → 起動) |
-| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(止める → apply → 起動)。route が読めない → 未確認 |
+| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(止める → apply → 起動)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
+| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(止める → apply → 起動)。route が読めない、default route が 1 つでない → 未確認 |
 
 login の常駐の登録の有無は、自動起動と一緒に足す。
 

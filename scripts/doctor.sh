@@ -3655,9 +3655,13 @@ report_ci_vm_runtime() {
 # null`). Any virtiofs / 9p / sshfs line of the mount table counts as a
 # share, whatever its shape, so an odd line cannot pass for "none":
 # anything that can use the VM's docker can bind a share into a container.
+# "None" needs a mount table to stand on: an answer without the root
+# filesystem's line (empty, or not a mount table) is "not checked", never
+# "no share" (Codex review, PR #659).
 report_ci_vm_shares() {
-  local line shares=0 share_hint_re
+  local line shares=0 root=0 share_hint_re root_re
   share_hint_re=' type (virtiofs|9p|fuse\.sshfs)( |$)'
+  root_re='^[^ ]+ on / type [^ ]+ \('
   bounded_probe colima ssh --profile "$ci_vm_profile" -- mount
   if [[ "$probe_rc" != "0" ]]; then
     warn "CI runner VM host shares not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
@@ -3665,7 +3669,12 @@ report_ci_vm_shares() {
   fi
   while IFS= read -r line; do
     [[ "$line" =~ $share_hint_re ]] && shares=$((shares + 1))
+    [[ "$line" =~ $root_re ]] && root=1
   done <<< "$probe_lines"
+  if [[ "$shares" -eq 0 && "$root" -eq 0 ]]; then
+    warn "CI runner VM host shares not checked: colima ssh -- mount printed no mount table (no line for the root filesystem)"
+    return 0
+  fi
   if [[ "$shares" -gt 0 ]]; then
     action "CI runner VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) with the VM — anything that can use the VM's docker (the CI runner) can bind them into a container; the managed file shares none (mounts: null), so the VM runs on other settings" \
       "${ci_vm_restart_steps[@]}"
@@ -3675,25 +3684,31 @@ report_ci_vm_shares() {
 }
 # report_ci_vm_guard — the guard's table must be in the VM exactly as the
 # managed provision script writes it, with the drop on the VM's current
-# default gateway (lima maps it to the host's loopback; the file's
+# one default gateway (lima maps it to the host's loopback; the file's
 # gatewayAddress and the script's address must stay equal). The table is
 # compared line by line after trimming: an extra rule (an accept before the
 # drop) or another address is a departure. A missing table is an action,
 # since Colima starts the VM even when the script fails.
 report_ci_vm_guard() {
-  local line gw route_re got="" want
+  local line gw="" routes route_re got="" want
   route_re='^default via ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)( |$)'
   bounded_probe colima ssh --profile "$ci_vm_profile" -- ip -4 route show default
   if [[ "$probe_rc" != "0" ]]; then
     warn "CI runner VM guard not checked: the VM's default route could not be read (exit ${probe_rc:-none within ${probe_deadline}s})"
     return 0
   fi
-  line="${probe_lines%%$'\n'*}"
-  if ! [[ "$line" =~ $route_re ]]; then
+  # Exactly one default route, with a gateway: with two, traffic may leave
+  # by the one the guard does not name (Codex review, PR #659).
+  routes=0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    routes=$((routes + 1))
+    [[ "$line" =~ $route_re ]] && gw="${BASH_REMATCH[1]}"
+  done <<< "$probe_lines"
+  if [[ "$routes" -ne 1 || -z "$gw" ]]; then
     warn "CI runner VM guard not checked: the VM's default route is not one gateway address"
     return 0
   fi
-  gw="${BASH_REMATCH[1]}"
   bounded_probe colima ssh --profile "$ci_vm_profile" -- sudo -n nft list table inet "$ci_vm_table"
   case "$probe_rc" in
     0) ;;

@@ -2083,6 +2083,16 @@ cv_healthy
 printf '255' > "$cv_state/mount-rc"
 cv_expect "colima ssh mount failing -> not checked" -- \
   "[warn] CI runner VM host shares not checked: colima ssh gave no usable answer (exit 255)" "$cv_guard_ok" ! "$cv_no_share"
+# CV-8b) an answer that is not a mount table (empty, or no line for the
+#        root filesystem) with exit 0 -> not checked, never "no share"
+#        (Codex review, PR #659); the guard is still read.
+for cv_not_table in '' 'hello'; do
+  cv_healthy
+  printf '%s' "$cv_not_table" > "$cv_state/mount-out"
+  cv_expect "colima ssh mount printing '$cv_not_table' -> not checked" -- \
+    "[warn] CI runner VM host shares not checked: colima ssh -- mount printed no mount table (no line for the root filesystem)" "$cv_guard_ok" \
+    ! "$cv_no_share" "CI runner VM shares "
+done
 # CV-9) the default route unreadable or not one gateway -> guard not checked,
 #       and the table is not read.
 cv_healthy
@@ -2098,6 +2108,14 @@ cv_healthy
 printf 'default dev eth0 scope link\n' > "$cv_state/route-out"
 cv_expect "a default route without a gateway address -> guard not checked" -- \
   "[warn] CI runner VM guard not checked: the VM's default route is not one gateway address" ! "$cv_guard_ok" "unguarded"
+# CV-9b) two default routes (the first one the guard names) or none -> guard
+#        not checked: traffic may leave by the other (Codex review, PR #659).
+for cv_routes in $'default via 192.168.5.2 dev eth0 metric 200\ndefault via 10.0.0.1 dev eth1 metric 300' ''; do
+  cv_healthy
+  printf '%s\n' "$cv_routes" > "$cv_state/route-out"
+  cv_expect "default routes '${cv_routes//$'\n'/ | }' -> guard not checked" -- \
+    "[warn] CI runner VM guard not checked: the VM's default route is not one gateway address" ! "$cv_guard_ok" "unguarded"
+done
 # CV-10) the guard's table missing -> action with the restart steps.
 cv_healthy
 printf '1' > "$cv_state/nft-rc"
