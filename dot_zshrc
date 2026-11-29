@@ -135,28 +135,31 @@ if [[ -n ${HERDR_PANE_ID-} && -n ${HERDR_WORKSPACE_ID-} ]] && (( $+commands[herd
   # STATE.lock lets one background run do the work at a time.
   #
   # _herdr_pane_name_apply STATE NUMBER BASE: one request. Returns non-zero to
-  # stop the run (a name someone else set, or herdr failing); returns zero,
-  # renaming nothing, when a newer request came while herdr answered.
+  # stop the run (a name someone else set, or herdr failing or answering
+  # nothing usable); returns zero, renaming nothing, when a newer request came
+  # while herdr answered (checked right before the rename). jq -n with input
+  # fails on an empty answer, so a herdr that prints nothing is a failure.
   _herdr_pane_name_apply() {
-    local state=$1 seq=$2 base=$3 json own now last name n=1
+    local state=$1 seq=$2 base=$3 json out own now last name n=1
     local -a others
     json="$(herdr pane list --workspace "$HERDR_WORKSPACE_ID")" || return 1
-    own="$(jq -r --arg id "$HERDR_PANE_ID" '[.result.panes[] | select(.pane_id == $id)] | if length == 1 then (.[0].label // "") else error("pane") end' <<< "$json")" || return 1
-    others=("${(@f)$(jq -r --arg id "$HERDR_PANE_ID" '.result.panes[] | select(.pane_id != $id) | .label // empty' <<< "$json")}")
+    own="$(jq -nr --arg id "$HERDR_PANE_ID" 'input | [.result.panes[] | select(.pane_id == $id)] | if length == 1 then (.[0].label // "") else error("pane") end' <<< "$json")" || return 1
+    others=("${(@f)$(jq -nr --arg id "$HERDR_PANE_ID" 'input | .result.panes[] | select(.pane_id != $id) | .label // empty' <<< "$json")}")
     [[ -r $state.last ]] && last="$(<$state.last)"
     if [[ $own != "$last" ]]; then
       : >| "$state.stop"
       return 1
     fi
-    [[ "$(<$state.req)" == "$seq"$'\t'* ]] || return 0
     name=$base
     while (( ${others[(Ie)$name]} )); do name="$base-$(( ++n ))"; done
     [[ $name == "$own" ]] && return 0
-    now="$(herdr pane get "$HERDR_PANE_ID" | jq -r '.result.pane.label // ""')" || return 1
+    out="$(herdr pane get "$HERDR_PANE_ID")" || return 1
+    now="$(jq -nr 'input | .result.pane | if type == "object" then (.label // "") else error("pane") end' <<< "$out")" || return 1
     if [[ $now != "$own" ]]; then
       : >| "$state.stop"
       return 1
     fi
+    [[ "$(<$state.req)" == "$seq"$'\t'* ]] || return 0
     herdr pane rename "$HERDR_PANE_ID" "$name" || return 1
     print -r -- "$name" >| "$state.last"
   }

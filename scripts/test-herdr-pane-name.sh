@@ -29,8 +29,9 @@ set -euo pipefail
 #   - a name set between the hook's list and its rename is kept (the name is
 #     read once more right before the rename), and naming stops;
 #   - a cd while the first run is held right before its rename does not make
-#     this shell's own two runs race (one run at a time): the newer name is
-#     set and naming does not stop;
+#     this shell's own two runs race (one run at a time): only the newer name
+#     is set and naming does not stop;
+#   - a herdr pane get that prints nothing (exit 1 or 0) renames nothing;
 #   - in a real interactive zsh on a pseudo-terminal, the first prompt comes
 #     while herdr is held (the calls run in the background), no job notice is
 #     printed, and the pane gets its name once herdr is released.
@@ -96,6 +97,10 @@ if [ "$#" -eq 4 ] && [ "$1" = pane ] && [ "$2" = list ] && [ "$3" = --workspace 
   exit 0
 fi
 if [ "$#" -eq 3 ] && [ "$1" = pane ] && [ "$2" = get ]; then
+  # get-empty: the next get prints nothing and exits with the mark's content.
+  if [ -e "$st/get-empty" ] && mv "$st/get-empty" "$st/get-empty-taken" 2>/dev/null; then
+    exit "$(cat "$st/get-empty-taken")"
+  fi
   # get gate: the first get call to take it waits until release-get exists.
   if [ -e "$st/gate-get" ] && mv "$st/gate-get" "$st/gate-get-held" 2>/dev/null; then
     i=0
@@ -221,7 +226,7 @@ reset_panes() {
   printf 'w1\n' > "$fixture/state/workspace"
   rm -f "$fixture/state/calls" "$fixture/state/gate" "$fixture/state/gate-held" "$fixture/state/release" \
     "$fixture/state/steal" "$fixture/state/steal-taken" "$fixture/state/gate-get" "$fixture/state/gate-get-held" \
-    "$fixture/state/release-get" "$fixture/log"
+    "$fixture/state/release-get" "$fixture/state/get-empty" "$fixture/state/get-empty-taken" "$fixture/log"
   rm -rf "$fixture/tmp"
   mkdir -p "$fixture/tmp"
 }
@@ -405,22 +410,42 @@ fi
 
 # 10) a cd while the first run is held in its get, right before its rename:
 #     with one run at a time, the cd's run leaves the work to the held run,
-#     which then sets the newer name, and a later cd to home still renames.
+#     which sees the newer request after the get, sets nothing for its own
+#     and then sets the newer name (the older name is never set), and a later
+#     cd to home still renames.
 #     Two runs of this shell at once would race: the cd's run would rename
 #     while the held one waits, and the held one would then read that name as
 #     one set by someone else and stop naming.
 reset_panes ""
 : > "$fixture/state/gate-get"
 run_case held_get "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other"
-if [[ "$(own_label)" == "~" && -e "$fixture/state/gate-get-held" ]] \
+if [[ "$(own_label)" == "~" && -e "$fixture/state/gate-get-held" && "$(renames)" == 2 ]] \
   && grep -Fxq 'pane rename w1:p1 other' "$fixture/state/calls" \
+  && ! grep -Fxq 'pane rename w1:p1 proj' "$fixture/state/calls" \
   && ! ls "$fixture"/tmp/dotfiles-herdr-pane-name/*.stop >/dev/null 2>&1; then
-  ok "test passed: a cd while the first run is held before its rename does not make this shell's runs race (the newer name is set, naming goes on)"
+  ok "test passed: a cd while the first run is held before its rename does not make this shell's runs race (only the newer name is set, naming goes on)"
 else
   printf 'label=%s\ncalls:\n%s\n' "$(own_label)" "$(cat "$fixture/state/calls" 2>/dev/null)" >&2
   fail "test failed: a cd while the first run is held before its rename made this shell's runs race"
   status=1
 fi
+
+# 11) herdr pane get printing nothing (exiting 1, and exiting 0): the answer
+#     is not taken as "no name", nothing is renamed, and naming does not stop
+#     (a later cd tries again).
+for get_rc in 1 0; do
+  reset_panes ""
+  printf '%s\n' "$get_rc" > "$fixture/state/get-empty"
+  run_case first_only "$fixture/work/proj" "$fixture/bin"
+  if [[ "$(own_label)" == "" && "$(renames)" == 0 && -e "$fixture/state/get-empty-taken" ]] \
+    && ! ls "$fixture"/tmp/dotfiles-herdr-pane-name/*.stop >/dev/null 2>&1; then
+    ok "test passed: herdr pane get printing nothing (exit $get_rc) renames nothing and does not stop naming"
+  else
+    printf 'label=%s\ncalls:\n%s\n' "$(own_label)" "$(cat "$fixture/state/calls" 2>/dev/null)" >&2
+    fail "test failed: herdr pane get printing nothing (exit $get_rc) was taken as an answer"
+    status=1
+  fi
+done
 
 # 8) a real interactive zsh on a pseudo-terminal, with the block as its rc,
 #    and the first list call held by the gate: the driver releases herdr only
