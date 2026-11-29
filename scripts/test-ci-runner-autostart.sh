@@ -498,7 +498,8 @@ fi
 #      job started just before the signal and its pid in no variable (as
 #      in the gap between `&` and `$!`), the trap stops the job and ends
 #      with 143. A trap that looked for a pid kept in a variable would
-#      leave the job running (Codex review, PR #664 rounds 2 and 3).
+#      leave the job running, or wait for it: the job sleeps 30s, so the
+#      trap must end within 5s (Codex review, PR #664 rounds 2 to 4).
 w_trap_harness="$personal_root/trap-harness.sh"
 {
   printf '%s\n' 'say() { :; }'
@@ -508,14 +509,16 @@ w_trap_harness="$personal_root/trap-harness.sh"
   printf '%s\n' 'trap on_signal TERM INT HUP' '"$1" &' 'kill -TERM $$' 'wait' 'exit 0'
 } > "$w_trap_harness"
 w_rc=0
+w_started=$SECONDS
 /bin/bash "$w_trap_harness" "$w_bin/linger" </dev/null >/dev/null 2>&1 || w_rc=$?
+w_took=$((SECONDS - w_started))
 sleep 0.5
 w_left=0
 w_leftovers || w_left=1
-if [[ "$w_rc" == "143" && "$w_left" -eq 0 ]] && grep -q '^on_signal() {$' "$w_trap_harness"; then
-  ok "test passed: the trap stops a job started just before the signal whose pid no variable holds (143)"
+if [[ "$w_rc" == "143" && "$w_left" -eq 0 && "$w_took" -le 5 ]] && grep -q '^on_signal() {$' "$w_trap_harness"; then
+  ok "test passed: the trap stops a job started just before the signal whose pid no variable holds (143, ${w_took}s)"
 else
-  fail "test failed: the trap must stop a background job whose pid no variable holds (rc=$w_rc left=$w_left)"
+  fail "test failed: the trap must stop a background job whose pid no variable holds within 5s (rc=$w_rc took=${w_took}s left=$w_left)"
   status=1
 fi
 # 6o2) A read that succeeds while its grandchild shrugs off TERM: after the

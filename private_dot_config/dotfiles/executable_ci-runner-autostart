@@ -31,78 +31,103 @@ say() {
   printf '%s ci-runner-autostart: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"
 }
 
-# bounded_pl (perl: SECONDS OUT COMMAND...) — run COMMAND with a deadline (bash 3.2
-# and macOS have no timeout(1)), so a hung read is a failure. Its stdout
-# goes to the file OUT ("-": this script's own output, the log), never to a
-# pipe: a grandchild that keeps a pipe open would hold a $(...) reader past
-# any deadline (Codex review, PR #664). The timer stays in a perl parent:
-# colima is a Go program and carries on through a SIGALRM of its own
-# (measured: alarm then exec let `colima ssh -- sleep 20` run its 20s).
-# COMMAND runs in a process group of its own, set by both parent and child
-# with the signals held until it is, so a signal never finds the group
-# missing (and a group that is not there falls back to the child itself).
-# At the deadline the group gets TERM, then KILL when it has not ended
-# within 2s, and perl returns 124; on TERM / INT / HUP it does the same
-# and returns 143. After a read exits, what is left of its group gets the
-# same TERM, then KILL when the group has not emptied within 2s: a
-# grandchild that shrugs off TERM would otherwise outlive the read, and
-# bootout would not stop it (AbandonProcessGroup; Codex review, PR #664
-# round 2). The start's group is left alone: the VM's hostagent detaches.
+# bounded_pl (perl: SECONDS OUT COMMAND...) — run COMMAND with a deadline
+# (bash 3.2 and macOS have no timeout(1)), so a hung read is a failure.
+# - Its stdout goes to the file OUT ("-": this script's own output, the
+#   log), never to a pipe: a grandchild that keeps a pipe open would hold a
+#   $(...) reader past any deadline (Codex review, PR #664).
+# - The timer stays in the perl parent: colima is a Go program and carries
+#   on through a SIGALRM of its own (measured: alarm then exec let
+#   `colima ssh -- sleep 20` run its 20s).
+# - COMMAND runs in a process group led by a holder process, which forks
+#   COMMAND, reports its exit status on a pipe and then stays, ignoring
+#   TERM, until the parent KILLs the group. The parent reaps the holder
+#   last, so the group's id (the holder's pid) cannot be taken by another
+#   group while the parent still signals it (Codex review, PR #664 rounds 3
+#   and 4). The signals are held over the forks, so none finds the group
+#   missing.
+# - At the deadline, or on TERM / INT / HUP, the group gets TERM, COMMAND 2s
+#   to end, then KILL; perl returns 124 or 143. After a read exits, what is
+#   left of its group gets TERM, then KILL 0.2s later: a grandchild that
+#   shrugs off TERM would otherwise outlive the read, and bootout would not
+#   stop it (AbandonProcessGroup). After the start exits only the holder
+#   goes; the start's group is left alone (the VM's hostagent detaches).
 bounded_pl='
     use POSIX ();
+    use Time::HiRes ();
     my ($t, $out) = (shift @ARGV, shift @ARGV);
-    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP(), POSIX::SIGALRM());
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
     my $mask = POSIX::SigSet->new();
     POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $mask);
-    my $pid = fork();
-    exit 126 unless defined $pid;
-    if ($pid == 0) {
-      $SIG{$_} = "DEFAULT" for qw(TERM INT HUP ALRM);
+    pipe(my $r, my $w) or exit 126;
+    my $h = fork();
+    exit 126 unless defined $h;
+    if ($h == 0) {
+      close($r);
+      $SIG{$_} = "DEFAULT" for qw(TERM INT HUP);
       setpgrp(0, 0);
+      $SIG{TERM} = "IGNORE";
       POSIX::sigprocmask(POSIX::SIG_SETMASK(), $mask);
-      if ($out ne "-") { open(STDOUT, ">", $out) or POSIX::_exit(126); }
-      exec { $ARGV[0] } @ARGV;
-      POSIX::_exit(127);
-    }
-    setpgrp($pid, $pid);
-    # While the child is not reaped, its pid holds the group id, so a
-    # signal to the group cannot reach a group that reused the id. Once
-    # the child is reaped, KILL goes only to a group that still has a
-    # member (Codex review, PR #664 round 3).
-    my $reaped = 0;
-    my $signal = sub { kill($_[0], -$pid) or kill($_[0], $pid) };
-    my $stop = sub {
-      $signal->("TERM");
-      for (1 .. 20) {
-        $reaped = 1 if !$reaped && waitpid($pid, POSIX::WNOHANG()) == $pid;
-        last if $reaped && !kill(0, -$pid);
-        select(undef, undef, undef, 0.1);
+      my $rc = 126;
+      my $c = fork();
+      if (defined $c && $c == 0) {
+        close($w);
+        $SIG{TERM} = "DEFAULT";
+        if ($out ne "-") { open(STDOUT, ">", $out) or POSIX::_exit(126); }
+        exec { $ARGV[0] } @ARGV;
+        POSIX::_exit(127);
       }
-      kill("KILL", -$pid) if !$reaped || kill(0, -$pid);
-      kill("KILL", $pid) if !$reaped;
-      waitpid($pid, 0) if !$reaped;
-      exit $_[0];
-    };
-    $SIG{ALRM} = sub { $stop->(124) };
-    $SIG{$_} = sub { $stop->(143) } for qw(TERM INT HUP);
-    alarm $t;
+      while (defined $c) {
+        my $got = waitpid($c, 0);
+        if ($got == $c) { $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8; last; }
+        last if $got == -1 && !$!{EINTR};
+      }
+      syswrite($w, "$rc\n");
+      close($w);
+      select(undef, undef, undef, 3600) while 1;
+    }
+    close($w);
+    setpgrp($h, $h);
+    my $signalled = 0;
+    $SIG{$_} = sub { $signalled = 1 } for qw(TERM INT HUP);
     POSIX::sigprocmask(POSIX::SIG_SETMASK(), $mask);
-    my $rc = 1;
-    while (1) {
-      my $got = waitpid($pid, 0);
-      if ($got == $pid) { $reaped = 1; $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8; last; }
-      last if $got == -1 && !$!{EINTR};
-    }
-    alarm 0;
-    if ($out ne "-") {
-      kill("TERM", -$pid);
-      for (1 .. 20) {
-        last unless kill(0, -$pid);
-        select(undef, undef, undef, 0.1);
+    my ($buf, $status) = ("", undef);
+    my $wait_status = sub {
+      my $until = shift;
+      while (!defined $status && !$signalled) {
+        my $left = $until - Time::HiRes::time();
+        last if $left <= 0;
+        my $rin = "";
+        vec($rin, fileno($r), 1) = 1;
+        my $rout;
+        my $n = select($rout = $rin, undef, undef, $left);
+        next if $n <= 0;
+        my $got = sysread($r, $buf, 64, length $buf);
+        next if !defined $got && $!{EINTR};
+        last if !$got;
+        ($status) = $buf =~ /\A(\d+)\n/;
       }
-      kill("KILL", -$pid) if kill(0, -$pid);
+    };
+    my $deadline = Time::HiRes::time() + $t;
+    $wait_status->($deadline);
+    my $code;
+    if ($signalled) { $code = 143; }
+    elsif (!defined $status) { $code = Time::HiRes::time() >= $deadline ? 124 : 1; }
+    else { $code = $status; }
+    if ($signalled || !defined $status) {
+      kill("TERM", -$h);
+      $signalled = 0;
+      $wait_status->(Time::HiRes::time() + 2);
+      kill("KILL", -$h);
+    } elsif ($out ne "-") {
+      kill("TERM", -$h);
+      Time::HiRes::sleep(0.2);
+      kill("KILL", -$h);
+    } else {
+      kill("KILL", $h);
     }
-    exit $rc;
+    waitpid($h, 0);
+    exit $code;
 '
 
 # A signal from launchd (bootout, logout) reaches this script only: the

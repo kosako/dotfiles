@@ -38,13 +38,17 @@ launchd が読んで起動する。**module を personal の profile に列挙�
 start と読み取りには期限を付ける(start は 600 秒、読み取りは 60 秒)。bash 3.2 と macOS には timeout が無いので、`/usr/bin/perl` の
 親が期限を持つ。
 
-- 子は自分の process group で動く。親と子の両方が group を作り、それまで signal を止めておくので、signal が group の無いところに
-  届くことはない(group に届かなければ子に直接送る)。期限が来たら group ごとに TERM、2 秒で終わらなければ KILL を送り、exit 124 で
-  返す。子に `alarm` を残して exec する形は効かない。colima は Go の program で、自分に届いた SIGALRM では止まらない(実測: 3 秒の
-  期限で `colima ssh -- sleep 20` が 20 秒動いた)。
+- command は、group の持ち主の process が起こす。持ち主は自分の process group を作り、command を起こして終わりを待ち、exit status を
+  pipe で親に知らせる。その後も TERM を無視して残り、親が group に KILL を送るまで消えない。親は持ち主を最後に回収するので、
+  group の番号(持ち主の pid)は、親が signal を送っている間はほかの group に取られない。fork の間は signal を止めておくので、
+  signal が group の無いところに届くこともない。
+- 期限が来たら group ごとに TERM、command が 2 秒で終わらなければ KILL を送り、exit 124 で返す。子に `alarm` を残して exec する形は
+  効かない。colima は Go の program で、自分に届いた SIGALRM では止まらない(実測: 3 秒の期限で `colima ssh -- sleep 20` が 20 秒
+  動いた)。
 - 読み取りの答えは pipe でなく一時 file に書かせる。孫が出力を開いたまま残っても、wrapper は読み取りが終われば先へ進み、残った
-  group には TERM を送り、2 秒で空にならなければ KILL を送る(`$(...)` で受けると、孫が pipe を持つ間は期限の後も待ち続ける。
-  TERM を無視する孫は、`AbandonProcessGroup` のため bootout でも止まらない)。start の group は残す(VM の hostagent は離れて動く)。
+  group には TERM を送り、0.2 秒後に KILL を送る(`$(...)` で受けると、孫が pipe を持つ間は期限の後も待ち続ける。TERM を無視する
+  孫は、`AbandonProcessGroup` のため bootout でも止まらない)。start の group は残し、持ち主だけを止める(VM の hostagent は離れて
+  動く)。
 - launchd の TERM(bootout、logout)は wrapper にだけ届く。wrapper は perl を background で起こして `wait` するので、trap がすぐに
   走り、TERM・INT・HUP を perl に渡す。渡す先は `jobs -p` で探す(bash は trap を command の区切りで走らせるので、`&` で起こした
   perl はその時点で job の表にある。`$!` を変数に入れる前の TERM でも取りこぼさない)。perl は子の group を同じ手順で止めて exit 143
