@@ -112,50 +112,73 @@ fi
 # home), at the first prompt and after each cd, so a pane can be told apart
 # while zoomed and an agent can be asked to read "the <name> pane". Another
 # pane of the workspace with the same name makes this one <name>-2, -3, ...
-# (herdr allows duplicates). A name this shell did not set (by hand, or by a
-# launcher such as personal-codex-launch, which names its review / worker
-# panes right after the split and finds them by that name) is kept: once the
-# pane's name differs from the one this shell last set, naming stops for this
-# shell. The first naming waits for the first prompt, after ~/.zshrc.local and
-# after such a launcher. The herdr calls run in the background, so the prompt
-# does not wait, and their output is discarded; one call at a time per shell,
-# and a request a newer cd replaced does nothing. Only interactive shells in a
-# herdr pane with herdr and jq on PATH. Off: DOTFILES_HERDR_PANE_NAME=0 (in
-# ~/.zshrc.local; read on each run). An agent's own cd does not run the hook,
-# so the name stays where the agent was started.
+# (herdr allows duplicates). A name this shell did not set (by hand, cleared,
+# or by a launcher such as personal-codex-launch, which names its review /
+# worker panes right after the split and finds them by that name) is kept:
+# once the pane's name differs from the one this shell last set, naming stops
+# for this shell. The name is read once more right before each rename; herdr
+# has no rename-if-unchanged, so a name set in the few milliseconds between
+# that read and the rename is still overwritten. The first naming waits for
+# the first prompt, after ~/.zshrc.local and after such a launcher. The herdr
+# calls run in the background, so the prompt does not wait, and their output
+# is discarded. Only interactive shells in a herdr pane with herdr and jq on
+# PATH. Off: DOTFILES_HERDR_PANE_NAME=0 (in ~/.zshrc.local; read on each run).
+# An agent's own cd does not run the hook, so the name stays where the agent
+# was started.
 if [[ -n ${HERDR_PANE_ID-} && -n ${HERDR_WORKSPACE_ID-} ]] && (( $+commands[herdr] && $+commands[jq] )); then
   autoload -Uz add-zsh-hook
   typeset -g _herdr_pane_name_state="${TMPDIR:-/tmp}/dotfiles-herdr-pane-name/${HERDR_PANE_ID//[^A-Za-z0-9_-]/_}.$$"
   typeset -gi _herdr_pane_name_seq=0
-  # _herdr_pane_name_set STATE SEQ BASE: the background part. STATE.seq holds
-  # the newest request, STATE.last the name this shell last set, STATE.stop
-  # marks a name set by someone else, STATE.lock makes the runs one at a time.
+  # State files (STATE is _herdr_pane_name_state): STATE.req holds the newest
+  # request on one line, its number, a tab and the directory name; STATE.last
+  # the name this shell last set; STATE.stop marks a name set by someone else;
+  # STATE.lock lets one background run do the work at a time.
+  #
+  # _herdr_pane_name_apply STATE NUMBER BASE: one request. Returns non-zero to
+  # stop the run (a name someone else set, or herdr failing); returns zero,
+  # renaming nothing, when a newer request came while herdr answered.
+  _herdr_pane_name_apply() {
+    local state=$1 seq=$2 base=$3 json own now last name n=1
+    local -a others
+    json="$(herdr pane list --workspace "$HERDR_WORKSPACE_ID")" || return 1
+    own="$(jq -r --arg id "$HERDR_PANE_ID" '[.result.panes[] | select(.pane_id == $id)] | if length == 1 then (.[0].label // "") else error("pane") end' <<< "$json")" || return 1
+    others=("${(@f)$(jq -r --arg id "$HERDR_PANE_ID" '.result.panes[] | select(.pane_id != $id) | .label // empty' <<< "$json")}")
+    [[ -r $state.last ]] && last="$(<$state.last)"
+    if [[ $own != "$last" ]]; then
+      : >| "$state.stop"
+      return 1
+    fi
+    [[ "$(<$state.req)" == "$seq"$'\t'* ]] || return 0
+    name=$base
+    while (( ${others[(Ie)$name]} )); do name="$base-$(( ++n ))"; done
+    [[ $name == "$own" ]] && return 0
+    now="$(herdr pane get "$HERDR_PANE_ID" | jq -r '.result.pane.label // ""')" || return 1
+    if [[ $now != "$own" ]]; then
+      : >| "$state.stop"
+      return 1
+    fi
+    herdr pane rename "$HERDR_PANE_ID" "$name" || return 1
+    print -r -- "$name" >| "$state.last"
+  }
+  # _herdr_pane_name_set STATE: the background run. A run that finds the lock
+  # taken leaves at once; the run that holds it takes each newer request in
+  # turn, and looks once more after letting the lock go, for a request whose
+  # run found the lock still taken and left. A line not yet whole (being
+  # written) counts as nothing new: its own run comes after the write.
   _herdr_pane_name_set() {
     emulate -L zsh
-    local state=$1 seq=$2 base=$3 json own last name n=1 tries=0
-    local -a others
-    until mkdir -- "$state.lock" 2>/dev/null; do
-      (( ++tries > 40 )) && return 1
-      sleep 0.05
+    local state=$1 taken= line
+    while mkdir -- "$state.lock" 2>/dev/null; do
+      {
+        while line="$(<$state.req)" && [[ $line == <->$'\t'?* && ${line%%$'\t'*} != "$taken" ]]; do
+          taken=${line%%$'\t'*}
+          _herdr_pane_name_apply "$state" "$taken" "${line#*$'\t'}" || return 0
+        done
+      } always {
+        rmdir -- "$state.lock" 2>/dev/null
+      }
+      line="$(<$state.req)" && [[ $line == <->$'\t'?* && ${line%%$'\t'*} != "$taken" ]] || return 0
     done
-    {
-      [[ -r $state.seq && "$(<$state.seq)" == $seq ]] || return 0
-      json="$(herdr pane list --workspace "$HERDR_WORKSPACE_ID")" || return 0
-      own="$(jq -r --arg id "$HERDR_PANE_ID" '[.result.panes[] | select(.pane_id == $id)] | if length == 1 then (.[0].label // "") else error("pane") end' <<< "$json")" || return 0
-      others=("${(@f)$(jq -r --arg id "$HERDR_PANE_ID" '.result.panes[] | select(.pane_id != $id) | .label // empty' <<< "$json")}")
-      [[ -r $state.last ]] && last="$(<$state.last)"
-      if [[ $own != $last ]]; then
-        : >| "$state.stop"
-        return 0
-      fi
-      name=$base
-      while (( ${others[(Ie)$name]} )); do name="$base-$(( ++n ))"; done
-      [[ $name == $own ]] && return 0
-      herdr pane rename "$HERDR_PANE_ID" "$name" || return 0
-      print -r -- "$name" >| "$state.last"
-    } always {
-      rmdir -- "$state.lock" 2>/dev/null
-    }
   }
   _herdr_pane_name() {
     [[ -o interactive && ${DOTFILES_HERDR_PANE_NAME-1} != 0 ]] || return 0
@@ -167,8 +190,8 @@ if [[ -n ${HERDR_PANE_ID-} && -n ${HERDR_WORKSPACE_ID-} ]] && (( $+commands[herd
     if [[ $PWD == "${HOME:a}" ]]; then base='~'; else base=${PWD:t}; fi
     base=${${base:-/}//[[:cntrl:]]/?}
     [[ -d ${_herdr_pane_name_state:h} ]] || mkdir -p -m 700 -- "${_herdr_pane_name_state:h}" 2>/dev/null || return 0
-    print -r -- $(( ++_herdr_pane_name_seq )) >| "$_herdr_pane_name_state.seq" 2>/dev/null || return 0
-    _herdr_pane_name_set "$_herdr_pane_name_state" "$_herdr_pane_name_seq" "$base" </dev/null >/dev/null 2>&1 &!
+    print -r -- "$(( ++_herdr_pane_name_seq ))"$'\t'"$base" >| "$_herdr_pane_name_state.req" 2>/dev/null || return 0
+    _herdr_pane_name_set "$_herdr_pane_name_state" </dev/null >/dev/null 2>&1 &!
   }
   _herdr_pane_name_first() {
     add-zsh-hook -d precmd _herdr_pane_name_first

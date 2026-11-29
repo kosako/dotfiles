@@ -163,8 +163,11 @@ cd のたびに付け直す。zoom 中もペインを見分けられ、agent に
   (`personal-codex-launch` は review や worker のペインを作った直後に名前を付け、その名前でペインを探す) のどれか。
   ペインの名前が、この shell が最後に付けた名前と違ったら、その shell では名前付けをやめる。
   最初の名前付けを最初の prompt まで待つのは、`~/.zshrc.local` を読んだ後にし、起動の道具が付ける名前より後にするため。
-- herdr の CLI は裏で呼ぶので、prompt は待たない。出力は捨てる。1 つの shell の呼び出しは 1 つずつ順に走り、
-  新しい cd に追い越された依頼は何もしない。状態は `$TMPDIR/dotfiles-herdr-pane-name/` に shell ごとの小さな file で置く。
+- rename の直前に名前をもう一度読み、変わっていたら残して止める。herdr の CLI には「今の名前が X なら」という条件つきの
+  rename が無いので、読み直しと rename の間 (数 ms) に付いた名前は上書きされうる。
+- herdr の CLI は裏で呼ぶので、prompt は待たない。出力は捨てる。1 つの shell では 1 つの run だけが働き、ほかの run は
+  すぐに抜ける。働く run は新しい依頼を順に引き取り、herdr の答えを待つ間に新しい cd が来たら、古い名前は付けない。
+  状態は `$TMPDIR/dotfiles-herdr-pane-name/` に shell ごとの小さな file で置く (最新の依頼・最後に付けた名前・止めの印・lock)。
 - 動くのは、Herdr のペイン (`HERDR_PANE_ID` と `HERDR_WORKSPACE_ID` がある) の対話 shell で、`herdr` と `jq` が PATH に
   あるときだけ。どの profile でも同じ (capability にはしていない。eza の chpwd の hook と同じく、道具と環境があるときだけ動く)。
 - agent が中で cd しても hook は走らないので、名前は agent を起動した directory のまま。

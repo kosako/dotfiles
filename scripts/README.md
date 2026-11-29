@@ -350,8 +350,10 @@ local の dir の方に解決すること(#413。前置し直しの行を `~/.zp
 
 `dot_zshrc` の Herdr のペインの名前付けの block (`# --- herdr-pane-name begin ---` から `end` まで) を managed file から
 抽出し、fixture の HOME・TMPDIR と fake の `herdr` を持つ隔離 zsh (`zsh -f -i`、`env -i`) で振る舞いを検証する (#657)。
-fake の herdr は 1 つの workspace のペインを JSON の file に持ち、`pane list --workspace` に答え、`pane rename` を当て、
-呼び出しを記録する。実の herdr の server には触れない。`zsh -f -i FILE` は対話の shell で chpwd の hook は走るが prompt を
+fake の herdr は 1 つの workspace のペインを JSON の file に持ち、`pane list --workspace` と `pane get` に答え、
+`pane rename` を当て、呼び出しを記録する。最初の `pane list` (と、別の印で最初の `pane get`) を解放の印まで止める gate と、
+次の `pane get` の前にペインの名前を付け替える印 (hook の一覧と rename の間に誰かが名前を付けたことにする) を持つ。
+実の herdr の server には触れない。`zsh -f -i FILE` は対話の shell で chpwd の hook は走るが prompt を
 出さず precmd が走らないので、最初の prompt の hook は case が自分で呼び、本物の prompt は pseudo-terminal の case が見る。
 
 - 最初の prompt で directory の名前、cd のたびに付け直し、home は `~`。最初の prompt の hook は 1 回で外れ、何も出力しない。
@@ -361,10 +363,16 @@ fake の herdr は 1 つの workspace のペインを JSON の file に持ち、
 - Herdr のペインの外・jq か herdr が PATH に無いとき (何も登録しない)・`DOTFILES_HERDR_PANE_NAME=0`・非対話の shell では、
   herdr を呼ばない。
 - directory の名前の制御文字は名前に入らない (`?` に置き換える)。
-- 1 つ目の呼び出しが herdr の答えを待つ間の cd: fake が最初の `pane list` を解放の印まで止め、case は止まったのを見てから cd
-  し、0.5 秒後に解放する。最後に付くのは新しい directory の名前 (順に走らせないと、古い名前が後から付く)。
-- pseudo-terminal の上の本物の対話 zsh (`zsh -d -i`、block を rc に): herdr の答えが 1 秒かかる間に、最初の prompt が
-  0.9 秒より前に出て、job の通知 (`[1] <pid>`) を出さず、ペインに名前が付く。
+- 1 つ目の run が `pane list` で止まっている間の cd: case は止まったのを見てから cd し、0.5 秒後と 2.5 秒後 (前の形の lock の
+  待ちの 2 秒より長い) に解放する。付く名前は新しい directory の名前だけで、古い名前は一度も付かない (rename は 1 回)。
+- hook の一覧と rename の間に名前が付け替えられる: rename しない、名前付けが止まる (rename の直前の読み直し)。
+- 1 つ目の run が `pane get` (rename の直前) で止まっている間の cd: 新しい名前が付き、その後の cd でも名前付けが続く。2 つの
+  run が同時に働くと、cd の run の rename を、止まっていた run が他人の名前と読んで止まる。
+- pseudo-terminal の上の本物の対話 zsh (`zsh -d -i`、block を rc に)、最初の `pane list` を gate で止める: driver は最初の
+  prompt を見てから解放するので、herdr を待つ hook では prompt が出ない。job の通知 (`[1] <pid>`) を出さず、解放の後に
+  ペインに名前が付く。
+- 変異の確かめ (#657): lock を外す・1 つの依頼で抜ける・新しい依頼の確かめを外す・読み直しを外す・他人の名前の判定を外す・
+  background にしない・対話の判定を外す・番号付けを外す・制御文字の置き換えを外す、の 9 つで、どれも対応する case が落ちる。
 
 ## test-ai-clip.sh
 

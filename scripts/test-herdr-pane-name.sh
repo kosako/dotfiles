@@ -6,8 +6,12 @@ set -euo pipefail
 # isolated zsh (`zsh -f`, `env -i`) with a fixture HOME and TMPDIR and a PATH
 # that holds only the tools the hook uses (symlinks) plus a fake `herdr`. The
 # fake keeps the panes of one workspace in a JSON file, answers `pane list
-# --workspace <id>` from it, applies `pane rename <id> <label>` to it and logs
-# every call, so no real herdr server is touched. Contract under test:
+# --workspace <id>` and `pane get <id>` from it, applies `pane rename <id>
+# <label>` to it and logs every call, so no real herdr server is touched. A
+# gate holds the first list call until a release mark (a get gate does the same
+# for the first `pane get`), and a steal mark makes the next `pane get` rename
+# the pane first (someone renaming it between the hook's list and its rename).
+# Contract under test:
 #   - nothing is registered (and herdr is never run) outside a herdr pane, or
 #     without herdr or jq on PATH;
 #   - the first prompt names the pane after the directory (~ for home) and
@@ -19,10 +23,17 @@ set -euo pipefail
 #   - DOTFILES_HERDR_PANE_NAME=0 (read on each run, as ~/.zshrc.local sets it
 #     after this block) and a non-interactive shell never run herdr;
 #   - control characters in a directory name do not reach the label;
-#   - two quick cds while herdr is slow end with the newer directory's name;
+#   - a cd while the first run is held in herdr, also for longer than the
+#     old lock wait (2 s), ends with the newer directory's name, and the
+#     older name is never set (the held run sees the newer request);
+#   - a name set between the hook's list and its rename is kept (the name is
+#     read once more right before the rename), and naming stops;
+#   - a cd while the first run is held right before its rename does not make
+#     this shell's own two runs race (one run at a time): the newer name is
+#     set and naming does not stop;
 #   - in a real interactive zsh on a pseudo-terminal, the first prompt comes
-#     while herdr is still answering (the calls run in the background), no
-#     job notice is printed, and the pane gets its name.
+#     while herdr is held (the calls run in the background), no job notice is
+#     printed, and the pane gets its name once herdr is released.
 #
 # A zsh started as `zsh -f -i FILE` is interactive and runs chpwd hooks, but
 # prints no prompt, so precmd hooks do not run: the cases call the first-prompt
@@ -75,7 +86,6 @@ cat > "$fixture/bin/herdr" <<'SH'
 st="$HERDR_FAKE"
 printf '%s\n' "$*" >> "$st/calls"
 if [ "$#" -eq 4 ] && [ "$1" = pane ] && [ "$2" = list ] && [ "$3" = --workspace ]; then
-  [ -e "$st/list-delay" ] && sleep "$(cat "$st/list-delay")"
   # gate: the first list call to take the gate waits until release exists.
   if [ -e "$st/gate" ] && mv "$st/gate" "$st/gate-held" 2>/dev/null; then
     i=0
@@ -84,6 +94,20 @@ if [ "$#" -eq 4 ] && [ "$1" = pane ] && [ "$2" = list ] && [ "$3" = --workspace 
   [ "$4" = "$(cat "$st/workspace")" ] || exit 1
   printf '{"id":"cli:pane:list","result":{"panes":%s}}\n' "$(cat "$st/panes.json")"
   exit 0
+fi
+if [ "$#" -eq 3 ] && [ "$1" = pane ] && [ "$2" = get ]; then
+  # get gate: the first get call to take it waits until release-get exists.
+  if [ -e "$st/gate-get" ] && mv "$st/gate-get" "$st/gate-get-held" 2>/dev/null; then
+    i=0
+    while [ ! -e "$st/release-get" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+  fi
+  # steal: someone renames the pane to the mark's content just before this get.
+  if [ -e "$st/steal" ] && mv "$st/steal" "$st/steal-taken" 2>/dev/null; then
+    jq --arg id "$3" --arg l "$(cat "$st/steal-taken")" 'map(if .pane_id == $id then .label = $l else . end)' "$st/panes.json" > "$st/panes.json.new" &&
+      mv "$st/panes.json.new" "$st/panes.json"
+  fi
+  jq --arg id "$3" '{id: "cli:pane:get", result: {pane: (map(select(.pane_id == $id)) | .[0]), type: "pane_info"}}' "$st/panes.json"
+  exit
 fi
 if [ "$#" -eq 4 ] && [ "$1" = pane ] && [ "$2" = rename ]; then
   jq --arg id "$3" --arg l "$4" 'map(if .pane_id == $id then .label = $l else . end)' "$st/panes.json" > "$st/panes.json.new" &&
@@ -154,13 +178,27 @@ cd ~
 hp_wait
 print -r -- "after-manual $(hp_registered)" >> "$HP_LOG"
 ZSH
+# The first run is held in its get (right before its rename) while a cd
+# comes; then home, to see whether naming still runs.
+cat > "$fixture/cases/held_get.zsh" <<'ZSH'
+source "$HP_BLOCK_PRELUDE"
+_herdr_pane_name_first
+i=0
+while [[ ! -e $HERDR_FAKE/gate-get-held ]] && (( i++ < 100 )); do sleep 0.05; done
+cd "$HP_DIR2"
+sleep 0.5
+: >| "$HERDR_FAKE/release-get"
+hp_wait
+cd ~
+hp_wait
+ZSH
 cat > "$fixture/cases/quick.zsh" <<'ZSH'
 source "$HP_BLOCK_PRELUDE"
 _herdr_pane_name_first
 i=0
 while [[ ! -e $HERDR_FAKE/gate-held ]] && (( i++ < 100 )); do sleep 0.05; done
 cd "$HP_DIR2"
-sleep 0.5
+sleep "$HP_HOLD"
 : >| "$HERDR_FAKE/release"
 ZSH
 
@@ -181,7 +219,9 @@ reset_panes() {
   done
   printf '%s]\n' "$json" > "$fixture/state/panes.json"
   printf 'w1\n' > "$fixture/state/workspace"
-  rm -f "$fixture/state/calls" "$fixture/state/list-delay" "$fixture/state/gate" "$fixture/state/gate-held" "$fixture/state/release" "$fixture/log"
+  rm -f "$fixture/state/calls" "$fixture/state/gate" "$fixture/state/gate-held" "$fixture/state/release" \
+    "$fixture/state/steal" "$fixture/state/steal-taken" "$fixture/state/gate-get" "$fixture/state/gate-get-held" \
+    "$fixture/state/release-get" "$fixture/log"
   rm -rf "$fixture/tmp"
   mkdir -p "$fixture/tmp"
 }
@@ -326,67 +366,111 @@ else
   status=1
 fi
 
-# 7) a cd while the first run waits on herdr: the fake holds the first list
+# 7) a cd while the first run is held in herdr: the fake holds the first list
 #    call (the gate) until release, the case cds once the first run is held
-#    there and releases half a second later. The runs take turns, so the
-#    newer directory's name is the last one set. Without the turn-taking the
-#    cd's run would finish while the first is held, and the first run would
-#    put the older name back.
+#    there and releases later. Held for half a second, and for 2.5 s, longer
+#    than the lock wait the hook had before (2 s, after which the cd's run gave
+#    up and the held run set the older name). The newer directory's name is
+#    the one set, and the older one never is: the held run sees the newer
+#    request after herdr answers, sets nothing for its own, and takes the
+#    newer one.
+for hold in 0.5 2.5; do
+  reset_panes ""
+  : > "$fixture/state/gate"
+  run_case quick "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other" HP_HOLD="$hold"
+  if [[ "$(own_label)" == other && -e "$fixture/state/gate-held" && "$(renames)" == 1 ]] \
+    && grep -Fxq 'pane rename w1:p1 other' "$fixture/state/calls"; then
+    ok "test passed: a cd while the first run is held in herdr for ${hold}s ends with the newer directory's name, and the older one is never set"
+  else
+    printf 'label=%s\ncalls:\n%s\n' "$(own_label)" "$(cat "$fixture/state/calls" 2>/dev/null)" >&2
+    fail "test failed: a cd while the first run is held in herdr for ${hold}s (newer name not the one set, or the older one set too)"
+    status=1
+  fi
+done
+
+# 9) a name set between the hook's list and its rename (the steal mark makes
+#    the next pane get rename the pane first) is kept: no rename, naming
+#    stops.
 reset_panes ""
-: > "$fixture/state/gate"
-run_case quick "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other"
-if [[ "$(own_label)" == other && -e "$fixture/state/gate-held" ]]; then
-  ok "test passed: a cd while the first run waits on herdr ends with the newer directory's name"
+printf 'mine\n' > "$fixture/state/steal"
+run_case first_only "$fixture/work/proj" "$fixture/bin"
+if [[ "$(own_label)" == mine && "$(renames)" == 0 && -e "$fixture/state/steal-taken" \
+  && -e "$(echo "$fixture"/tmp/dotfiles-herdr-pane-name/w1_p1.*.stop)" ]]; then
+  ok "test passed: a name set between the list and the rename is kept (read once more before the rename) and naming stops"
 else
   printf 'label=%s\ncalls:\n%s\n' "$(own_label)" "$(cat "$fixture/state/calls" 2>/dev/null)" >&2
-  fail "test failed: a cd while the first run waits on herdr did not end with the newer directory's name"
+  fail "test failed: a name set between the list and the rename was overwritten"
   status=1
 fi
 
-# 8) a real interactive zsh on a pseudo-terminal, with the block as its rc:
-#    the first prompt (a fixed marker) comes while the slow fake herdr is still
-#    answering, no job notice ("[1] ...") is printed, and the pane is named.
+# 10) a cd while the first run is held in its get, right before its rename:
+#     with one run at a time, the cd's run leaves the work to the held run,
+#     which then sets the newer name, and a later cd to home still renames.
+#     Two runs of this shell at once would race: the cd's run would rename
+#     while the held one waits, and the held one would then read that name as
+#     one set by someone else and stop naming.
 reset_panes ""
-printf '1.0\n' > "$fixture/state/list-delay"
+: > "$fixture/state/gate-get"
+run_case held_get "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other"
+if [[ "$(own_label)" == "~" && -e "$fixture/state/gate-get-held" ]] \
+  && grep -Fxq 'pane rename w1:p1 other' "$fixture/state/calls" \
+  && ! ls "$fixture"/tmp/dotfiles-herdr-pane-name/*.stop >/dev/null 2>&1; then
+  ok "test passed: a cd while the first run is held before its rename does not make this shell's runs race (the newer name is set, naming goes on)"
+else
+  printf 'label=%s\ncalls:\n%s\n' "$(own_label)" "$(cat "$fixture/state/calls" 2>/dev/null)" >&2
+  fail "test failed: a cd while the first run is held before its rename made this shell's runs race"
+  status=1
+fi
+
+# 8) a real interactive zsh on a pseudo-terminal, with the block as its rc,
+#    and the first list call held by the gate: the driver releases herdr only
+#    after the first prompt (a fixed marker) has come, so a hook that waited
+#    for herdr would show no prompt; no job notice ("[1] <pid>") is printed,
+#    and the pane gets its name once released.
+reset_panes ""
+: > "$fixture/state/gate"
 mkdir -p "$fixture/zdot"
 printf 'source "$HP_BLOCK"\nPS1="HP-PROMPT> "\n' > "$fixture/zdot/.zshrc"
 cat > "$fixture/pty.py" <<'PY'
 import os, pty, select, sys, time
-out_path, zsh, start_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+out_path, zsh, start_dir, release = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(start_dir)
     os.execv(zsh, [zsh, "-d", "-i"])
-buf, started, prompt_at = b"", time.time(), None
-def pump(seconds):
-    global buf, prompt_at
+buf, prompt = b"", False
+def pump(seconds, stop_at_prompt):
+    global buf, prompt
     end = time.time() + seconds
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.05)
         if not r:
             continue
         try:
-            data = os.read(fd, 4096)
+            buf += os.read(fd, 4096)
         except OSError:
             return
-        buf += data
-        if prompt_at is None and b"HP-PROMPT> " in buf:
-            prompt_at = time.time() - started
-pump(3.0)
+        if b"HP-PROMPT> " in buf:
+            prompt = True
+            if stop_at_prompt:
+                return
+pump(5.0, True)
+if prompt:
+    open(release, "w").close()
+pump(1.5, False)
 os.write(fd, b"exit\n")
-pump(1.0)
+pump(1.0, False)
 with open(out_path, "w") as f:
-    f.write("prompt_at=%s\n" % ("none" if prompt_at is None else "%.2f" % prompt_at))
+    f.write("prompt_before_release=%s\n" % ("yes" if prompt else "no"))
     f.write(buf.decode(errors="replace"))
 PY
 env -i HOME="$fixture/home" PATH="$fixture/bin" TMPDIR="$fixture/tmp" ZDOTDIR="$fixture/zdot" TERM=dumb \
   HERDR_PANE_ID=w1:p1 HERDR_WORKSPACE_ID=w1 HERDR_FAKE="$fixture/state" HP_BLOCK="$fixture/block.zsh" \
-  "$python_bin" -I "$fixture/pty.py" "$fixture/pty.out" "$zsh_bin" "$fixture/work/proj" < /dev/null || true
+  "$python_bin" -I "$fixture/pty.py" "$fixture/pty.out" "$zsh_bin" "$fixture/work/proj" "$fixture/state/release" < /dev/null || true
 settle
-prompt_at="$(sed -n 's/^prompt_at=//p' "$fixture/pty.out" 2>/dev/null | head -n 1)"
-if [[ -n "$prompt_at" && "$prompt_at" != none ]] && awk -v t="$prompt_at" 'BEGIN { exit !(t < 0.9) }' \
+if grep -Fxq 'prompt_before_release=yes' "$fixture/pty.out" 2>/dev/null \
   && ! grep -Eq '\[[0-9]+\] [0-9]+' "$fixture/pty.out" && [[ "$(own_label)" == proj ]]; then
-  ok "test passed: on a pseudo-terminal the first prompt comes after ${prompt_at}s while herdr answers in 1s, no job notice is printed, and the pane is named"
+  ok "test passed: on a pseudo-terminal the first prompt comes while herdr is held, no job notice is printed, and the pane is named once herdr is released"
 else
   printf 'label=%s\n' "$(own_label)" >&2
   command cat -v "$fixture/pty.out" >&2 || true
