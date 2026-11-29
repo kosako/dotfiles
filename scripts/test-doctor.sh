@@ -1859,6 +1859,346 @@ if [[ -s "$ob_state/calls" ]]; then
 fi
 rm -rf "$ob_home" "$ob_fakebin" "$ob_state" "$ob_tools" "$ob_sysbin" "$ob_dockeronly"
 
+# CV) CI runner VM (ci-runner-vm module, #656). doctor stays report-only /
+#     exit 0. The managed ~/.colima/ci/colima.yaml missing -> action naming
+#     mkdir + apply, nothing probed; the module-inactive profile (work) ->
+#     not managed, nothing probed. With the file present doctor reads the
+#     profile's state and must tell apart: colima or jq absent (item), colima
+#     list failing / hung / not one JSON object per profile (not checked),
+#     no profile ci (item: not created), stopped (item, nothing more read),
+#     another state (warn), and for a running VM: no host share (ok), a share
+#     of any shape (action whose steps stop, re-apply and start without
+#     saving), the mount table unreadable (not checked), the default route
+#     unreadable (guard not checked), the guard's table missing (action),
+#     one with an extra rule or another address than the VM's gateway
+#     (action), and the table as the managed script writes it (ok, both as
+#     nft prints it and as taken from the managed file). colima is a
+#     PATH-front fake that answers from files and logs every call, so the
+#     read-only contract is checked: only `colima list --json` and the three
+#     fixed `colima ssh --profile ci -- ...` reads are ever run.
+cv_home="$fixture_home/cv"
+cv_dir="$cv_home/.colima/ci"
+cv_managed="$cv_dir/colima.yaml"
+cv_fakebin="$fixture_home/cvfake"
+cv_state="$fixture_home/cvstate"
+mkdir -p "$cv_dir" "$cv_fakebin" "$cv_state"
+cp "$DOTFILES_ROOT/dot_colima/ci/colima.yaml" "$cv_managed"
+cat > "$cv_fakebin/colima" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$cv_state")
+printf 'colima %s\n' "\$*" >> "\$d/calls"
+case "\$*" in
+  "list --json")
+    [ -e "\$d/list-hang" ] && exec sleep 30
+    [ -e "\$d/list-out" ] && cat "\$d/list-out"
+    exit "\$(cat "\$d/list-rc")"
+    ;;
+  "ssh --profile ci -- mount")
+    [ -e "\$d/mount-out" ] && cat "\$d/mount-out"
+    exit "\$(cat "\$d/mount-rc")"
+    ;;
+  "ssh --profile ci -- ip -4 route show default")
+    [ -e "\$d/route-out" ] && cat "\$d/route-out"
+    exit "\$(cat "\$d/route-rc")"
+    ;;
+  "ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard")
+    [ -e "\$d/nft-hang" ] && exec sleep 30
+    [ -e "\$d/nft-out" ] && cat "\$d/nft-out"
+    exit "\$(cat "\$d/nft-rc")"
+    ;;
+esac
+exit 97
+SH
+chmod +x "$cv_fakebin/colima"
+cv_list_default='{"name":"default","status":"Running","arch":"aarch64","cpus":2,"memory":4294967296,"disk":32212254720,"runtime":"docker"}'
+cv_list_ci_running='{"name":"ci","status":"Running","arch":"aarch64","cpus":4,"memory":6442450944,"disk":42949672960,"runtime":"docker"}'
+# The table as nft printed it in the VM (Colima 0.10.3, measured 2026-11-29).
+cv_nft_measured="$(printf 'table inet dotfiles_ci_guard {\n\tchain forward {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n\t\tip daddr 192.168.5.2 drop\n\t\tmeta nfproto ipv6 drop\n\t}\n}')"
+# The same table taken from the managed provision script (the lines from
+# its `table ... {` to the closing brace), so the script and doctor's
+# expectation cannot drift apart.
+cv_nft_from_script="$(yq -r '.provision[0].script' "$cv_managed" | sed -n '/^table inet dotfiles_ci_guard {$/,/^}$/p')"
+# cv_healthy — the fake answers as a guarded running VM: both profiles in
+# the list, a mount table without host shares, the default route via the
+# host gateway, and the guard's table as measured. The call log starts
+# empty.
+cv_healthy() {
+  rm -f "$cv_state/list-hang" "$cv_state/nft-hang"
+  printf '%s\n%s\n' "$cv_list_default" "$cv_list_ci_running" > "$cv_state/list-out"
+  printf '0' > "$cv_state/list-rc"
+  printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw,nosuid,nodev,noexec,relatime)' > "$cv_state/mount-out"
+  printf '0' > "$cv_state/mount-rc"
+  printf 'default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3 metric 200 \n' > "$cv_state/route-out"
+  printf '0' > "$cv_state/route-rc"
+  printf '%s\n' "$cv_nft_measured" > "$cv_state/nft-out"
+  printf '0' > "$cv_state/nft-rc"
+  : > "$cv_state/calls"
+}
+cv_doctor() {
+  env -i PATH="$1" HOME="$cv_home" "$SCRIPT_DIR/doctor.sh" "$2"
+}
+cv_path="$cv_fakebin:$PATH"
+# cv_expect LABEL -- EXPECT... [! ABSENT...] — a personal run with the fake.
+cv_expect() {
+  doctor_expect "CI runner VM $1" cv_doctor "$cv_path" personal "${@:2}"
+}
+cv_present="[ok] CI runner VM: managed $cv_managed present"
+cv_running="[ok] CI runner VM: profile ci is running"
+cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
+cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
+cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed")" "        \$ colima start --profile ci --save-config=false")
+cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
+# cv_calls_are LINE... — the call log holds exactly these lines, in order.
+cv_calls_are() {
+  local want
+  want="$(printf '%s\n' "$@")"
+  [[ "$(cat "$cv_state/calls")" == "$want" ]]
+}
+# cv_restart_action_ok OUTPUT REASON — REASON is a whole line of OUTPUT and
+# the three restart steps follow each other.
+cv_restart_action_ok() {
+  grep -Fxq -- "$2" <<< "$1" \
+    && steps_consecutive "$1" "${cv_restart_steps[0]}" "${cv_restart_steps[1]}" \
+    && steps_consecutive "$1" "${cv_restart_steps[1]}" "${cv_restart_steps[2]}"
+}
+cv_list_call='colima list --json'
+cv_mount_call='colima ssh --profile ci -- mount'
+cv_route_call='colima ssh --profile ci -- ip -4 route show default'
+cv_nft_call='colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard'
+# CV-1) a guarded running VM -> ok for the file, the state, the shares and
+#       the guard, and exactly the four read-only commands, in order.
+cv_healthy
+cv_expect "healthy -> ok for the file, the running profile, no share and the guard" -- \
+  "$cv_present" "$cv_running" "$cv_no_share" "$cv_guard_ok" \
+  ! "CI runner VM not checked" "unguarded" "CI runner VM shares " "not created" "CI runner VM definition missing"
+if cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_nft_call"; then
+  ok "test passed: CI runner VM check runs only colima list --json and the three fixed colima ssh reads"
+else
+  cat "$cv_state/calls" >&2
+  fail "test failed: CI runner VM check must run exactly colima list --json, then colima ssh for mount, the default route and the guard's table"
+  status=1
+fi
+# CV-1b) the guard's table as the managed script writes it -> ok as well.
+cv_healthy
+printf '%s\n' "$cv_nft_from_script" > "$cv_state/nft-out"
+if [[ "$(grep -c . <<< "$cv_nft_from_script")" == "7" ]]; then
+  cv_expect "the guard's table taken from the managed provision script -> ok" -- "$cv_guard_ok" ! "unguarded"
+else
+  printf '%s\n' "$cv_nft_from_script" >&2
+  fail "test failed: the managed provision script must hold the guard's 7-line table"
+  status=1
+fi
+# CV-2) the definition missing -> action whose steps are mkdir then apply,
+#       consecutive and %q-escaped, and nothing probed.
+rm -f "$cv_managed"
+cv_healthy
+cv_rc=0
+cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+if [[ "$cv_rc" -eq 0 ]] \
+  && grep -Fxq -- "[warn] CI runner VM definition missing: $cv_managed (ci-runner-vm module) — colima start --profile ci without it makes a VM on Colima's defaults: \$HOME shared writable, ~/.ssh/config rewritten, the docker context switched, and no guard" <<< "$cv_out" \
+  && steps_consecutive "$cv_out" "        \$ mkdir -p $(printf '%q' "$cv_home/.colima")" \
+    "        \$ chezmoi apply $(printf '%q' "$cv_dir") $(printf '%q' "$cv_managed")" \
+  && [[ ! -s "$cv_state/calls" ]]; then
+  ok "test passed: CI runner VM definition missing -> action with mkdir then apply steps, nothing probed"
+else
+  printf '%s\n' "${cv_out:-<no output>}" >&2
+  fail "test failed: CI runner VM definition missing -> expected exit 0 (got $cv_rc), the action line, the mkdir step immediately followed by the apply step, and no colima call"
+  status=1
+fi
+cp "$DOTFILES_ROOT/dot_colima/ci/colima.yaml" "$cv_managed"
+# CV-3) no profile ci in the list -> not created (item), no colima ssh.
+cv_healthy
+printf '%s\n' "$cv_list_default" > "$cv_state/list-out"
+cv_expect "no profile ci -> not created, nothing more read" -- \
+  "[info] - CI runner VM not created: no Colima profile ci yet (a person creates it from the managed file: colima start --profile ci --save-config=false)" \
+  ! "$cv_running" "$cv_no_share" "unguarded"
+if ! cv_calls_are "$cv_list_call"; then
+  cat "$cv_state/calls" >&2
+  fail "test failed: a profile not created must not be asked over colima ssh"
+  status=1
+fi
+# CV-3b) an empty list (Colima has no profile at all) -> not created too.
+cv_healthy
+: > "$cv_state/list-out"
+cv_expect "an empty profile list -> not created" -- "~[info] - CI runner VM not created: no Colima profile ci yet"
+# CV-4) stopped -> item, no colima ssh.
+cv_healthy
+printf '%s\n%s\n' "$cv_list_default" "${cv_list_ci_running/Running/Stopped}" > "$cv_state/list-out"
+cv_expect "stopped -> item, shares and guard left for when it runs" -- \
+  "[info] - CI runner VM: profile ci is stopped (its host shares and guard are checked while it runs)" \
+  ! "$cv_running" "$cv_no_share" "unguarded"
+if ! cv_calls_are "$cv_list_call"; then
+  cat "$cv_state/calls" >&2
+  fail "test failed: a stopped profile must not be asked over colima ssh"
+  status=1
+fi
+# CV-5) another state -> warn, no colima ssh.
+cv_healthy
+printf '%s\n' "${cv_list_ci_running/Running/Broken}" > "$cv_state/list-out"
+cv_expect "a state other than running / stopped -> warn" -- \
+  "[warn] CI runner VM: profile ci is Broken, neither running nor stopped (host shares and guard not checked)" ! "$cv_running"
+# CV-6) colima list failing, hung, or not one JSON object per profile -> not
+#       checked (never "not created").
+cv_healthy
+printf '1' > "$cv_state/list-rc"
+cv_expect "colima list failing -> not checked" -- "[warn] CI runner VM not checked: colima list failed (exit 1)" ! "not created" "$cv_running"
+cv_healthy
+: > "$cv_state/list-hang"
+cv_expect "colima list hung -> not checked within the deadline" -- "~[warn] CI runner VM not checked: colima list gave no answer within " ! "not created"
+rm -f "$cv_state/list-hang"
+for cv_bad_list in 'not json' '["ci","Running"]' '{"name":"ci","status":7}' '{"name":"ci","status":"Running"} trailing'; do
+  cv_healthy
+  printf '%s\n' "$cv_bad_list" > "$cv_state/list-out"
+  cv_expect "colima list printing '$cv_bad_list' -> not checked" -- \
+    "[warn] CI runner VM not checked: colima list did not print one JSON object per profile" ! "not created" "$cv_running"
+done
+cv_healthy
+printf '%s\n%s\n' "$cv_list_ci_running" "$cv_list_ci_running" > "$cv_state/list-out"
+cv_expect "two profiles named ci -> not checked" -- \
+  "[warn] CI runner VM not checked: colima list did not print one JSON object per profile" ! "$cv_running"
+# CV-7) a host share of any shape -> action whose steps stop, re-apply and
+#       start without saving, consecutive; the guard is still read.
+cv_share_reason="[warn] CI runner VM shares 1 host directory with the VM — anything that can use the VM's docker (the CI runner) can bind them into a container; the managed file shares none (mounts: null), so the VM runs on other settings"
+for cv_share in "lima-1 on $cv_home type virtiofs (rw,relatime)" "lima-2 on /x type 9p (ro)" "odd type fuse.sshfs"; do
+  cv_healthy
+  printf '%s\n%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' "$cv_share" > "$cv_state/mount-out"
+  cv_rc=0
+  cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+  if [[ "$cv_rc" -eq 0 ]] \
+    && cv_restart_action_ok "$cv_out" "$cv_share_reason" \
+    && grep -Fxq -- "$cv_guard_ok" <<< "$cv_out" \
+    && ! grep -Fq -- "$cv_no_share" <<< "$cv_out"; then
+    ok "test passed: CI runner VM host share ($cv_share) -> action with stop, apply, start steps"
+  else
+    printf '%s\n' "${cv_out:-<no output>}" >&2
+    fail "test failed: CI runner VM host share ($cv_share) -> expected the share action with its three consecutive steps, and the guard still checked"
+    status=1
+  fi
+done
+cv_healthy
+printf '%s\n' "lima-1 on /a type virtiofs (rw)" "lima-2 on /b type virtiofs (ro)" > "$cv_state/mount-out"
+cv_expect "two host shares -> counted in the action" -- "~[warn] CI runner VM shares 2 host directories with the VM — " ! "$cv_no_share"
+# CV-8) the mount table unreadable -> not checked; the guard is still read.
+cv_healthy
+printf '255' > "$cv_state/mount-rc"
+cv_expect "colima ssh mount failing -> not checked" -- \
+  "[warn] CI runner VM host shares not checked: colima ssh gave no usable answer (exit 255)" "$cv_guard_ok" ! "$cv_no_share"
+# CV-8b) an answer that is not a mount table (empty, or no line for the
+#        root filesystem) with exit 0 -> not checked, never "no share"
+#        (Codex review, PR #659); the guard is still read.
+for cv_not_table in '' 'hello'; do
+  cv_healthy
+  printf '%s' "$cv_not_table" > "$cv_state/mount-out"
+  cv_expect "colima ssh mount printing '$cv_not_table' -> not checked" -- \
+    "[warn] CI runner VM host shares not checked: colima ssh -- mount printed no mount table (no line for the root filesystem)" "$cv_guard_ok" \
+    ! "$cv_no_share" "CI runner VM shares "
+done
+# CV-9) the default route unreadable or not one gateway -> guard not checked,
+#       and the table is not read.
+cv_healthy
+printf '255' > "$cv_state/route-rc"
+cv_expect "default route unreadable -> guard not checked" -- \
+  "[warn] CI runner VM guard not checked: the VM's default route could not be read (exit 255)" ! "$cv_guard_ok" "unguarded"
+if ! cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call"; then
+  cat "$cv_state/calls" >&2
+  fail "test failed: without a default route the guard's table must not be read"
+  status=1
+fi
+cv_healthy
+printf 'default dev eth0 scope link\n' > "$cv_state/route-out"
+cv_expect "a default route without a gateway address -> guard not checked" -- \
+  "[warn] CI runner VM guard not checked: the VM's default route is not one gateway address" ! "$cv_guard_ok" "unguarded"
+# CV-9b) two default routes (the first one the guard names) or none -> guard
+#        not checked: traffic may leave by the other (Codex review, PR #659).
+for cv_routes in $'default via 192.168.5.2 dev eth0 metric 200\ndefault via 10.0.0.1 dev eth1 metric 300' ''; do
+  cv_healthy
+  printf '%s\n' "$cv_routes" > "$cv_state/route-out"
+  cv_expect "default routes '${cv_routes//$'\n'/ | }' -> guard not checked" -- \
+    "[warn] CI runner VM guard not checked: the VM's default route is not one gateway address" ! "$cv_guard_ok" "unguarded"
+done
+# CV-10) the guard's table missing -> action with the restart steps.
+cv_healthy
+printf '1' > "$cv_state/nft-rc"
+: > "$cv_state/nft-out"
+cv_rc=0
+cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+if [[ "$cv_rc" -eq 0 ]] \
+  && cv_restart_action_ok "$cv_out" "[warn] CI runner VM unguarded: the guard's nftables table is not in the VM (exit 1) — a CI job reaches the services on this host's loopback through the host gateway; the guard's script runs at every start, and Colima starts the VM even when it fails (its start output then warns about the after-boot provision script)" \
+  && ! grep -Fq -- "$cv_guard_ok" <<< "$cv_out"; then
+  ok "test passed: CI runner VM guard table missing -> action with stop, apply, start steps"
+else
+  printf '%s\n' "${cv_out:-<no output>}" >&2
+  fail "test failed: CI runner VM guard table missing -> expected the unguarded action with its three consecutive steps"
+  status=1
+fi
+# CV-10b) the guard read hung -> not checked, not unguarded.
+cv_healthy
+: > "$cv_state/nft-hang"
+cv_expect "the guard's table read hung -> not checked within the deadline" -- \
+  "~[warn] CI runner VM guard not checked: colima ssh gave no answer within " ! "unguarded" "$cv_guard_ok"
+rm -f "$cv_state/nft-hang"
+# CV-11) a table that is not the managed one -> action: an accept before the
+#        drop, another address than the VM's gateway, the IPv6 drop missing,
+#        another priority, or a second chain.
+cv_nft_lines=()
+while IFS= read -r cv_line; do cv_nft_lines+=("$cv_line"); done <<< "$cv_nft_measured"
+cv_bad_tables=(
+  "$(printf '%s\n' "${cv_nft_lines[@]:0:3}" $'\t\tip saddr 172.17.0.0/16 accept' "${cv_nft_lines[@]:3}")"
+  "${cv_nft_measured/192.168.5.2/192.168.5.9}"
+  "$(printf '%s\n' "${cv_nft_lines[@]:0:4}" "${cv_nft_lines[@]:5}")"
+  "${cv_nft_measured/filter - 10/filter + 10}"
+  "$(printf '%s\n' "${cv_nft_lines[@]:0:6}" $'\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n\t}' "${cv_nft_lines[@]:6}")"
+)
+for cv_bad in "${cv_bad_tables[@]}"; do
+  cv_healthy
+  printf '%s\n' "$cv_bad" > "$cv_state/nft-out"
+  cv_expect "a guard table that is not the managed one -> action" -- "$cv_unguarded_other" ! "$cv_guard_ok"
+done
+# CV-11b) the VM's gateway moved, the table still drops the old address.
+cv_healthy
+printf 'default via 192.168.6.2 dev eth0 proto dhcp src 192.168.6.3 metric 200\n' > "$cv_state/route-out"
+cv_expect "the VM's gateway is not the address the guard drops -> action" -- "$cv_unguarded_other" ! "$cv_guard_ok"
+# CV-12) colima or jq not on PATH -> item, nothing probed. The PATHs: yq and
+#        git, the host stubs, and a copy of the system dirs without colima
+#        and jq (and, for the jq case, the fake colima in front).
+cv_tools="$fixture_home/cv-tools"
+cv_sysbin="$fixture_home/cv-sysbin"
+cv_nojq="$fixture_home/cv-nojq"
+mkdir -p "$cv_tools" "$cv_sysbin" "$cv_nojq"
+ln -sf "$(command -v yq)" "$cv_tools/yq"
+ln -sf "$(command -v git)" "$cv_tools/git"
+for host_tool in op herdr codex opencode brew npm gh; do
+  ln -sf "$host_stub_dir/bin/$host_tool" "$cv_tools/$host_tool"
+done
+ln -s /bin/* "$cv_sysbin/"
+ln -sf /usr/bin/* "$cv_sysbin/"
+rm -f "$cv_sysbin/colima" "$cv_sysbin/jq"
+ln -s "$cv_fakebin/colima" "$cv_nojq/colima"
+cv_healthy
+doctor_expect "CI runner VM without colima on PATH -> item, nothing probed" cv_doctor "$cv_tools:$cv_sysbin" personal -- \
+  "$cv_present" "[info] - CI runner VM not checked: colima not on PATH (the software catalog section reports a missing runtime)" \
+  ! "$cv_running" "not created"
+cv_healthy
+doctor_expect "CI runner VM without jq on PATH -> item, nothing probed" cv_doctor "$cv_nojq:$cv_tools:$cv_sysbin" personal -- \
+  "$cv_present" "[info] - CI runner VM not checked: jq not on PATH (macOS ships /usr/bin/jq)" \
+  ! "$cv_running" "not created"
+if [[ -s "$cv_state/calls" ]]; then
+  cat "$cv_state/calls" >&2
+  fail "test failed: without colima or jq on PATH the fake colima must not have been called"
+  status=1
+fi
+# CV-13) work does not list the module -> not managed, whatever is on disk,
+#        and nothing probed.
+cv_healthy
+doctor_expect "CI runner VM work -> not managed, nothing probed" cv_doctor "$cv_path" work -- \
+  "[ok] CI runner VM not managed (ci-runner-vm module inactive for profile work)" ! "$cv_present"
+if [[ -s "$cv_state/calls" ]]; then
+  cat "$cv_state/calls" >&2
+  fail "test failed: an inactive ci-runner-vm module must not probe colima"
+  status=1
+fi
+rm -rf "$cv_home" "$cv_fakebin" "$cv_state" "$cv_tools" "$cv_sysbin" "$cv_nojq"
+
 # UR) agent-tools usage reader (agent-tools-usage-reader module, #301).
 #     doctor stays report-only / exit 0. Presence is its own check: missing
 #     -> action naming mkdir + apply; a symlink to nothing -> absent-like

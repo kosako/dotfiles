@@ -37,6 +37,10 @@ modules:
       - .config/otel-lgtm/grafana/dashboards/sessions.json
       - .config/otel-lgtm/grafana/dashboards/tokens.json
       - .config/otel-lgtm/grafana/dashboards/usage.json
+  ci-runner-vm:
+    description: CI の self-hosted runner 用の colima の profile `ci`(#656)。managed な ~/.colima/ci/colima.yaml に、agent-tools の personal-ci-runner が job の container を動かす VM の設定(CPU 4・memory 6 GiB・disk 40 GiB、mounts を null にして host の directory を共有しない、docker の context を切り替えない、port を host に転送しない、~/.ssh/config を書き換えない)と、container から host の gateway(host の loopback に届く入口)への転送を落とす nftables の規則を、起動のたびにかける provision の script を置く。apply は file を置くだけで、VM の起動は人が `colima start --profile ci --save-config=false` で行う。doctor は profile の有無と、動いている VM の host の共有と規則を確かめる。
+    paths:
+      - .colima/ci/colima.yaml
   supply-chain-git:
     description: Git credential 漏洩防止と remote URL 検査。
   supply-chain-npm:

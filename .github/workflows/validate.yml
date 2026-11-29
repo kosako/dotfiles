@@ -191,7 +191,7 @@ jobs:
             suites: >-
               test-render.sh test-claude-settings.sh test-codex-settings.sh
               test-opencode-settings.sh test-git-signing.sh test-git-ignore.sh
-              test-herdr-config.sh test-otel-backend.sh
+              test-herdr-config.sh test-otel-backend.sh test-ci-runner-vm.sh
               test-agent-tools-usage-reader.sh
               test-git-hook-gates.sh test-starship.sh test-ssh.sh test-npmrc.sh
     steps:
@@ -354,6 +354,9 @@ jobs:
 
       - name: otel backend compose file gating and content tests
         run: ./scripts/test-otel-backend.sh
+
+      - name: CI runner VM (Colima profile ci) gating and content tests
+        run: ./scripts/test-ci-runner-vm.sh
 
       - name: agent-tools usage reader config gating and content tests
         run: ./scripts/test-agent-tools-usage-reader.sh

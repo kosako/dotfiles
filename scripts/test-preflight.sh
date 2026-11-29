@@ -244,6 +244,37 @@ else
   miss "personal with no herdr config must report the absent/creates ok line"
 fi
 
+# 5c2. ci-runner-vm apply impact (#656): personal manages
+#      ~/.colima/ci/colima.yaml (the Colima profile ci), so an existing one
+#      warns (Colima reads that one file for the profile, no .local: diff
+#      first); work does not list the module: left-as-is item; absent: ok
+#      line.
+cv_pf_home="$fixture_home/ci-runner-vm"
+mkdir -p "$cv_pf_home/.colima/ci"
+printf 'cpu: 8\n' > "$cv_pf_home/.colima/ci/colima.yaml"
+if pf_out="$(HOME="$cv_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
+  && grep -Fq "exists: $cv_pf_home/.colima/ci/colima.yaml — apply (ci-runner-vm) replaces it; Colima reads this one file for the profile ci (no .local), so diff first" <<< "$pf_out"; then
+  pass "ci-runner-vm: an existing Colima profile ci warns that apply replaces it (no .local)"
+else
+  printf '%s\n' "${pf_out:-<no output>}" >&2
+  miss "personal with an existing ~/.colima/ci/colima.yaml must warn that apply replaces it"
+fi
+if pf_out="$(HOME="$cv_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
+  && grep -Fq "exists: $cv_pf_home/.colima/ci/colima.yaml — not managed for profile work (left as-is)" <<< "$pf_out" \
+  && ! grep -Fq "apply (ci-runner-vm) replaces it" <<< "$pf_out"; then
+  pass "ci-runner-vm: work leaves an existing Colima profile ci as-is"
+else
+  printf '%s\n' "${pf_out:-<no output>}" >&2
+  miss "work must report the existing ~/.colima/ci/colima.yaml as left-as-is, not replaced"
+fi
+if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
+  && grep -Fq "absent: $empty_home/.colima/ci/colima.yaml (apply creates the managed Colima profile ci)" <<< "$pf_out"; then
+  pass "ci-runner-vm: an absent Colima profile ci is an ok line (apply creates it)"
+else
+  printf '%s\n' "${pf_out:-<no output>}" >&2
+  miss "personal with no ~/.colima/ci/colima.yaml must report the absent/creates ok line"
+fi
+
 # 5d. agent-tools-usage-reader apply impact (#301): personal manages
 #     ~/.config/agent-tools/usage-reader.json, so an existing one warns
 #     (agent-tools reads that one file, no .local: diff first); work does not

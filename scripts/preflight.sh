@@ -118,6 +118,23 @@ elif [[ -e "$herdr_config" ]]; then
   item "exists: $herdr_config — not managed for profile $profile (left as-is)"
 fi
 
+section "CI runner VM (apply impact)"
+# When ci-runner-vm is active (#656), apply replaces ~/.colima/ci/colima.yaml
+# (the Colima profile `ci`) with the managed version. Colima reads that one
+# file for the profile (no .local layer), and a profile created by hand may
+# hold other settings, so compare before apply. Existence only; the file is
+# never read here. See docs/ci-runner-vm.md.
+ci_vm_config="$HOME/.colima/ci/colima.yaml"
+if module_active_for_profile "$profile" ci-runner-vm; then
+  if [[ -e "$ci_vm_config" || -L "$ci_vm_config" ]]; then
+    warn "exists: $ci_vm_config — apply (ci-runner-vm) replaces it; Colima reads this one file for the profile ci (no .local), so diff first (see docs/ci-runner-vm.md)"
+  else
+    ok "absent: $ci_vm_config (apply creates the managed Colima profile ci)"
+  fi
+elif [[ -e "$ci_vm_config" || -L "$ci_vm_config" ]]; then
+  item "exists: $ci_vm_config — not managed for profile $profile (left as-is)"
+fi
+
 section "agent-tools usage reader (apply impact)"
 # When agent-tools-usage-reader is active (#301), apply replaces
 # ~/.config/agent-tools/usage-reader.json with the managed version. agent-tools'

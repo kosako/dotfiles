@@ -3565,6 +3565,189 @@ else
   ok "otel backend not managed (otel-backend module inactive for profile $profile)"
 fi
 
+section "CI runner VM (report-only)"
+# ci-runner-vm module (#656): the managed ~/.colima/ci/colima.yaml defines
+# the Colima profile `ci`, the VM in which agent-tools' personal-ci-runner
+# runs the CI jobs of private repos (docker context colima-ci), apart from
+# the otel backend's VM. Apply only places the file; a person starts the VM
+# (`colima start --profile ci --save-config=false`, docs/ci-runner-vm.md).
+# Measured on Colima 0.10.3, a VM can come up without what the file sets:
+# a failing provision script (the guard) does not stop the start, and a
+# start from other settings (`mounts: []`, Colima's default) shares $HOME
+# writable. A present file therefore says nothing about a guarded VM, so
+# with the file present this section also reads the runtime state: the
+# profile's state (`colima list --json`) and, for a running VM, its host
+# shares (`colima ssh --profile ci -- mount`), its default route and the
+# guard's nftables table (`... ip -4 route show default`, `... sudo -n nft
+# list table inet dotfiles_ci_guard`). Each read goes through
+# bounded_probe with a fixed argv, and doctor neither starts nor changes
+# anything. No value of the file or the VM is printed (no address, no
+# share path). Drift of the managed file — a start without
+# --save-config=false rewrites it in Colima's layout — is the managed drift
+# section's job. The login service comes with the autostart (#656 part 2,
+# after agent-tools#803 PR 2).
+ci_vm_profile="ci"
+ci_vm_dir="$HOME/.colima/ci"
+ci_vm_config="$ci_vm_dir/colima.yaml"
+ci_vm_table="dotfiles_ci_guard"
+# Stop, put the managed file back, start from it: each start applies the
+# file's mounts (measured: a VM started from another share list keeps none
+# after a start from `mounts: null`) and runs the guard's script again.
+ci_vm_restart_steps=(
+  "\$ colima stop --profile $ci_vm_profile"
+  "\$ chezmoi apply $(shell_quote_safe "$ci_vm_config")"
+  "\$ colima start --profile $ci_vm_profile --save-config=false"
+)
+# report_ci_vm_runtime — the profile's state, then the running VM's checks.
+# `colima list --json` prints one JSON object per profile; a profile that
+# was never started has no line. An answer that is not that shape is "not
+# checked", never "not created".
+report_ci_vm_runtime() {
+  local state
+  if ! command -v colima >/dev/null 2>&1; then
+    item "CI runner VM not checked: colima not on PATH (the software catalog section reports a missing runtime)"
+    return 0
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    item "CI runner VM not checked: jq not on PATH (macOS ships /usr/bin/jq)"
+    return 0
+  fi
+  bounded_probe colima list --json
+  case "$probe_rc" in
+    0) ;;
+    "")
+      warn "CI runner VM not checked: colima list gave no answer within ${probe_deadline}s"
+      return 0
+      ;;
+    *)
+      warn "CI runner VM not checked: colima list failed (exit $probe_rc)"
+      return 0
+      ;;
+  esac
+  if ! state="$(printf '%s\n' "$probe_lines" | jq -r --arg name "$ci_vm_profile" '
+        if type == "object" and (.name | type) == "string" and (.status | type) == "string" then
+          select(.name == $name) | .status
+        else
+          error("not a profile")
+        end' 2>/dev/null)" \
+    || [[ "$state" == *$'\n'* ]]; then
+    warn "CI runner VM not checked: colima list did not print one JSON object per profile"
+    return 0
+  fi
+  case "$state" in
+    "")
+      item "CI runner VM not created: no Colima profile $ci_vm_profile yet (a person creates it from the managed file: colima start --profile $ci_vm_profile --save-config=false)"
+      ;;
+    Running)
+      ok "CI runner VM: profile $ci_vm_profile is running"
+      report_ci_vm_shares
+      report_ci_vm_guard
+      ;;
+    Stopped)
+      item "CI runner VM: profile $ci_vm_profile is stopped (its host shares and guard are checked while it runs)"
+      ;;
+    *)
+      warn "CI runner VM: profile $ci_vm_profile is $(display_safe "$state"), neither running nor stopped (host shares and guard not checked)"
+      ;;
+  esac
+}
+# report_ci_vm_shares — the VM must share no host directory (`mounts:
+# null`). Any virtiofs / 9p / sshfs line of the mount table counts as a
+# share, whatever its shape, so an odd line cannot pass for "none":
+# anything that can use the VM's docker can bind a share into a container.
+# "None" needs a mount table to stand on: an answer without the root
+# filesystem's line (empty, or not a mount table) is "not checked", never
+# "no share" (Codex review, PR #659).
+report_ci_vm_shares() {
+  local line shares=0 root=0 share_hint_re root_re
+  share_hint_re=' type (virtiofs|9p|fuse\.sshfs)( |$)'
+  root_re='^[^ ]+ on / type [^ ]+ \('
+  bounded_probe colima ssh --profile "$ci_vm_profile" -- mount
+  if [[ "$probe_rc" != "0" ]]; then
+    warn "CI runner VM host shares not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ "$line" =~ $share_hint_re ]] && shares=$((shares + 1))
+    [[ "$line" =~ $root_re ]] && root=1
+  done <<< "$probe_lines"
+  if [[ "$shares" -eq 0 && "$root" -eq 0 ]]; then
+    warn "CI runner VM host shares not checked: colima ssh -- mount printed no mount table (no line for the root filesystem)"
+    return 0
+  fi
+  if [[ "$shares" -gt 0 ]]; then
+    action "CI runner VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) with the VM — anything that can use the VM's docker (the CI runner) can bind them into a container; the managed file shares none (mounts: null), so the VM runs on other settings" \
+      "${ci_vm_restart_steps[@]}"
+  else
+    ok "CI runner VM: no host directory is shared with the VM"
+  fi
+}
+# report_ci_vm_guard — the guard's table must be in the VM exactly as the
+# managed provision script writes it, with the drop on the VM's current
+# one default gateway (lima maps it to the host's loopback; the file's
+# gatewayAddress and the script's address must stay equal). The table is
+# compared line by line after trimming: an extra rule (an accept before the
+# drop) or another address is a departure. A missing table is an action,
+# since Colima starts the VM even when the script fails.
+report_ci_vm_guard() {
+  local line gw="" routes route_re got="" want
+  route_re='^default via ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)( |$)'
+  bounded_probe colima ssh --profile "$ci_vm_profile" -- ip -4 route show default
+  if [[ "$probe_rc" != "0" ]]; then
+    warn "CI runner VM guard not checked: the VM's default route could not be read (exit ${probe_rc:-none within ${probe_deadline}s})"
+    return 0
+  fi
+  # Exactly one default route, with a gateway: with two, traffic may leave
+  # by the one the guard does not name (Codex review, PR #659).
+  routes=0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    routes=$((routes + 1))
+    [[ "$line" =~ $route_re ]] && gw="${BASH_REMATCH[1]}"
+  done <<< "$probe_lines"
+  if [[ "$routes" -ne 1 || -z "$gw" ]]; then
+    warn "CI runner VM guard not checked: the VM's default route is not one gateway address"
+    return 0
+  fi
+  bounded_probe colima ssh --profile "$ci_vm_profile" -- sudo -n nft list table inet "$ci_vm_table"
+  case "$probe_rc" in
+    0) ;;
+    "")
+      warn "CI runner VM guard not checked: colima ssh gave no answer within ${probe_deadline}s"
+      return 0
+      ;;
+    *)
+      action "CI runner VM unguarded: the guard's nftables table is not in the VM (exit $probe_rc) — a CI job reaches the services on this host's loopback through the host gateway; the guard's script runs at every start, and Colima starts the VM even when it fails (its start output then warns about the after-boot provision script)" \
+        "${ci_vm_restart_steps[@]}"
+      return 0
+      ;;
+  esac
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -n "$line" ]] && got+="$line"$'\n'
+  done <<< "$probe_lines"
+  want="table inet $ci_vm_table {"$'\n'"chain forward {"$'\n'"type filter hook forward priority filter - 10; policy accept;"$'\n'"ip daddr $gw drop"$'\n'"meta nfproto ipv6 drop"$'\n'"}"$'\n'"}"$'\n'
+  if [[ "$got" == "$want" ]]; then
+    ok "CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
+  else
+    action "CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback" \
+      "${ci_vm_restart_steps[@]}"
+  fi
+}
+if module_active_for_profile "$profile" ci-runner-vm; then
+  if [[ -f "$ci_vm_config" ]]; then
+    ok "CI runner VM: managed $ci_vm_config present"
+    report_ci_vm_runtime
+  else
+    action "CI runner VM definition missing: $ci_vm_config (ci-runner-vm module) — colima start --profile $ci_vm_profile without it makes a VM on Colima's defaults: \$HOME shared writable, ~/.ssh/config rewritten, the docker context switched, and no guard" \
+      "\$ mkdir -p $(shell_quote_safe "$HOME/.colima")" \
+      "\$ chezmoi apply $(shell_quote_safe "$ci_vm_dir") $(shell_quote_safe "$ci_vm_config")"
+  fi
+else
+  ok "CI runner VM not managed (ci-runner-vm module inactive for profile $profile)"
+fi
+
 section "Codex review / worker profiles (report-only)"
 # #264 (agent-tools#339 hand-off): codex-settings renders the Codex profile
 # files that agent-tools' personal-codex-review and personal-codex-worker pick
