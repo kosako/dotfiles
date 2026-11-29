@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Gating, content and behavior tests for the ci-runner-autostart module
+# (#656 part 2): the launchd user agent
+# ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist and its wrapper
+# ~/.config/dotfiles/ci-runner-autostart, the login start of agent-tools'
+# personal-ci-runner serve. They must (1) be applied for personal and not
+# for work, (2) carry the managed-by header (the doctor orphan scan keys on
+# it), (3) parse as a plist with exactly the pinned keys and values (the
+# launchd values were measured on 2026-11-29, docs/ci-runner-autostart.md),
+# (4) keep the properties the plist is trusted for whatever the values say:
+# no home path written in it, PATH with the system dirs before Homebrew (the
+# runner's `env ruby` stays /usr/bin/ruby), no GH_REPO / GH_HOST, (5) leave
+# ~/Library 0700 and the other agents in ~/Library/LaunchAgents untouched,
+# and (6) the wrapper starts serve only after the VM's file, the runner, the
+# start, the mount table, the default route and the guard's table check out,
+# with the same answers doctor's CI runner VM section reads (test-lib.sh).
+# Renders into throwaway destinations; never touches the real home, never
+# talks to launchd or Colima (colima and the runner are fakes).
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib-policy.sh
+source "$SCRIPT_DIR/lib-policy.sh"
+# shellcheck source=scripts/test-lib.sh
+source "$SCRIPT_DIR/test-lib.sh"
+
+require_yq || exit 1
+
+if ! command -v chezmoi >/dev/null 2>&1; then
+  fail "chezmoi not found; ci-runner-autostart tests require it"
+  exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  fail "python3 not found; the plist is parsed with plistlib on both CI OSes"
+  exit 1
+fi
+
+# The modes below are what a stock umask gives; pin it (#332 F38).
+umask 022
+
+status=0
+tmp_roots=()
+
+cleanup() {
+  local dir
+  for dir in "${tmp_roots[@]:-}"; do
+    [[ -n "$dir" ]] && chmod -R u+rwx "$dir" 2>/dev/null
+    [[ -n "$dir" ]] && rm -rf "$dir"
+  done
+}
+trap cleanup EXIT
+
+plist_rel="Library/LaunchAgents/local.dotfiles.ci-runner.plist"
+wrapper_rel=".config/dotfiles/ci-runner-autostart"
+expected_plist='{"AbandonProcessGroup": true, "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"}, "ExitTimeOut": 90, "KeepAlive": true, "Label": "local.dotfiles.ci-runner", "ProgramArguments": ["/bin/sh", "-c", "exec \"$HOME/.config/dotfiles/ci-runner-autostart\""], "RunAtLoad": true, "ThrottleInterval": 60}'
+
+# plist_json FILE — the plist as one JSON line with sorted keys.
+plist_json() {
+  python3 -I -c 'import json, plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(json.dumps(plistlib.load(f), sort_keys=True))' "$1"
+}
+
+section "ci-runner-autostart: managed set per profile"
+
+# 1) personal applies both files over a home whose ~/Library is 0700 with
+#    another agent in LaunchAgents (0755 here, as many Macs have it); work
+#    does not, and files of its own at the same paths stay byte-identical.
+personal_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-personal.XXXXXX")"
+tmp_roots+=("$personal_root")
+personal_home="$personal_root/home"
+mkdir -p "$personal_home/Library/LaunchAgents" "$personal_root/seed"
+chmod 700 "$personal_home/Library"
+chmod 755 "$personal_home/Library/LaunchAgents"
+printf '<plist version="1.0"><dict/></plist>\n' > "$personal_root/seed/other.plist"
+cp "$personal_root/seed/other.plist" "$personal_home/Library/LaunchAgents/com.example.other.plist"
+if ! render_profile_into "$DOTFILES_ROOT" "$personal_root" personal; then
+  fail "test failed: personal apply did not render"
+  exit 1
+fi
+plist="$personal_home/$plist_rel"
+wrapper="$personal_home/$wrapper_rel"
+if [[ -f "$plist" && -f "$wrapper" ]]; then
+  ok "test passed: personal applies $plist_rel and $wrapper_rel"
+else
+  fail "test failed: personal did not apply $plist_rel and $wrapper_rel"
+  exit 1
+fi
+
+work_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-work.XXXXXX")"
+tmp_roots+=("$work_root")
+mkdir -p "$work_root/home/Library/LaunchAgents" "$work_root/home/.config/dotfiles"
+printf 'own plist\n' > "$work_root/own-plist"
+printf 'own wrapper\n' > "$work_root/own-wrapper"
+cp "$work_root/own-plist" "$work_root/home/$plist_rel"
+cp "$work_root/own-wrapper" "$work_root/home/$wrapper_rel"
+if ! render_profile_into "$DOTFILES_ROOT" "$work_root" work; then
+  fail "test failed: work apply did not render"
+  exit 1
+fi
+if cmp -s "$work_root/own-plist" "$work_root/home/$plist_rel" \
+  && cmp -s "$work_root/own-wrapper" "$work_root/home/$wrapper_rel"; then
+  ok "test passed: work leaves files of its own at both paths untouched (module not listed)"
+else
+  fail "test failed: work apply changed an unmanaged plist or wrapper although it does not list ci-runner-autostart"
+  status=1
+fi
+
+section "ci-runner-autostart: plist content"
+
+# 2) The header (doctor's orphan scan searches the whole file; an XML
+#    comment cannot come before the XML declaration, so it is on line 2).
+if sed -n 2p "$plist" | grep -Fq "Managed by chezmoi"; then
+  ok "test passed: the plist carries the managed-by header after the XML declaration"
+else
+  fail "test failed: the plist must carry the managed-by header on line 2 (doctor orphan scan)"
+  status=1
+fi
+
+# 3) Exactly the pinned keys and values. A change here is a change of the
+#    launchd job; measure it first (docs/ci-runner-autostart.md).
+if got="$(plist_json "$plist" 2>&1)" && [[ "$got" == "$expected_plist" ]]; then
+  ok "test passed: parses as a plist with exactly the pinned keys (KeepAlive, ThrottleInterval 60, ExitTimeOut 90, AbandonProcessGroup)"
+else
+  printf 'expected:\n%s\nactual:\n%s\n' "$expected_plist" "${got:-<no output>}" >&2
+  fail "test failed: the plist does not parse or drifted from the pinned keys"
+  status=1
+fi
+if command -v plutil >/dev/null 2>&1; then
+  if plutil -lint "$plist" >/dev/null; then
+    ok "test passed: plutil -lint accepts the plist"
+  else
+    fail "test failed: plutil -lint rejects the plist"
+    status=1
+  fi
+fi
+
+# 4) The properties the plist is trusted for, each on its own.
+# 4a) No home path: launchd gives the agent its HOME, so the file is the
+#     same on every machine and needs no XML escaping of a path.
+if ! grep -Fq "$personal_home" "$plist"; then
+  ok "test passed: the plist holds no home path"
+else
+  fail "test failed: the plist must not hold the home path (the wrapper path is built from launchd's HOME)"
+  status=1
+fi
+# 4b) PATH: the system dirs come before Homebrew, so the runner's
+#     `#!/usr/bin/env ruby` stays /usr/bin/ruby (the Ruby it runs with today)
+#     while gh, docker and colima come from Homebrew.
+path_value="$(python3 -I -c 'import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(plistlib.load(f)["EnvironmentVariables"]["PATH"])' "$plist")"
+case ":$path_value:" in
+  *:/usr/bin:*:/opt/homebrew/bin:*)
+    ok "test passed: PATH puts /usr/bin before /opt/homebrew/bin"
+    ;;
+  *)
+    fail "test failed: PATH must put /usr/bin before /opt/homebrew/bin (got $path_value)"
+    status=1
+    ;;
+esac
+# 4c) No GH_REPO / GH_HOST: serve refuses to run with either set, and
+#     neither may point gh at another repository.
+if ! grep -Eq 'GH_REPO|GH_HOST' "$plist"; then
+  ok "test passed: the plist sets neither GH_REPO nor GH_HOST"
+else
+  fail "test failed: the plist must not set GH_REPO or GH_HOST"
+  status=1
+fi
+
+section "ci-runner-autostart: modes and neighbours"
+
+# 5) ~/Library stays 0700 (macOS's own mode; a plain source directory would
+#    make chezmoi loosen it to 0755, measured). LaunchAgents is 0700 after
+#    apply (private_), the plist 0644, the wrapper 0755, and the other agent
+#    is byte-identical.
+if [[ "$(file_mode "$personal_home/Library")" == "700" \
+  && "$(file_mode "$personal_home/Library/LaunchAgents")" == "700" \
+  && "$(file_mode "$plist")" == "644" \
+  && "$(file_mode "$wrapper")" == "755" ]]; then
+  ok "test passed: ~/Library and LaunchAgents 0700, the plist 0644, the wrapper 0755"
+else
+  fail "test failed: modes Library/LaunchAgents/plist/wrapper = $(file_mode "$personal_home/Library")/$(file_mode "$personal_home/Library/LaunchAgents")/$(file_mode "$plist")/$(file_mode "$wrapper"), want 700/700/644/755"
+  status=1
+fi
+if cmp -s "$personal_root/seed/other.plist" "$personal_home/Library/LaunchAgents/com.example.other.plist"; then
+  ok "test passed: another agent in LaunchAgents survives apply byte-identical"
+else
+  fail "test failed: apply touched another agent in ~/Library/LaunchAgents"
+  status=1
+fi
+fresh_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-fresh.XXXXXX")"
+tmp_roots+=("$fresh_root")
+if render_profile_into "$DOTFILES_ROOT" "$fresh_root" personal \
+  && [[ "$(file_mode "$fresh_root/home/Library")" == "700" ]]; then
+  ok "test passed: a home without ~/Library gets it 0700"
+else
+  fail "test failed: a home without ~/Library must get it 0700"
+  status=1
+fi
+
+section "ci-runner-autostart: wrapper"
+
+# 6) The wrapper, as applied, against a fake colima (answers from files,
+#    logs every call) and a fake runner (records its argv). The HOME holds
+#    the managed VM file from the same render, so the guard's table can also
+#    be taken from the managed provision script.
+w_home="$personal_home"
+w_state="$personal_root/wstate"
+w_bin="$personal_root/wbin"
+w_runner="$w_home/.claude/agent-tools/scripts/personal-ci-runner"
+w_log="$w_home/Library/Logs/dotfiles-ci-runner.log"
+mkdir -p "$w_state" "$w_bin" "${w_runner%/*}" "$w_home/Library/Logs"
+cat > "$w_bin/colima" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$w_state")
+printf 'colima %s\n' "\$*" >> "\$d/calls"
+case "\$*" in
+  "start --profile ci --save-config=false") exit "\$(cat "\$d/start-rc")" ;;
+  "ssh --profile ci -- mount") n=mount ;;
+  "ssh --profile ci -- ip -4 route show default") n=route ;;
+  "ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard") n=nft ;;
+  *) exit 97 ;;
+esac
+# A hung read that, like colima (a Go program), shrugs off ALRM and TERM:
+# only the KILL to its process group ends it.
+[ -e "\$d/\$n-hang" ] && { trap '' ALRM TERM; while :; do sleep 1; done; }
+[ -e "\$d/\$n-out" ] && cat "\$d/\$n-out"
+exit "\$(cat "\$d/\$n-rc")"
+SH
+chmod +x "$w_bin/colima"
+cat > "$w_runner" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" > $(shell_single_quote "$w_state/runner-argv")
+SH
+chmod +x "$w_runner"
+w_nft_from_script="$(yq -r '.provision[0].script' "$w_home/.colima/ci/colima.yaml" | sed -n '/^table inet dotfiles_ci_guard {$/,/^}$/p')"
+w_start_call='colima start --profile ci --save-config=false'
+w_mount_call='colima ssh --profile ci -- mount'
+w_route_call='colima ssh --profile ci -- ip -4 route show default'
+w_nft_call='colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard'
+
+# w_healthy — a guarded VM, the same answers as doctor's CV-1 (test-lib.sh).
+w_healthy() {
+  printf '0' > "$w_state/start-rc"
+  printf '%s\n' "$ci_vm_mount_healthy" > "$w_state/mount-out"
+  printf '0' > "$w_state/mount-rc"
+  printf '%s\n' "$ci_vm_route_healthy" > "$w_state/route-out"
+  printf '0' > "$w_state/route-rc"
+  printf '%s\n' "$ci_vm_nft_measured" > "$w_state/nft-out"
+  printf '0' > "$w_state/nft-rc"
+  : > "$w_state/calls"
+  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang"
+}
+# w_run — the applied wrapper with the fake colima first on PATH.
+w_run() {
+  HOME="$w_home" PATH="$w_bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$wrapper" </dev/null
+}
+# w_calls_are LINE... — the fake colima saw exactly these calls, in order.
+w_calls_are() {
+  [[ "$(cat "$w_state/calls")" == "$(printf '%s\n' "$@" | sed '/^$/d')" ]]
+}
+# w_refuses LABEL LOG_TEXT CALL... — the wrapper exits 1 without starting
+# the runner, logs LOG_TEXT, and made exactly CALL... (none when empty).
+w_refuses() {
+  local label="$1" text="$2" rc=0
+  shift 2
+  w_run || rc=$?
+  if [[ "$rc" -eq 1 && ! -e "$w_state/runner-argv" ]] \
+    && grep -Fq "ci-runner-autostart: $text" "$w_log" \
+    && w_calls_are "$@"; then
+    ok "test passed: wrapper $label -> exit 1, serve not started"
+  else
+    printf 'rc=%s\ncalls:\n%s\nlog:\n%s\n' "$rc" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+    fail "test failed: wrapper $label must exit 1 without starting serve, logging: $text"
+    status=1
+  fi
+}
+
+# 6a) A guarded VM -> start, the three reads in order, then exec serve.
+w_healthy
+w_rc=0
+w_run || w_rc=$?
+if [[ "$w_rc" -eq 0 && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" ]] \
+  && w_calls_are "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" \
+  && grep -Fq "starting personal-ci-runner serve" "$w_log"; then
+  ok "test passed: wrapper on a guarded VM -> colima start, the three reads, then exec personal-ci-runner serve"
+else
+  printf 'rc=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: wrapper on a guarded VM must start the VM, read it three times and exec serve"
+  status=1
+fi
+# 6b) The guard's table as the managed provision script writes it -> serve.
+w_healthy
+printf '%s\n' "$w_nft_from_script" > "$w_state/nft-out"
+w_rc=0
+w_run || w_rc=$?
+if [[ "$(grep -c . <<< "$w_nft_from_script")" == "7" && "$w_rc" -eq 0 \
+  && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" ]]; then
+  ok "test passed: wrapper accepts the guard's table as the managed provision script writes it"
+else
+  fail "test failed: wrapper must accept the guard's 7-line table from the managed provision script"
+  status=1
+fi
+# 6c) The managed VM file missing -> nothing started (a start without it
+#     makes a VM on Colima's defaults, $HOME shared writable).
+w_healthy
+mv "$w_home/.colima/ci/colima.yaml" "$w_state/colima.yaml.aside"
+w_refuses "without the managed VM file" "not starting: the managed VM file"
+mv "$w_state/colima.yaml.aside" "$w_home/.colima/ci/colima.yaml"
+# 6d) The runner missing -> nothing started.
+w_healthy
+mv "$w_runner" "$w_state/runner.aside"
+w_refuses "without the runner" "not starting: the runner"
+mv "$w_state/runner.aside" "$w_runner"
+# 6e) colima start fails -> no read, no serve.
+w_healthy
+printf '1' > "$w_state/start-rc"
+w_refuses "when colima start fails" "not starting serve: colima start --profile ci failed (exit 1)" "$w_start_call"
+# 6f) A host share of any shape -> no serve.
+w_healthy
+printf '%s\n%s\n' "$ci_vm_mount_healthy" 'mount0 on /Users/someone type virtiofs (rw,relatime)' > "$w_state/mount-out"
+w_refuses "with a host share" "not starting serve: the VM shares 1 host directory" "$w_start_call" "$w_mount_call"
+# 6g) A mount table without the root filesystem's line -> no serve.
+w_healthy
+: > "$w_state/mount-out"
+w_refuses "with an empty mount table" "not starting serve: the VM's mount table has no root filesystem line" "$w_start_call" "$w_mount_call"
+# 6h) The mount table unreadable -> no serve.
+w_healthy
+printf '255' > "$w_state/mount-rc"
+w_refuses "when the mount table cannot be read" "not starting serve: the VM's mount table could not be read" "$w_start_call" "$w_mount_call"
+# 6i) Two default routes -> no serve (traffic may leave by the other).
+w_healthy
+printf '%s\n%s\n' "$ci_vm_route_healthy" 'default via 10.0.0.1 dev eth1' > "$w_state/route-out"
+w_refuses "with two default routes" "not starting serve: the VM's default route is not one gateway address" "$w_start_call" "$w_mount_call" "$w_route_call"
+# 6j) The guard's table missing -> no serve.
+w_healthy
+printf '1' > "$w_state/nft-rc"
+: > "$w_state/nft-out"
+w_refuses "without the guard's table" "not starting serve: the guard's nftables table is not in the VM" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call"
+# 6k) A table with an accept before the drop -> no serve.
+w_healthy
+printf '%s\n' "$ci_vm_nft_measured" | awk '/ip daddr/ { print "\t\tip daddr 192.168.5.2 accept" } { print }' > "$w_state/nft-out"
+w_refuses "with another rule in the guard's table" "not starting serve: the guard's nftables table is not the one the managed file writes" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call"
+# 6l) The VM's gateway moved, the table still drops the old address.
+w_healthy
+printf '%s\n' 'default via 192.168.5.9 dev eth0 proto dhcp' > "$w_state/route-out"
+w_refuses "when the table drops another address than the gateway" "not starting serve: the guard's nftables table is not the one the managed file writes" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call"
+# 6m) A read that hangs and ignores ALRM and TERM -> the 60s deadline (held
+#     by bounded's perl parent, which KILLs the read's process group) ends
+#     it: exit 1, serve not started, and no read left running. alarm alone
+#     would not do: colima carries on through a SIGALRM (measured). The
+#     wrapper runs in the background under a 120s watch, so a deadline that
+#     does not fire fails the case instead of hanging the suite.
+w_healthy
+: > "$w_state/mount-hang"
+w_started=$SECONDS
+w_run &
+w_pid=$!
+while kill -0 "$w_pid" 2>/dev/null && (( SECONDS - w_started < 120 )); do
+  sleep 1
+done
+w_rc=0
+if kill -0 "$w_pid" 2>/dev/null; then
+  kill -KILL "$w_pid" 2>/dev/null || true
+  wait "$w_pid" 2>/dev/null || true
+  w_rc=hung
+else
+  wait "$w_pid" || w_rc=$?
+fi
+w_took=$((SECONDS - w_started))
+pkill -KILL -f "$w_bin/colima" 2>/dev/null && w_left=1 || w_left=0
+if [[ "$w_rc" == "1" && ! -e "$w_state/runner-argv" && "$w_left" -eq 0 ]] \
+  && [[ "$w_took" -ge 60 && "$w_took" -le 90 ]] \
+  && grep -Fq "ci-runner-autostart: not starting serve: the VM's mount table could not be read" "$w_log" \
+  && w_calls_are "$w_start_call" "$w_mount_call"; then
+  ok "test passed: wrapper with a hung mount read -> the deadline ends it (${w_took}s), exit 1, serve not started, no process left"
+else
+  printf 'rc=%s took=%ss left=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$w_took" "$w_left" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: a hung mount read must end at its 60s deadline with exit 1, no serve and no process left"
+  status=1
+fi
+rm -f "$w_state/mount-hang"
+
+exit "$status"

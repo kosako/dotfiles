@@ -1,0 +1,131 @@
+#!/bin/bash
+# Managed by chezmoi from kosako/dotfiles (ci-runner-autostart module, #656).
+#
+# The login start of the CI self-hosted runner. launchd runs this from
+# ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist. It starts the ci VM
+# from the managed profile, confirms the VM is guarded, and only then execs
+# agent-tools' personal-ci-runner serve, so launchd's TERM reaches serve
+# itself. Whatever it cannot confirm stops it before serve (exit 1; launchd
+# starts it again after the plist's ThrottleInterval).
+#
+# Colima starts the VM even when the guard's provision script fails, and
+# nobody reads the start output here. So the guard is read back from the VM
+# with the same three reads and the same expected table as doctor's
+# "CI runner VM" section; keep the two equal (test-ci-runner-autostart.sh
+# feeds both the same answers). See docs/ci-runner-autostart.md.
+set -u
+
+profile=ci
+config="$HOME/.colima/$profile/colima.yaml"
+runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
+table=dotfiles_ci_guard
+log="$HOME/Library/Logs/dotfiles-ci-runner.log"
+
+# Append everything (this script's lines and serve's) to one log. When the
+# log cannot be opened, the output stays where launchd sends it (nowhere).
+if : >>"$log" 2>/dev/null; then
+  exec >>"$log" 2>&1
+fi
+
+say() {
+  printf '%s ci-runner-autostart: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"
+}
+
+# bounded SECONDS COMMAND... — run COMMAND with a deadline (bash 3.2 and
+# macOS have no timeout(1)), so a hung read is a failure. The timer stays
+# in a perl parent: colima is a Go program and carries on through a
+# SIGALRM of its own (measured: alarm then exec let `colima ssh -- sleep 20`
+# run its 20s). COMMAND runs in a process group of its own, so its children
+# (the ssh that holds the output pipe) go with it: at the deadline the
+# group gets TERM, then KILL 2s later, and bounded returns 124.
+bounded() {
+  /usr/bin/perl -e '
+    my $t = shift @ARGV;
+    my $pid = fork();
+    exit 126 unless defined $pid;
+    if ($pid == 0) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127; }
+    $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; waitpid($pid, 0); exit 124; };
+    alarm $t;
+    waitpid($pid, 0);
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$@" </dev/null
+}
+
+if [[ ! -f "$config" ]]; then
+  say "not starting: the managed VM file $config is missing (colima start --profile $profile without it makes a VM on Colima's defaults, which share \$HOME writable); run chezmoi apply"
+  exit 1
+fi
+if [[ ! -x "$runner" ]]; then
+  say "not starting: the runner $runner is missing or not executable (agent-tools sync deploys it)"
+  exit 1
+fi
+
+bounded 600 colima start --profile "$profile" --save-config=false
+rc=$?
+if [[ "$rc" -eq 124 ]]; then
+  say "not starting serve: colima start --profile $profile did not finish within 600s"
+  exit 1
+elif [[ "$rc" -ne 0 ]]; then
+  say "not starting serve: colima start --profile $profile failed (exit $rc)"
+  exit 1
+fi
+
+# No host directory may be shared with the VM: any virtiofs / 9p / sshfs
+# line counts, and "none" needs the root filesystem's line to stand on.
+if ! mounts="$(bounded 60 colima ssh --profile "$profile" -- mount)"; then
+  say "not starting serve: the VM's mount table could not be read"
+  exit 1
+fi
+shares=0
+root=0
+share_re=' type (virtiofs|9p|fuse\.sshfs)( |$)'
+root_re='^[^ ]+ on / type [^ ]+ \('
+while IFS= read -r line; do
+  [[ "$line" =~ $share_re ]] && shares=$((shares + 1))
+  [[ "$line" =~ $root_re ]] && root=1
+done <<< "$mounts"
+if [[ "$shares" -gt 0 ]]; then
+  say "not starting serve: the VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) (the managed file shares none; stop the VM, chezmoi apply, start it again)"
+  exit 1
+fi
+if [[ "$root" -eq 0 ]]; then
+  say "not starting serve: the VM's mount table has no root filesystem line (not a mount table)"
+  exit 1
+fi
+
+# The guard drops forwarded traffic to the VM's one default gateway (lima
+# maps it to the host's loopback) and all forwarded IPv6.
+if ! routes="$(bounded 60 colima ssh --profile "$profile" -- ip -4 route show default)"; then
+  say "not starting serve: the VM's default route could not be read"
+  exit 1
+fi
+count=0
+gw=""
+route_re='^default via ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)( |$)'
+while IFS= read -r line; do
+  [[ -n "$line" ]] || continue
+  count=$((count + 1))
+  [[ "$line" =~ $route_re ]] && gw="${BASH_REMATCH[1]}"
+done <<< "$routes"
+if [[ "$count" -ne 1 || -z "$gw" ]]; then
+  say "not starting serve: the VM's default route is not one gateway address"
+  exit 1
+fi
+if ! guard="$(bounded 60 colima ssh --profile "$profile" -- sudo -n nft list table inet "$table")"; then
+  say "not starting serve: the guard's nftables table is not in the VM (its provision script failed?); stop the VM, chezmoi apply, start it again"
+  exit 1
+fi
+got=""
+while IFS= read -r line; do
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
+  [[ -n "$line" ]] && got+="$line"$'\n'
+done <<< "$guard"
+want="table inet $table {"$'\n'"chain forward {"$'\n'"type filter hook forward priority filter - 10; policy accept;"$'\n'"ip daddr $gw drop"$'\n'"meta nfproto ipv6 drop"$'\n'"}"$'\n'"}"$'\n'
+if [[ "$got" != "$want" ]]; then
+  say "not starting serve: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway)"
+  exit 1
+fi
+
+say "VM $profile is up with no host share and its guard; starting personal-ci-runner serve"
+exec "$runner" serve

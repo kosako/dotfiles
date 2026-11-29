@@ -48,7 +48,8 @@ personal project として段階的に作っている。現時点の実装状況
 | agent-tools の残量の読み取り口の設定(`usage-reader.json`、[docs/agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md)) | 実装済み・実機適用済み(personal のみ、#301) |
 | local の OpenTelemetry backend の定義(grafana/otel-lgtm の compose file。image は版と digest で固定、port は 127.0.0.1 だけ、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#514) |
 | AI agent の telemetry の dashboard と、再収集のための生データの保管(Grafana の provisioning、Collector の file の出力、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#517) |
-| CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぐ、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行い、自動起動はまだ) |
+| CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぐ、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行う) |
+| CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りを確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み(personal のみ、#656) |
 
 「実機適用済み」は、現時点でこの author の Mac 上で managed file が実際に稼働しているという意味(実機の状態は repo からは検証できないので、この列は運用記録。repo 側で機械検証されるのは managed template と render / test の整合まで)。VS Code は未使用のため管理しない(#16。dormant 配線も #145 で削除)。SSH の移行手順は [docs/ssh.md](docs/ssh.md)。
 
@@ -226,6 +227,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md) — agent-tools の残量の読み取り口の設定(`usage-reader.json`)。
     - [otel-backend.md](docs/otel-backend.md) — local の OpenTelemetry backend(container runtime の初回の手順と compose file)。
     - [ci-runner-vm.md](docs/ci-runner-vm.md) — CI の self-hosted runner 用の Colima の profile `ci`(初回の手順と、host の loopback を塞ぐ規則)。
+    - [ci-runner-autostart.md](docs/ci-runner-autostart.md) — CI の runner の login のときの自動起動(launchd の値の実測と、入れる・止める手順)。
     - [git-hook-gates.md](docs/git-hook-gates.md) — commit 境界 gate の配線(実体は agent-tools)。
     - [ssh.md](docs/ssh.md) — `~/.ssh/config` と 1Password SSH agent。
     - [shell.md](docs/shell.md) — zsh と starship(shell-extra)。

@@ -41,6 +41,11 @@ modules:
     description: CI の self-hosted runner 用の colima の profile `ci`(#656)。managed な ~/.colima/ci/colima.yaml に、agent-tools の personal-ci-runner が job の container を動かす VM の設定(CPU 4・memory 6 GiB・disk 40 GiB、mounts を null にして host の directory を共有しない、docker の context を切り替えない、port を host に転送しない、~/.ssh/config を書き換えない)と、container から host の gateway(host の loopback に届く入口)への転送を落とす nftables の規則を、起動のたびにかける provision の script を置く。apply は file を置くだけで、VM の起動は人が `colima start --profile ci --save-config=false` で行う。doctor は profile の有無と、動いている VM の host の共有と規則を確かめる。
     paths:
       - .colima/ci/colima.yaml
+  ci-runner-autostart:
+    description: CI の self-hosted runner の login のときの自動起動(#656 の後半、agent-tools#803)。managed な launchd の user agent ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist が、managed な wrapper ~/.config/dotfiles/ci-runner-autostart を起動する。wrapper は ci-runner-vm の file が無ければ起動せず、`colima start --profile ci --save-config=false` で VM を起こし、VM が host の directory を共有せず、塞ぐ規則がかかっていると確かめてから、agent-tools の `personal-ci-runner serve` に exec する。確かめられなければ serve を起こさない。apply は file を置くだけで launchctl を呼ばないが、~/Library/LaunchAgents に置いた plist は次の login から launchd が読む。doctor は 2 つの file、runner の本体と設定の有無、launchd の job の状態を確かめる。
+    paths:
+      - Library/LaunchAgents/local.dotfiles.ci-runner.plist
+      - .config/dotfiles/ci-runner-autostart
   supply-chain-git:
     description: Git credential 漏洩防止と remote URL 検査。
   supply-chain-npm:

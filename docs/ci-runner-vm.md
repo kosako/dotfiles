@@ -9,10 +9,10 @@ otel backend が載る default の profile とは別の VM にし、CI の job �
 | もの | 正本 | 誰が動かすか |
 | --- | --- | --- |
 | profile `ci` の設定 `~/.colima/ci/colima.yaml` | dotfiles(`dot_colima/ci/colima.yaml`) | `chezmoi apply` が置く |
-| VM の起動・停止 | 人 | `colima start --profile ci --save-config=false` |
+| VM の作成・停止 | 人 | `colima start --profile ci --save-config=false`。login のときの起動は下の自動起動 |
 | VM の中身(disk、docker の image と container)、Colima の状態(`~/.colima/_lima/` など) | Colima(管理しない) | Colima |
-| runner の本体と設定(`~/.config/agent-tools/ci-runner.json`。`docker_context` は `colima-ci`) | agent-tools | 人が設定を書き、runner を起動する |
-| login のときの自動起動 | dotfiles(#656 の後半。agent-tools#803 の PR 2 の後) | まだ無い |
+| runner の本体と設定(`~/.config/agent-tools/ci-runner.json`。`docker_context` は `colima-ci`) | agent-tools | 人が設定を書く。runner は下の自動起動が起こす(手で `serve` や `once` を動かしてもよい) |
+| login のときの自動起動 | dotfiles(ci-runner-autostart module、[ci-runner-autostart](ci-runner-autostart.md)) | launchd(wrapper が `--save-config=false` で起こし、守りを確かめてから runner を起動する) |
 
 apply は file を置くだけで、VM を作りも起動もしない。personal の profile だけが module を列挙する。
 
@@ -121,7 +121,7 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 | 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(止める → apply → 起動)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
 | 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(止める → apply → 起動)。route が読めない、default route が 1 つでない → 未確認 |
 
-login の常駐の登録の有無は、自動起動と一緒に足す。
+login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。
 
 preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply が置き換えることを warn する(中身は読まない)。
 
@@ -136,7 +136,7 @@ preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply 
 - Colima や VM の image を上げると、nft の表示の形が変わりうる。そのときは doctor が action を出す。上の「初回の手順」の 4 で
   確かめ直し、doctor の期待を直す。
 - `--save-config=false` を付け忘れた start は、file を書き直す(値は同じ)。doctor の managed drift の節で分かる。
-- 自動起動はまだ無い。machine を再起動したら、人が起動する。
+- 自動起動は ci-runner-autostart module が持つ。module の無い profile では、machine を再起動したら人が起動する。
 
 ## 検証
 

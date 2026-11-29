@@ -60,6 +60,13 @@ profiles:
       # the CI containers off the host's loopback). Module-gated, personal
       # only. Apply places the file and starts nothing.
       - ci-runner-vm
+      # #656 part 2: the login start of the CI runner (a launchd user agent
+      # and its wrapper: start the ci VM, confirm its guard, exec
+      # agent-tools' personal-ci-runner serve). Module-gated, personal only.
+      # Apply places the two files and calls no launchctl, but launchd reads
+      # ~/Library/LaunchAgents at the next login: listing it here installs
+      # the autostart (a person approves that, agent-tools#803).
+      - ci-runner-autostart
     capabilities:
       installPackages: true
       installGuiApps: true

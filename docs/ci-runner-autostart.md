@@ -1,0 +1,144 @@
+# CI の runner の自動起動(`ci-runner-autostart` module、#656 の後半)
+
+private の repo の CI を手元で走らせる agent-tools の `personal-ci-runner`(agent-tools#803)を、login のときに launchd で
+起動する。launchd の user agent が dotfiles の wrapper を起動し、wrapper が VM `ci`([ci-runner-vm](ci-runner-vm.md))を
+起こして守りを確かめてから、`personal-ci-runner serve` に exec する。`serve` は repo ごとに待機の runner を 1 つ保つ常駐の
+loop で、契約の正本は agent-tools の `docs/ci-runner.md` の「serve」の節。
+
+## 何を管理するか
+
+| もの | 正本 | 誰が動かすか |
+| --- | --- | --- |
+| launchd の user agent `~/Library/LaunchAgents/local.dotfiles.ci-runner.plist` | dotfiles(`private_Library/private_LaunchAgents/`) | `chezmoi apply` が置く。launchd が次の login から読む |
+| wrapper `~/.config/dotfiles/ci-runner-autostart` | dotfiles(`private_dot_config/dotfiles/executable_ci-runner-autostart`) | launchd |
+| VM `ci` の設定 | dotfiles(ci-runner-vm module) | wrapper が `colima start --profile ci --save-config=false` で起こす |
+| runner の本体(`~/.claude/agent-tools/scripts/personal-ci-runner`) | agent-tools | agent-tools の sync が配る |
+| runner の設定(`~/.config/agent-tools/ci-runner.json`。対象の repo の一覧) | 人(agent-tools の契約) | 人が手で書く。repo ごとに人が認めた記録を兼ねる |
+| log `~/Library/Logs/dotfiles-ci-runner.log` | 管理しない | wrapper と `serve` が追記する |
+
+apply は 2 つの file を置くだけで、`launchctl` を呼ばない。ただし `~/Library/LaunchAgents` に置いた plist は、次の login から
+launchd が読んで起動する。**module を personal の profile に列挙することが、自動起動を入れることになる**(agent-tools#803 の
+「人の操作」の承認は、この列挙を入れる PR の merge の前に取った)。
+
+## wrapper の動き
+
+1. 出力を log に追記する形にする(開けないときは launchd の行き先のまま)。
+2. `~/.colima/ci/colima.yaml` が無ければ起動しない。無いまま `colima start --profile ci` を走らせると、Colima の既定(`$HOME` を
+   書き込み可で共有する)で VM ができてしまう。runner の本体が無いときも起動しない。
+3. `colima start --profile ci --save-config=false`。VM が動いていれば「already running」ですぐ戻る(実測)。
+4. VM の守りを読み戻す。doctor の「CI runner VM」の節と同じ 3 つの読み取りと、同じ期待で照合する。
+   - `colima ssh --profile ci -- mount`: virtiofs・9p・sshfs の行が 1 つも無く、root の file system の行がある。
+   - `colima ssh --profile ci -- ip -4 route show default`: default route がちょうど 1 つで、gateway がある。
+   - `colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard`: 規則の table が、managed の provision の script が
+     書く形と行ごとに同じで、落とす address が今の gateway。
+5. どれかを確かめられなければ、理由を log に 1 行書いて exit 1 で止まり、`serve` を起こさない。provision の script が失敗しても
+   `colima start` は成功で終わり、自動起動では起動の出力を誰も読まないため(2026-11-29 に人が決めた)。
+6. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。
+
+読み取りにはそれぞれ期限を付ける(start は 600 秒、読み取りは 60 秒)。bash 3.2 と macOS には timeout が無いので、`/usr/bin/perl` の
+親が子を別の process group で起動し、期限が来たら group ごとに TERM、2 秒後に KILL を送って exit 124 で返す。子に `alarm` を
+残して exec する形は効かない。colima は Go の program で、自分に届いた SIGALRM では止まらない(実測: 3 秒の期限で
+`colima ssh -- sleep 20` が 20 秒動いた)。group ごと止めるのは、出力の pipe を持つ ssh の子も一緒に止めるため。
+
+## launchd の値
+
+| key | 値 | 理由 |
+| --- | --- | --- |
+| `ProgramArguments` | `/bin/sh -c 'exec "$HOME/.config/dotfiles/ci-runner-autostart"'` | launchd が agent に `HOME` を渡すので、plist に home の path を書かない(どの machine でも同じ file になり、XML の escape も要らない) |
+| `EnvironmentVariables` | `PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin` だけ | gh・docker・colima は Homebrew にある。runner の `#!/usr/bin/env ruby` が今と同じ `/usr/bin/ruby` を選ぶよう、system の dir を前に置く。`GH_REPO` と `GH_HOST` は渡さない(`serve` は立っていると起動しない) |
+| `RunAtLoad` | true | login(と bootstrap)のときに起動する |
+| `KeepAlive` | true | どの理由で止まっても起こし直す。止めるのは `launchctl bootout` だけ |
+| `ThrottleInterval` | 60 | 起こし直すまでの間。設定の誤りなどで直ちに止まる間は、60 秒ごとに起動と失敗を繰り返す(log に数行ずつ) |
+| `ExitTimeOut` | 90 | `serve` は TERM から子が終わるまで最大 75 秒待つ。既定では足りない(下の実測) |
+| `AbandonProcessGroup` | true | job が終わっても、launchd が残った子に TERM を送らない。子の `once` は `serve` から TERM を受け、自分で後片付けを終える |
+
+### 実測(2026-11-29、macOS 26.7、試し用の label の job を一時的に登録して測った)
+
+- launchd の中から `personal-ci-runner check` が通った。PATH の ruby・gh と、keychain の gh の token は launchd の中でも使える。
+- launchd から `colima start --profile ci --save-config=false`: VM が動いているときは「already running」ですぐ exit 0、止まって
+  いるときは 30 秒で起動して exit 0。job が終わった後も VM は動き続ける(lima の hostagent は親が launchd で、自分の
+  process group を持つ)。
+- launchd から `serve` を動かして bootout すると、待機の runner の `once` は TERM で container を止めて登録を消し、`serve` も
+  すぐ終わった。GitHub の runner の登録・container・記録は残らなかった。
+- TERM を無視して動き続ける試しの script で、止めるまでの時間を測った。既定では TERM から約 5 秒で止められた。
+  `ExitTimeOut` を 90 や 120 にしても、bootout では TERM から約 60 秒で止められた。
+- `AbandonProcessGroup` が false(既定)では、本体が止められたときに launchd が process group の子にも TERM を送った。true では
+  送らなかった。どちらでも、子に KILL は送られなかった。
+
+## 入れる手順(承認の後)
+
+1. file を置く(全体の `chezmoi apply` でもよい)。
+
+   ```sh
+   chezmoi apply ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist ~/.config/dotfiles/ci-runner-autostart
+   ```
+
+2. 次の login から launchd が起動する。今すぐ起動するなら、人が bootstrap する。
+
+   ```sh
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
+   ```
+
+3. 確かめる。`./scripts/doctor.sh` の「CI runner autostart」の節が、job の loaded and running を ok で出す。log の最後に
+   `starting personal-ci-runner serve` と `serve: 始めます` の行がある。設定の repo に runner が 1 つ online で待っている。
+
+## 変えるとき・止めるとき
+
+- runner の設定(`repos` など)を変えたら、`serve` を起動し直す(`serve` は起動のときに 1 回だけ読む)。
+
+  ```sh
+  launchctl kickstart -k gui/$(id -u)/local.dotfiles.ci-runner
+  ```
+
+- plist を変えたら(PR の merge と apply の後)、launchd に読み直させる。
+
+  ```sh
+  launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
+  ```
+
+- この login の間だけ止めるなら、`launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner`。次の login でまた起動する。VM は
+  止まらない(止めるなら `colima stop --profile ci`)。
+- 自動起動をやめるなら、personal の profile から module を外す PR を出し、merge の後に bootout して plist を消す。module を
+  外しても、chezmoi は置いた file を消さない。doctor が「plist left in place」の action で手順を出す。
+
+## doctor
+
+「CI runner autostart (report-only)」の節。どれも読み取りだけで、起動も停止もしない。
+
+| 確かめること | 結果 |
+| --- | --- |
+| plist と wrapper | 無い・wrapper が実行できない → action(`chezmoi apply`)。そのときは job を問い合わせない |
+| ci-runner-vm module | 列挙されていなければ warn(wrapper が起動しない) |
+| runner の本体 | 無い・実行できない → warn |
+| runner の設定 | 無い → item(`serve` は設定の誤りの exit 2 で止まる)。regular file でない・dir を辿れない → warn。中身は読まない |
+| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。exit 113(知らない service)→ item(次の login で読む。今すぐなら bootstrap)。loaded で running でない → warn(最後の exit code と log の場所)。ほかの失敗・答えない・state の行が無い → 未確認の warn。launchctl が無い → item |
+| module が列挙されていない profile | plist が残っていれば action(bootout と `rm -i`)。無ければ ok |
+
+preflight は、apply の前に 2 つの file のどちらかがあれば、apply が置き換えることを warn する(中身は読まない)。
+
+## 限界
+
+- 本物の login からの起動は、PR の中では確かめていない。入れた後の最初の login の後に、doctor の節と log で確かめる。
+- launchd が止めるまでに待つのは、bootout では約 60 秒(実測)。job を流している最中の `once` は、TERM から container を止めて
+  登録を消すまでに最大約 60 秒かかるので、`serve` が子の終わりを待つ途中で止められうる。そのときも子は止められずに残って
+  後片付けを続け、記録は残るので、次の `cleanup` が続きをする(agent-tools の不変条件)。`serve` の「終わっていない子を出す」約束
+  (agent-tools の `docs/ci-runner.md` の約束 3)は守られないことがある。logout と shutdown のときの待ち時間は測っていない。
+- wrapper が守りを確かめるのは `serve` を起こす前の 1 回だけ。動いている間に VM の規則が外れても、次の起動か doctor までは
+  分からない。
+- log は回さない。行が増えるのは、job ごとの `once` の起動と終わり、10 分ごとの `cleanup`、起動の失敗の繰り返し。
+- 設定の誤りや runner の本体が無い間は、60 秒ごとに起動と失敗を繰り返す(`colima start` は VM が動いていれば数秒で戻る)。
+- machine が眠っている間は CI が進まない(agent-tools#803 の「気をつけること」)。
+- `launchctl setenv` で `GH_REPO` か `GH_HOST` を session 全体に立てると、`serve` は exit 2 で起動しない(wrapper は外さない)。
+
+## 検証
+
+- `scripts/test-ci-runner-autostart.sh`: personal だけが apply すること(work の自前の file は byte 単位で不変)、plist の
+  managed-by の見出し(2 行目)、plistlib で読んだ key と値が pin どおりであること(macOS では `plutil -lint` も)、home の path を
+  書かないこと、PATH の順、`GH_REPO`・`GH_HOST` が無いこと。`~/Library` と `LaunchAgents` が 0700(plain な source の directory
+  では chezmoi が既存の `~/Library` を 0755 にする。実測)、plist 0644、wrapper 0755、ほかの agent の plist に触れないこと。
+  wrapper は、偽の colima と runner で、上の「wrapper の動き」の各分岐と、ALRM と TERM を無視して止まる読み取りを期限が切ること
+  (60 秒の期限を 1 回待つ。test の側で 120 秒の見張りを付ける)を確かめる。VM の答えは doctor の test と同じもの
+  (`test-lib.sh`)で、規則の table は managed の provision の script から取ったものでも通す。
+- `scripts/test-doctor.sh` の CA の case: 偽の launchctl で、上の doctor の表の分岐と、決まった `launchctl print` だけを走らせる
+  ことを見る。

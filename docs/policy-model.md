@@ -514,6 +514,25 @@ agent-tools の `personal-ci-runner`(agent-tools#803)が private の repo の CI
 - 塞ぐのは host の gateway だけ。LAN の機器や host の全 interface の service には届きうる。初回の手順・実測・限界は
   [ci-runner-vm](ci-runner-vm.md)。
 
+## CI の runner の自動起動(`ci-runner-autostart` module、#656 の後半)
+
+login のときに、launchd の user agent(`~/Library/LaunchAgents/local.dotfiles.ci-runner.plist`)が managed の wrapper
+(`~/.config/dotfiles/ci-runner-autostart`)を起動し、wrapper が VM `ci` を起こして守りを確かめてから、agent-tools の
+`personal-ci-runner serve` に exec する。
+
+- **module 列挙だけで gate**(capability 無し)。personal のみ列挙する。apply は 2 つの file を置くだけで `launchctl` を呼ばないが、
+  `~/Library/LaunchAgents` の plist は次の login から launchd が読む。列挙が自動起動の導入にあたるので、入れる PR は人の承認を
+  取ってから merge する(agent-tools#803 の「人の操作」)。
+- wrapper は ci-runner-vm の file が無ければ起動しない(無い start は Colima の既定で `$HOME` を共有する VM を作る)。起動の後に
+  doctor の「CI runner VM」と同じ 3 つの読み取りで、host の共有が無く規則がかかっていることを確かめ、確かめられなければ `serve` を
+  起こさない(provision の script が失敗しても start は成功で終わるため)。
+- plist に home の path を書かない(launchd が渡す `HOME` で組む)。PATH は system の dir を Homebrew の前に置き、`GH_REPO`・
+  `GH_HOST` を渡さない。`ExitTimeOut` と `AbandonProcessGroup` は試し用の job で測って決めた。`~/Library` の 0700 を保つため、
+  source の directory は `private_` にする。
+- **doctor**: 2 つの file、runner の本体と設定の presence(設定の中身は読まない)、`launchctl print` での job の状態。module の無い
+  profile に plist が残っていれば action。**preflight**: 既存 file の置換 warn。値・手順・実測・限界は
+  [ci-runner-autostart](ci-runner-autostart.md)。
+
 ## dormant capability の扱い(残す基準)
 
 宣言だけで実装が無い capability を schema に置いてよいのは、次の**両方**を満たすときだけ
