@@ -35,10 +35,20 @@ launchd が読んで起動する。**module を personal の profile に列挙�
    `colima start` は成功で終わり、自動起動では起動の出力を誰も読まないため(2026-11-29 に人が決めた)。
 6. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。
 
-読み取りにはそれぞれ期限を付ける(start は 600 秒、読み取りは 60 秒)。bash 3.2 と macOS には timeout が無いので、`/usr/bin/perl` の
-親が子を別の process group で起動し、期限が来たら group ごとに TERM、2 秒後に KILL を送って exit 124 で返す。子に `alarm` を
-残して exec する形は効かない。colima は Go の program で、自分に届いた SIGALRM では止まらない(実測: 3 秒の期限で
-`colima ssh -- sleep 20` が 20 秒動いた)。group ごと止めるのは、出力の pipe を持つ ssh の子も一緒に止めるため。
+start と読み取りには期限を付ける(start は 600 秒、読み取りは 60 秒)。bash 3.2 と macOS には timeout が無いので、`/usr/bin/perl` の
+親が期限を持つ。
+
+- 子は自分の process group で動く。親と子の両方が group を作り、それまで signal を止めておくので、signal が group の無いところに
+  届くことはない(group に届かなければ子に直接送る)。期限が来たら group ごとに TERM、2 秒で終わらなければ KILL を送り、exit 124 で
+  返す。子に `alarm` を残して exec する形は効かない。colima は Go の program で、自分に届いた SIGALRM では止まらない(実測: 3 秒の
+  期限で `colima ssh -- sleep 20` が 20 秒動いた)。
+- 読み取りの答えは pipe でなく一時 file に書かせる。孫が出力を開いたまま残っても、wrapper は読み取りが終われば先へ進み、残った
+  group には TERM を送る(`$(...)` で受けると、孫が pipe を持つ間は期限の後も待ち続ける)。start の group は残す(VM の hostagent は
+  離れて動く)。
+- launchd の TERM(bootout、logout)は wrapper にだけ届く。wrapper は perl を background で起こして `wait` するので、trap がすぐに
+  走り、TERM・INT・HUP を perl に渡す。perl は子の group を同じ手順で止めて exit 143 で返し、wrapper も 143 で終わる。start や
+  読み取りの途中で bootout しても、次の bootstrap と重なる処理は残らない。
+- 一時 directory は、どの終わり方でも消す(KILL を除く)。`serve` に exec する前にも消す。
 
 ## launchd の値
 
@@ -137,8 +147,10 @@ preflight は、apply の前に 2 つの file のどちらかがあれば、appl
   managed-by の見出し(2 行目)、plistlib で読んだ key と値が pin どおりであること(macOS では `plutil -lint` も)、home の path を
   書かないこと、PATH の順、`GH_REPO`・`GH_HOST` が無いこと。`~/Library` と `LaunchAgents` が 0700(plain な source の directory
   では chezmoi が既存の `~/Library` を 0755 にする。実測)、plist 0644、wrapper 0755、ほかの agent の plist に触れないこと。
-  wrapper は、偽の colima と runner で、上の「wrapper の動き」の各分岐と、ALRM と TERM を無視して止まる読み取りを期限が切ること
-  (60 秒の期限を 1 回待つ。test の側で 120 秒の見張りを付ける)を確かめる。VM の答えは doctor の test と同じもの
+  wrapper は、偽の colima と runner で、上の「wrapper の動き」の各分岐を確かめる。加えて、ALRM と TERM を無視して止まる読み取りを
+  期限が切ること(60 秒の期限を 1 回待つ。test の側で見張りを付け、期限が効かなくても test は止まらない)、止まった start の最中の
+  TERM で数秒のうちに 143 で終わり何も残らないこと、孫が出力を持ったまま残る読み取りで待たずに先へ進み孫も止まること、一時
+  directory を残さないことを見る。VM の答えは doctor の test と同じもの
   (`test-lib.sh`)で、規則の table は managed の provision の script から取ったものでも通す。
 - `scripts/test-doctor.sh` の CA の case: 偽の launchctl で、上の doctor の表の分岐と、決まった `launchctl print` だけを走らせる
   ことを見る。

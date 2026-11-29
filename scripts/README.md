@@ -1279,8 +1279,9 @@ ci-runner-autostart module(#656 の後半)を検証する。personal で launchd
 `/usr/bin` を `/opt/homebrew/bin` の前に置く、`GH_REPO`・`GH_HOST` が無い。mode は `~/Library` と `LaunchAgents` が 0700(既存の
 `LaunchAgents` が 0755 でも)、plist 0644、wrapper 0755(umask 022 に固定)。ほかの agent の plist に触れないこと、`~/Library` の
 無い home には 0700 で作ること。wrapper は、偽の colima と runner で、守りが確かめられたときだけ `serve` に exec し、file・runner・
-start・mount の一覧・default route・規則の table のどれかが通らなければ exit 1 で runner を起こさないことを見る。VM の答えは
-doctor の test と同じもの(`test-lib.sh`)。chezmoi・yq・python3 が必要(render job)。実 home にも launchd にも Colima にも触れない。
+start・mount の一覧・default route・規則の table のどれかが通らなければ exit 1 で runner を起こさないことを見る。止まる読み取りを
+60 秒の期限が切ること(test の側で見張りを付ける)、止まった start の最中の TERM で 143 で終わり何も残らないこと、孫が出力を持った
+まま残る読み取りで待たずに先へ進むこと、一時 directory を残さないことも見る。VM の答えは doctor の test と同じもの(`test-lib.sh`)。chezmoi・yq・python3 が必要(render job)。実 home にも launchd にも Colima にも触れない。
 
 ## test-agent-tools-usage-reader.sh
 

@@ -211,13 +211,17 @@ w_state="$personal_root/wstate"
 w_bin="$personal_root/wbin"
 w_runner="$w_home/.claude/agent-tools/scripts/personal-ci-runner"
 w_log="$w_home/Library/Logs/dotfiles-ci-runner.log"
-mkdir -p "$w_state" "$w_bin" "${w_runner%/*}" "$w_home/Library/Logs"
+w_tmp="$personal_root/wtmp"
+mkdir -p "$w_state" "$w_bin" "${w_runner%/*}" "$w_home/Library/Logs" "$w_tmp"
 cat > "$w_bin/colima" <<SH
 #!/bin/sh
 d=$(shell_single_quote "$w_state")
 printf 'colima %s\n' "\$*" >> "\$d/calls"
 case "\$*" in
-  "start --profile ci --save-config=false") exit "\$(cat "\$d/start-rc")" ;;
+  "start --profile ci --save-config=false")
+    [ -e "\$d/start-hang" ] && { trap '' TERM; while :; do sleep 1; done; }
+    exit "\$(cat "\$d/start-rc")"
+    ;;
   "ssh --profile ci -- mount") n=mount ;;
   "ssh --profile ci -- ip -4 route show default") n=route ;;
   "ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard") n=nft ;;
@@ -226,10 +230,14 @@ esac
 # A hung read that, like colima (a Go program), shrugs off ALRM and TERM:
 # only the KILL to its process group ends it.
 [ -e "\$d/\$n-hang" ] && { trap '' ALRM TERM; while :; do sleep 1; done; }
+# A read that leaves a grandchild holding its output open.
+[ -e "\$d/\$n-linger" ] && \$d/../wbin/linger &
 [ -e "\$d/\$n-out" ] && cat "\$d/\$n-out"
 exit "\$(cat "\$d/\$n-rc")"
 SH
 chmod +x "$w_bin/colima"
+printf '#!/bin/sh\nsleep 30\n' > "$w_bin/linger"
+chmod +x "$w_bin/linger"
 cat > "$w_runner" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" > $(shell_single_quote "$w_state/runner-argv")
@@ -251,11 +259,40 @@ w_healthy() {
   printf '%s\n' "$ci_vm_nft_measured" > "$w_state/nft-out"
   printf '0' > "$w_state/nft-rc"
   : > "$w_state/calls"
-  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang"
+  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger"
 }
 # w_run — the applied wrapper with the fake colima first on PATH.
 w_run() {
-  HOME="$w_home" PATH="$w_bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$wrapper" </dev/null
+  HOME="$w_home" TMPDIR="$w_tmp" PATH="$w_bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$wrapper" </dev/null
+}
+# w_start_bg — the same in the background as a simple command, so that $!
+# is the wrapper itself (a signal sent to $! reaches the wrapper).
+w_start_bg() {
+  HOME="$w_home" TMPDIR="$w_tmp" PATH="$w_bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$wrapper" </dev/null &
+  w_pid=$!
+}
+# w_watch SECONDS — wait for the background wrapper at most SECONDS; set
+# w_rc to its exit status, or to "hung" (then KILL it and the fakes).
+w_watch() {
+  local limit="$1" from=$SECONDS
+  while kill -0 "$w_pid" 2>/dev/null && (( SECONDS - from < limit )); do
+    sleep 1
+  done
+  w_rc=0
+  if kill -0 "$w_pid" 2>/dev/null; then
+    kill -KILL "$w_pid" 2>/dev/null || true
+    wait "$w_pid" 2>/dev/null || true
+    w_rc=hung
+  else
+    wait "$w_pid" || w_rc=$?
+  fi
+}
+# w_leftovers — KILL what is left of the fakes; 0 when nothing was left.
+w_leftovers() {
+  local left=0
+  pkill -KILL -f "$w_bin/colima" 2>/dev/null && left=1
+  pkill -KILL -f "$w_bin/linger" 2>/dev/null && left=1
+  return "$left"
 }
 # w_calls_are LINE... — the fake colima saw exactly these calls, in order.
 w_calls_are() {
@@ -348,32 +385,22 @@ w_healthy
 printf '%s\n' 'default via 192.168.5.9 dev eth0 proto dhcp' > "$w_state/route-out"
 w_refuses "when the table drops another address than the gateway" "not starting serve: the guard's nftables table is not the one the managed file writes" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call"
 # 6m) A read that hangs and ignores ALRM and TERM -> the 60s deadline (held
-#     by bounded's perl parent, which KILLs the read's process group) ends
-#     it: exit 1, serve not started, and no read left running. alarm alone
-#     would not do: colima carries on through a SIGALRM (measured). The
-#     wrapper runs in the background under a 120s watch, so a deadline that
-#     does not fire fails the case instead of hanging the suite.
+#     by bounded_pl's perl parent, which KILLs the read's process group)
+#     ends it: exit 1, serve not started, and no read left running. alarm
+#     alone would not do: colima carries on through a SIGALRM (measured).
+#     The wrapper runs under a 120s watch, so a deadline that does not fire
+#     fails the case instead of hanging the suite.
 w_healthy
 : > "$w_state/mount-hang"
 w_started=$SECONDS
-w_run &
-w_pid=$!
-while kill -0 "$w_pid" 2>/dev/null && (( SECONDS - w_started < 120 )); do
-  sleep 1
-done
-w_rc=0
-if kill -0 "$w_pid" 2>/dev/null; then
-  kill -KILL "$w_pid" 2>/dev/null || true
-  wait "$w_pid" 2>/dev/null || true
-  w_rc=hung
-else
-  wait "$w_pid" || w_rc=$?
-fi
+w_start_bg
+w_watch 120
 w_took=$((SECONDS - w_started))
-pkill -KILL -f "$w_bin/colima" 2>/dev/null && w_left=1 || w_left=0
+w_left=0
+w_leftovers || w_left=1
 if [[ "$w_rc" == "1" && ! -e "$w_state/runner-argv" && "$w_left" -eq 0 ]] \
   && [[ "$w_took" -ge 60 && "$w_took" -le 90 ]] \
-  && grep -Fq "ci-runner-autostart: not starting serve: the VM's mount table could not be read" "$w_log" \
+  && grep -Fq "ci-runner-autostart: not starting serve: the VM's mount table did not answer within 60s" "$w_log" \
   && w_calls_are "$w_start_call" "$w_mount_call"; then
   ok "test passed: wrapper with a hung mount read -> the deadline ends it (${w_took}s), exit 1, serve not started, no process left"
 else
@@ -381,6 +408,63 @@ else
   fail "test failed: a hung mount read must end at its 60s deadline with exit 1, no serve and no process left"
   status=1
 fi
-rm -f "$w_state/mount-hang"
+# 6n) TERM to the wrapper while colima start hangs (and ignores TERM): the
+#     wrapper passes the signal to perl, which TERMs and then KILLs the
+#     start's group. The wrapper ends with 143 within seconds, serve not
+#     started, nothing of the start left (a bootout must not leave a start
+#     running into the next bootstrap; Codex review, PR #664).
+w_healthy
+: > "$w_state/start-hang"
+w_start_bg
+w_from=$SECONDS
+until grep -Fq "$w_start_call" "$w_state/calls" 2>/dev/null || (( SECONDS - w_from >= 10 )); do
+  sleep 1
+done
+sleep 1
+w_started=$SECONDS
+kill -TERM "$w_pid" 2>/dev/null || true
+w_watch 30
+w_took=$((SECONDS - w_started))
+w_left=0
+w_leftovers || w_left=1
+if [[ "$w_rc" == "143" && ! -e "$w_state/runner-argv" && "$w_left" -eq 0 && "$w_took" -le 10 ]] \
+  && grep -Fq "ci-runner-autostart: stopped by a signal before serve started" "$w_log" \
+  && w_calls_are "$w_start_call"; then
+  ok "test passed: TERM during a hung colima start -> the wrapper ends (${w_took}s) with 143, serve not started, nothing left"
+else
+  printf 'rc=%s took=%ss left=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$w_took" "$w_left" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: TERM during colima start must end the wrapper with 143 within seconds and leave nothing of the start"
+  status=1
+fi
+# 6o) A read whose grandchild keeps its output open past the read's end:
+#     the answer is a file, so the wrapper goes on as soon as the read
+#     exits (not at the deadline), starts serve, and the grandchild left in
+#     the read's group is stopped.
+w_healthy
+: > "$w_state/mount-linger"
+w_started=$SECONDS
+w_start_bg
+w_watch 30
+w_took=$((SECONDS - w_started))
+sleep 1
+w_left=0
+w_leftovers || w_left=1
+if [[ "$w_rc" == "0" && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" && "$w_left" -eq 0 && "$w_took" -le 10 ]]; then
+  ok "test passed: a read whose grandchild holds its output -> the wrapper goes on (${w_took}s), serve started, the grandchild stopped"
+else
+  printf 'rc=%s took=%ss left=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$w_took" "$w_left" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: a read's grandchild holding its output must not hold the wrapper, and must not be left running"
+  status=1
+fi
+rm -f "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger"
+# 6p) Whatever way the wrapper ended above (serve, a refusal, the deadline,
+#     a signal), it left no directory for the VM's answers behind.
+if [[ -z "$(ls -A "$w_tmp")" ]]; then
+  ok "test passed: the wrapper leaves no temporary directory behind"
+else
+  ls -la "$w_tmp" >&2
+  fail "test failed: the wrapper left a temporary directory behind"
+  status=1
+fi
 
 exit "$status"

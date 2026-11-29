@@ -31,24 +31,114 @@ say() {
   printf '%s ci-runner-autostart: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"
 }
 
-# bounded SECONDS COMMAND... — run COMMAND with a deadline (bash 3.2 and
-# macOS have no timeout(1)), so a hung read is a failure. The timer stays
-# in a perl parent: colima is a Go program and carries on through a
-# SIGALRM of its own (measured: alarm then exec let `colima ssh -- sleep 20`
-# run its 20s). COMMAND runs in a process group of its own, so its children
-# (the ssh that holds the output pipe) go with it: at the deadline the
-# group gets TERM, then KILL 2s later, and bounded returns 124.
-bounded() {
-  /usr/bin/perl -e '
-    my $t = shift @ARGV;
+# bounded_pl (perl: SECONDS OUT COMMAND...) — run COMMAND with a deadline (bash 3.2
+# and macOS have no timeout(1)), so a hung read is a failure. Its stdout
+# goes to the file OUT ("-": this script's own output, the log), never to a
+# pipe: a grandchild that keeps a pipe open would hold a $(...) reader past
+# any deadline (Codex review, PR #664). The timer stays in a perl parent:
+# colima is a Go program and carries on through a SIGALRM of its own
+# (measured: alarm then exec let `colima ssh -- sleep 20` run its 20s).
+# COMMAND runs in a process group of its own, set by both parent and child
+# with the signals held until it is, so a signal never finds the group
+# missing (and a group that is not there falls back to the child itself).
+# At the deadline the group gets TERM, then KILL when it has not ended
+# within 2s, and perl returns 124; on TERM / INT / HUP it does the same
+# and returns 143. After COMMAND exits, what is left of a read's group is
+# sent TERM (the start's is left alone: the VM's hostagent detaches).
+bounded_pl='
+    use POSIX ();
+    my ($t, $out) = (shift @ARGV, shift @ARGV);
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP(), POSIX::SIGALRM());
+    my $mask = POSIX::SigSet->new();
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $mask);
     my $pid = fork();
     exit 126 unless defined $pid;
-    if ($pid == 0) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127; }
-    $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; waitpid($pid, 0); exit 124; };
+    if ($pid == 0) {
+      $SIG{$_} = "DEFAULT" for qw(TERM INT HUP ALRM);
+      setpgrp(0, 0);
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $mask);
+      if ($out ne "-") { open(STDOUT, ">", $out) or POSIX::_exit(126); }
+      exec { $ARGV[0] } @ARGV;
+      POSIX::_exit(127);
+    }
+    setpgrp($pid, $pid);
+    my $signal = sub { kill($_[0], -$pid) or kill($_[0], $pid) };
+    my $stop = sub {
+      $signal->("TERM");
+      for (1 .. 20) {
+        last if waitpid($pid, POSIX::WNOHANG()) == $pid;
+        select(undef, undef, undef, 0.1);
+      }
+      $signal->("KILL");
+      waitpid($pid, 0);
+      exit $_[0];
+    };
+    $SIG{ALRM} = sub { $stop->(124) };
+    $SIG{$_} = sub { $stop->(143) } for qw(TERM INT HUP);
     alarm $t;
-    waitpid($pid, 0);
-    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
-  ' "$@" </dev/null
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $mask);
+    my $rc = 1;
+    while (1) {
+      my $got = waitpid($pid, 0);
+      if ($got == $pid) { $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8; last; }
+      last if $got == -1 && !$!{EINTR};
+    }
+    alarm 0;
+    kill("TERM", -$pid) if $out ne "-";
+    exit $rc;
+'
+
+# A signal from launchd (bootout, logout) reaches this script only: the
+# commands run in groups of their own. bounded_pl runs in the background and
+# is waited for, so the trap runs at once (a trap waits for a foreground
+# command) and passes the signal on; nothing of the start or the reads is
+# left running when this script ends.
+child=""
+tmp=""
+cleanup() {
+  if [[ -n "$tmp" ]]; then
+    rm -f "$tmp/out"
+    rmdir "$tmp" 2>/dev/null
+  fi
+}
+on_signal() {
+  trap '' TERM INT HUP
+  if [[ -n "$child" ]]; then
+    kill -TERM "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+  fi
+  say "stopped by a signal before serve started"
+  exit 143
+}
+trap cleanup EXIT
+trap on_signal TERM INT HUP
+# run SECONDS OUT COMMAND... — bounded_pl, started in the background as a
+# simple command so that $! is perl itself (the signal goes to perl, not
+# to a subshell around it), and waited for.
+run() {
+  local rc=0
+  /usr/bin/perl -e "$bounded_pl" "$@" </dev/null &
+  child=$!
+  wait "$child" || rc=$?
+  child=""
+  return "$rc"
+}
+# read_vm WHAT COMMAND... — one 60s read of the VM into $answer; on failure
+# log why and exit 1 (the answer is never trusted after a failed read).
+read_vm() {
+  local what="$1" rc=0
+  shift
+  : > "$tmp/out"
+  run 60 "$tmp/out" colima ssh --profile "$profile" -- "$@" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ "$rc" -eq 124 ]]; then
+      say "not starting serve: $what did not answer within 60s"
+    else
+      say "not starting serve: $what could not be read (exit $rc)"
+    fi
+    exit 1
+  fi
+  answer="$(cat "$tmp/out")"
 }
 
 if [[ ! -f "$config" ]]; then
@@ -60,8 +150,14 @@ if [[ ! -x "$runner" ]]; then
   exit 1
 fi
 
-bounded 600 colima start --profile "$profile" --save-config=false
-rc=$?
+if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart.XXXXXX")"; then
+  tmp=""
+  say "not starting: no temporary directory for the VM's answers"
+  exit 1
+fi
+
+rc=0
+run 600 - colima start --profile "$profile" --save-config=false || rc=$?
 if [[ "$rc" -eq 124 ]]; then
   say "not starting serve: colima start --profile $profile did not finish within 600s"
   exit 1
@@ -72,10 +168,8 @@ fi
 
 # No host directory may be shared with the VM: any virtiofs / 9p / sshfs
 # line counts, and "none" needs the root filesystem's line to stand on.
-if ! mounts="$(bounded 60 colima ssh --profile "$profile" -- mount)"; then
-  say "not starting serve: the VM's mount table could not be read"
-  exit 1
-fi
+read_vm "the VM's mount table" mount
+mounts="$answer"
 shares=0
 root=0
 share_re=' type (virtiofs|9p|fuse\.sshfs)( |$)'
@@ -95,10 +189,8 @@ fi
 
 # The guard drops forwarded traffic to the VM's one default gateway (lima
 # maps it to the host's loopback) and all forwarded IPv6.
-if ! routes="$(bounded 60 colima ssh --profile "$profile" -- ip -4 route show default)"; then
-  say "not starting serve: the VM's default route could not be read"
-  exit 1
-fi
+read_vm "the VM's default route" ip -4 route show default
+routes="$answer"
 count=0
 gw=""
 route_re='^default via ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)( |$)'
@@ -111,10 +203,17 @@ if [[ "$count" -ne 1 || -z "$gw" ]]; then
   say "not starting serve: the VM's default route is not one gateway address"
   exit 1
 fi
-if ! guard="$(bounded 60 colima ssh --profile "$profile" -- sudo -n nft list table inet "$table")"; then
+rc=0
+: > "$tmp/out"
+run 60 "$tmp/out" colima ssh --profile "$profile" -- sudo -n nft list table inet "$table" || rc=$?
+if [[ "$rc" -eq 124 ]]; then
+  say "not starting serve: the guard's nftables table did not answer within 60s"
+  exit 1
+elif [[ "$rc" -ne 0 ]]; then
   say "not starting serve: the guard's nftables table is not in the VM (its provision script failed?); stop the VM, chezmoi apply, start it again"
   exit 1
 fi
+guard="$(cat "$tmp/out")"
 got=""
 while IFS= read -r line; do
   line="${line#"${line%%[![:space:]]*}"}"
@@ -128,4 +227,7 @@ if [[ "$got" != "$want" ]]; then
 fi
 
 say "VM $profile is up with no host share and its guard; starting personal-ci-runner serve"
+# exec skips the EXIT trap: clean up first, and let serve take the signals.
+cleanup
+trap - EXIT TERM INT HUP
 exec "$runner" serve
