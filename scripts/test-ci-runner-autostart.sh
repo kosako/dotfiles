@@ -521,6 +521,56 @@ else
   fail "test failed: the trap must stop a background job whose pid no variable holds within 5s (rc=$w_rc took=${w_took}s left=$w_left)"
   status=1
 fi
+# 6n4) bounded_pl itself, taken from the applied wrapper, with a 600s
+#      deadline over a 30s job, and a TERM at moments from 0 to 0.3s after
+#      it starts, around where its wait begins. Each time it ends with 143
+#      within seconds and leaves nothing. perl runs a signal handler at its
+#      next safe point, so a TERM that lands between the look at the mark
+#      and a select does not wake that select (Codex review, PR #664 round
+#      5); the wait is cut into 0.1s selects, so it ends within 0.1s
+#      wherever the TERM lands. The moments cannot aim at that gap from
+#      outside; a wait that is not cut would hang here whenever one lands
+#      in it, and the watch fails the case instead of hanging the suite.
+w_pl_harness="$personal_root/pl-harness.sh"
+{
+  sed -n "/^bounded_pl='/,/^'\$/p" "$wrapper"
+  printf '%s\n' 'exec /usr/bin/perl -e "$bounded_pl" "$@" </dev/null'
+} > "$w_pl_harness"
+w_pl_ok=1
+for w_delay in 0 0.001 0.002 0.005 0.01 0.02 0.03 0.05 0.07 0.1 0.15 0.2 0.3; do
+  /bin/bash "$w_pl_harness" 600 - "$w_bin/linger" &
+  w_pid=$!
+  sleep "$w_delay"
+  kill -TERM "$w_pid" 2>/dev/null || true
+  w_started=$SECONDS
+  w_watch 10
+  w_took=$((SECONDS - w_started))
+  w_left=0
+  w_leftovers || w_left=1
+  if [[ "$w_rc" != "143" || "$w_left" -ne 0 || "$w_took" -gt 5 ]]; then
+    printf 'delay=%s rc=%s took=%ss left=%s\n' "$w_delay" "$w_rc" "$w_took" "$w_left" >&2
+    w_pl_ok=0
+  fi
+done
+if [[ "$w_pl_ok" -eq 1 ]] && grep -q "^bounded_pl='" "$w_pl_harness"; then
+  ok "test passed: bounded_pl ends with 143 within seconds for a TERM at 0-0.3s, nothing left"
+else
+  fail "test failed: bounded_pl must end with 143 within seconds for a TERM at any moment, and leave nothing"
+  status=1
+fi
+# 6n5) The property 6n4 cannot reach from outside, checked in the code:
+#      every select in bounded_pl that waits on the holder's pipe waits at
+#      most 0.1s before it looks at the signal mark again. A wait that is
+#      not cut passes 6n4 (tried: the gap between the look and the select
+#      is too short to hit), so this is what keeps it cut.
+w_pl_selects="$(grep -c 'select(\$rout = \$rin' "$w_pl_harness" || true)"
+w_pl_cut="$(grep -c 'select(\$rout = \$rin, undef, undef, \$left < 0\.1 ? \$left : 0\.1)' "$w_pl_harness" || true)"
+if [[ "$w_pl_selects" -ge 1 && "$w_pl_selects" == "$w_pl_cut" ]]; then
+  ok "test passed: every select of bounded_pl on the holder's pipe waits at most 0.1s ($w_pl_cut of $w_pl_selects)"
+else
+  fail "test failed: every select of bounded_pl on the holder's pipe must wait at most 0.1s before it looks at the signal mark ($w_pl_cut of $w_pl_selects)"
+  status=1
+fi
 # 6o2) A read that succeeds while its grandchild shrugs off TERM: after the
 #      read, its group gets TERM, then KILL 2s later, so nothing outlives
 #      the read (bootout would not stop it: AbandonProcessGroup), and the

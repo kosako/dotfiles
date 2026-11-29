@@ -53,6 +53,9 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
   走り、TERM・INT・HUP を perl に渡す。渡す先は `jobs -p` で探す(bash は trap を command の区切りで走らせるので、`&` で起こした
   perl はその時点で job の表にある。`$!` を変数に入れる前の TERM でも取りこぼさない)。perl は子の group を同じ手順で止めて exit 143
   で返し、wrapper も 143 で終わる。start や読み取りの途中で bootout しても、次の bootstrap と重なる処理は残らない。
+- perl の待ちは 0.1 秒ずつの `select` に区切り、そのたびに signal の印を見直す。perl は signal の handler を次の区切りで走らせる
+  ので、印を見てから `select` に入るまでの間に届いた signal は、長い `select` を起こさない(実測: 印が立ったまま `select` は指定の
+  1.5 秒を待った)。区切ってあるので、どこで届いても待ちは 0.1 秒で切れる。
 - 一時 directory は、どの終わり方でも消す(KILL を除く)。`serve` に exec する前にも消す。
 
 ## launchd の値
@@ -156,7 +159,9 @@ preflight は、apply の前に 2 つの file のどちらかがあれば、appl
   期限が切ること(60 秒の期限を 1 回待つ。test の側で見張りを付け、期限が効かなくても test は止まらない)、止まった start の最中の
   TERM で数秒のうちに 143 で終わり何も残らないこと(起動の直後の 0〜0.5 秒の TERM も含む。`&` と次の命令の間は外から狙えないので、
   wrapper から取り出した trap の関数が、pid を変数に持たない job を止めることも確かめる)、孫が出力を持ったまま残る読み取りで
-  待たずに先へ進み孫も止まること(TERM を無視する孫は KILL で止まる)、一時 directory を残さないことを見る。VM の答えは doctor の test と同じもの
+  待たずに先へ進み孫も止まること(TERM を無視する孫は KILL で止まる)、一時 directory を残さないことを見る。perl の待ちの
+  区切りは、外から時間で狙っても戻りを捕まえられない(区切らない形に戻しても時間の case は通った)ので、`select` が 0.1 秒で区切って
+  あることを code の上でも確かめる。VM の答えは doctor の test と同じもの
   (`test-lib.sh`)で、規則の table は managed の provision の script から取ったものでも通す。
 - `scripts/test-doctor.sh` の CA の case: 偽の launchctl で、上の doctor の表の分岐と、決まった `launchctl print` だけを走らせる
   ことを見る。

@@ -52,6 +52,11 @@ say() {
 #   shrugs off TERM would otherwise outlive the read, and bootout would not
 #   stop it (AbandonProcessGroup). After the start exits only the holder
 #   goes; the start's group is left alone (the VM's hostagent detaches).
+# - The wait is cut into 0.1s selects that look at the signal mark again:
+#   perl runs a handler at its next safe point, so a signal that lands
+#   between the look at the mark and the select would not wake a long
+#   select (measured; Codex review, PR #664 round 5). A signal ends any
+#   wait within 0.1s.
 bounded_pl='
     use POSIX ();
     use Time::HiRes ();
@@ -100,7 +105,7 @@ bounded_pl='
         my $rin = "";
         vec($rin, fileno($r), 1) = 1;
         my $rout;
-        my $n = select($rout = $rin, undef, undef, $left);
+        my $n = select($rout = $rin, undef, undef, $left < 0.1 ? $left : 0.1);
         next if $n <= 0;
         my $got = sysread($r, $buf, 64, length $buf);
         next if !defined $got && $!{EINTR};
