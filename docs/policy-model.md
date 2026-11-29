@@ -233,8 +233,9 @@ hook 活用計画 Phase 2(agent-tools#203)の品質ループ 2 本を **登録**
   - Codex は登録後に一度 `/hooks` trust が要る(registration ≠ activation。hook 定義を変えると
     再 trust。未 trust の間は skip され、起動時に `/hooks` を促す警告が出る)。
 - **doctor**: 両 home の登録 + body presence(contents-blind)、`checks.local.json` の presence
-  (無い・regular file・それ以外の 3 通り。directory や指す先の無い symlink は、hook が設定エラーとして既定を含めて
-  何も走らせないので warn。**中身は読まない** — hook が実行する command を列挙する file なので)、best-effort の
+  (無い・regular file・それ以外・確かめられないの 4 通り。「無い」は ENOENT と確かめられたときだけ。directory や
+  指す先の無い symlink と、親の directory を辿れないときは、hook が設定エラーとして既定を含めて何も走らせないので
+  warn。**中身は読まない** — hook が実行する command を列挙する file なので)、best-effort の
   但し書きを report する。module 非 active / body 不在は dangling / fail-open として warn。
   capability=false でも live の settings.json / hooks.json に登録が残っていれば、file ごとに action にする
   (同一 home で personal → 他 profile に切り替えると module 非 active の managed file は

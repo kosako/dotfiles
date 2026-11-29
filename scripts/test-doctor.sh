@@ -3582,6 +3582,29 @@ for ql_kind in directory dangling-symlink; do
   fi
   rm -rf "$fixture_home/.config/agent-tools/checks.local.json"
 done
+#     QL-c3) a checks file whose directory cannot be searched -> the hooks
+#            cannot stat it and treat that as a config error, so doctor warns
+#            it could not be checked, never "absent" (Codex review, PR #660).
+if [[ "$(id -u)" != "0" ]]; then
+  printf '{}\n' > "$fixture_home/.config/agent-tools/checks.local.json"
+  chmod 000 "$fixture_home/.config/agent-tools"
+  if ql_out="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal 2>&1)"; then
+    if grep -Fq "[warn] check declarations: ~/.config/agent-tools/checks.local.json could not be checked" <<< "$ql_out" \
+      && ! grep -Fq "checks.local.json absent" <<< "$ql_out" \
+      && ! grep -Fq "checks.local.json present" <<< "$ql_out"; then
+      ok "test passed: a checks.local.json in a directory that cannot be searched is warned as not checked (never absent)"
+    else
+      printf '%s\n' "$ql_out" >&2
+      fail "test failed: a checks.local.json in a directory that cannot be searched not warned as not checked"
+      status=1
+    fi
+  else
+    printf '%s\n' "$ql_out" >&2
+    fail "test failed: doctor must stay exit 0 (quality loop hooks, checks dir not searchable)"
+    status=1
+  fi
+  chmod 755 "$fixture_home/.config/agent-tools"
+fi
 rm -rf "$ql_claude" "$ql_codex" "$fixture_home/.config/agent-tools"
 #     QL-d) capability off -> the not-wired ok line and none of the wired /
 #           dangling lines (dead-capability guard in the other direction).
