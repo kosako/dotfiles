@@ -201,11 +201,16 @@ hook 活用計画 Phase 2(agent-tools#203)の品質ループ 2 本を **登録**
     **新しい scope に 1 回だけ** exit 2 で block。`stop_hook_active` では block しない(新しい scope なら check は
     走らせ、失敗はユーザー向けの警告にする)。check command の不在・起動失敗は警告に留め、block しない。同一 scope は
     cache で再実行しないが、実行できなかった check だけは次の Stop で再試行する)。
-  - timeout は両 hook とも未指定(両 harness とも既定 600s)。check の実行時間は宣言側
-    (checks.local.json)の責務なので dotfiles で値を発明しない。
-- **repo 単位 opt-in**: 宣言の正本はユーザー所有・非 tracked の
+  - timeout は両 hook とも未指定(両 harness とも既定 600s)。check の実行時間は、宣言した check は宣言側
+    (checks.local.json)、既定の check は agent-tools の責務なので dotfiles で値を発明しない。
+- **宣言は repo 単位 opt-in、既定の構文チェックは opt-out**: 宣言の正本はユーザー所有・非 tracked の
   `~/.config/agent-tools/checks.local.json`(repo 実 path をキーに `edit_checks` /
-  `qa_checks` を宣言)。宣言が無い repo では両 hook とも**無言 no-op**なので、登録だけ先行
+  `qa_checks` を宣言)。宣言した check は、宣言した repo でだけ動く。宣言が無い repo では、changed-scope-qa は
+  **無言 no-op**。fast-edit-check は、git の repo の中で編集した file に一致する宣言が無ければ、file を実行しない
+  既定の構文チェック(`.rb` と `.sh`)だけを走らせる(agent-tools#814。中身は agent-tools の
+  `docs/quality-loop-hooks.md` の「既定の check」)。既定は、設定の top-level か repo の entry の
+  `"default_edit_checks": false` で止まる。設定の file が在るのに読めないときは、既定を含めて check を走らせない。
+  既定は block せず、file の中身を実行せず、repo の中の file で command が変わらないので、登録だけ先行
   しても安全(fail-open)。repo 内の宣言 file は読まない(第三者 repo が任意 command を
   宣言できてしまうため)。
 - **honest-label**: enforcement boundary ではない(hook 無効化・`--no-verify` 相当の迂回・
@@ -228,7 +233,9 @@ hook 活用計画 Phase 2(agent-tools#203)の品質ループ 2 本を **登録**
   - Codex は登録後に一度 `/hooks` trust が要る(registration ≠ activation。hook 定義を変えると
     再 trust。未 trust の間は skip され、起動時に `/hooks` を促す警告が出る)。
 - **doctor**: 両 home の登録 + body presence(contents-blind)、`checks.local.json` の presence
-  (**中身は読まない** — hook が実行する command を列挙する file なので)、best-effort の
+  (無い・regular file・それ以外・確かめられないの 4 通り。「無い」は ENOENT と確かめられたときだけ。directory や
+  指す先の無い symlink と、親の directory を辿れないときは、hook が設定エラーとして既定を含めて何も走らせないので
+  warn。**中身は読まない** — hook が実行する command を列挙する file なので)、best-effort の
   但し書きを report する。module 非 active / body 不在は dangling / fail-open として warn。
   capability=false でも live の settings.json / hooks.json に登録が残っていれば、file ごとに action にする
   (同一 home で personal → 他 profile に切り替えると module 非 active の managed file は
