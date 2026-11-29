@@ -43,11 +43,12 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
   返す。子に `alarm` を残して exec する形は効かない。colima は Go の program で、自分に届いた SIGALRM では止まらない(実測: 3 秒の
   期限で `colima ssh -- sleep 20` が 20 秒動いた)。
 - 読み取りの答えは pipe でなく一時 file に書かせる。孫が出力を開いたまま残っても、wrapper は読み取りが終われば先へ進み、残った
-  group には TERM を送る(`$(...)` で受けると、孫が pipe を持つ間は期限の後も待ち続ける)。start の group は残す(VM の hostagent は
-  離れて動く)。
+  group には TERM を送り、2 秒で空にならなければ KILL を送る(`$(...)` で受けると、孫が pipe を持つ間は期限の後も待ち続ける。
+  TERM を無視する孫は、`AbandonProcessGroup` のため bootout でも止まらない)。start の group は残す(VM の hostagent は離れて動く)。
 - launchd の TERM(bootout、logout)は wrapper にだけ届く。wrapper は perl を background で起こして `wait` するので、trap がすぐに
-  走り、TERM・INT・HUP を perl に渡す。perl は子の group を同じ手順で止めて exit 143 で返し、wrapper も 143 で終わる。start や
-  読み取りの途中で bootout しても、次の bootstrap と重なる処理は残らない。
+  走り、TERM・INT・HUP を perl に渡す。渡す先は `jobs -p` で探す(bash は trap を command の区切りで走らせるので、`&` で起こした
+  perl はその時点で job の表にある。`$!` を変数に入れる前の TERM でも取りこぼさない)。perl は子の group を同じ手順で止めて exit 143
+  で返し、wrapper も 143 で終わる。start や読み取りの途中で bootout しても、次の bootstrap と重なる処理は残らない。
 - 一時 directory は、どの終わり方でも消す(KILL を除く)。`serve` に exec する前にも消す。
 
 ## launchd の値
@@ -149,8 +150,8 @@ preflight は、apply の前に 2 つの file のどちらかがあれば、appl
   では chezmoi が既存の `~/Library` を 0755 にする。実測)、plist 0644、wrapper 0755、ほかの agent の plist に触れないこと。
   wrapper は、偽の colima と runner で、上の「wrapper の動き」の各分岐を確かめる。加えて、ALRM と TERM を無視して止まる読み取りを
   期限が切ること(60 秒の期限を 1 回待つ。test の側で見張りを付け、期限が効かなくても test は止まらない)、止まった start の最中の
-  TERM で数秒のうちに 143 で終わり何も残らないこと、孫が出力を持ったまま残る読み取りで待たずに先へ進み孫も止まること、一時
-  directory を残さないことを見る。VM の答えは doctor の test と同じもの
+  TERM で数秒のうちに 143 で終わり何も残らないこと(起動の直後の 0〜0.5 秒の TERM も含む)、孫が出力を持ったまま残る読み取りで
+  待たずに先へ進み孫も止まること(TERM を無視する孫は KILL で止まる)、一時 directory を残さないことを見る。VM の答えは doctor の test と同じもの
   (`test-lib.sh`)で、規則の table は managed の provision の script から取ったものでも通す。
 - `scripts/test-doctor.sh` の CA の case: 偽の launchctl で、上の doctor の表の分岐と、決まった `launchctl print` だけを走らせる
   ことを見る。

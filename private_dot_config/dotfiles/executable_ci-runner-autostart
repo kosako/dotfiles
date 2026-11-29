@@ -43,8 +43,11 @@ say() {
 # missing (and a group that is not there falls back to the child itself).
 # At the deadline the group gets TERM, then KILL when it has not ended
 # within 2s, and perl returns 124; on TERM / INT / HUP it does the same
-# and returns 143. After COMMAND exits, what is left of a read's group is
-# sent TERM (the start's is left alone: the VM's hostagent detaches).
+# and returns 143. After a read exits, what is left of its group gets the
+# same TERM, then KILL when the group has not emptied within 2s: a
+# grandchild that shrugs off TERM would otherwise outlive the read, and
+# bootout would not stop it (AbandonProcessGroup; Codex review, PR #664
+# round 2). The start's group is left alone: the VM's hostagent detaches.
 bounded_pl='
     use POSIX ();
     my ($t, $out) = (shift @ARGV, shift @ARGV);
@@ -84,7 +87,14 @@ bounded_pl='
       last if $got == -1 && !$!{EINTR};
     }
     alarm 0;
-    kill("TERM", -$pid) if $out ne "-";
+    if ($out ne "-") {
+      kill("TERM", -$pid);
+      for (1 .. 20) {
+        last unless kill(0, -$pid);
+        select(undef, undef, undef, 0.1);
+      }
+      kill("KILL", -$pid);
+    }
     exit $rc;
 '
 
@@ -92,8 +102,11 @@ bounded_pl='
 # commands run in groups of their own. bounded_pl runs in the background and
 # is waited for, so the trap runs at once (a trap waits for a foreground
 # command) and passes the signal on; nothing of the start or the reads is
-# left running when this script ends.
-child=""
+# left running when this script ends. The trap finds what to signal with
+# `jobs -p`, not with a variable set after the `&`: bash runs a trap between
+# commands, so a job started by `&` is in the job table by then, while a
+# TERM between the `&` and an assignment of $! would find the variable
+# still empty (Codex review, PR #664 round 2).
 tmp=""
 cleanup() {
   if [[ -n "$tmp" ]]; then
@@ -102,10 +115,13 @@ cleanup() {
   fi
 }
 on_signal() {
+  local pids
   trap '' TERM INT HUP
-  if [[ -n "$child" ]]; then
-    kill -TERM "$child" 2>/dev/null
-    wait "$child" 2>/dev/null
+  pids="$(jobs -p)"
+  if [[ -n "$pids" ]]; then
+    # shellcheck disable=SC2086  # one pid per word
+    kill -TERM $pids 2>/dev/null
+    wait 2>/dev/null
   fi
   say "stopped by a signal before serve started"
   exit 143
@@ -118,9 +134,7 @@ trap on_signal TERM INT HUP
 run() {
   local rc=0
   /usr/bin/perl -e "$bounded_pl" "$@" </dev/null &
-  child=$!
-  wait "$child" || rc=$?
-  child=""
+  wait "$!" || rc=$?
   return "$rc"
 }
 # read_vm WHAT COMMAND... — one 60s read of the VM into $answer; on failure

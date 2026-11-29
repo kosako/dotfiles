@@ -231,13 +231,22 @@ esac
 # only the KILL to its process group ends it.
 [ -e "\$d/\$n-hang" ] && { trap '' ALRM TERM; while :; do sleep 1; done; }
 # A read that leaves a grandchild holding its output open.
-[ -e "\$d/\$n-linger" ] && \$d/../wbin/linger &
+[ -e "\$d/\$n-linger" ] && $(shell_single_quote "$w_bin/linger") &
+# ... and one whose grandchild also shrugs off TERM (the read waits until
+# the grandchild has set its trap, so the TERM cannot come first).
+if [ -e "\$d/\$n-stubborn" ]; then
+  rm -f "\$d/stubborn-ready"
+  $(shell_single_quote "$w_bin/stubborn") "\$d/stubborn-ready" &
+  i=0
+  while [ ! -e "\$d/stubborn-ready" ] && [ "\$i" -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done
+fi
 [ -e "\$d/\$n-out" ] && cat "\$d/\$n-out"
 exit "\$(cat "\$d/\$n-rc")"
 SH
 chmod +x "$w_bin/colima"
 printf '#!/bin/sh\nsleep 30\n' > "$w_bin/linger"
-chmod +x "$w_bin/linger"
+printf '#!/bin/sh\ntrap "" TERM\n: > "$1"\nwhile :; do sleep 1; done\n' > "$w_bin/stubborn"
+chmod +x "$w_bin/linger" "$w_bin/stubborn"
 cat > "$w_runner" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" > $(shell_single_quote "$w_state/runner-argv")
@@ -259,7 +268,7 @@ w_healthy() {
   printf '%s\n' "$ci_vm_nft_measured" > "$w_state/nft-out"
   printf '0' > "$w_state/nft-rc"
   : > "$w_state/calls"
-  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger"
+  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger" "$w_state/mount-stubborn"
 }
 # w_run — the applied wrapper with the fake colima first on PATH.
 w_run() {
@@ -292,6 +301,7 @@ w_leftovers() {
   local left=0
   pkill -KILL -f "$w_bin/colima" 2>/dev/null && left=1
   pkill -KILL -f "$w_bin/linger" 2>/dev/null && left=1
+  pkill -KILL -f "$w_bin/stubborn" 2>/dev/null && left=1
   return "$left"
 }
 # w_calls_are LINE... — the fake colima saw exactly these calls, in order.
@@ -418,9 +428,8 @@ w_healthy
 w_start_bg
 w_from=$SECONDS
 until grep -Fq "$w_start_call" "$w_state/calls" 2>/dev/null || (( SECONDS - w_from >= 10 )); do
-  sleep 1
+  sleep 0.1
 done
-sleep 1
 w_started=$SECONDS
 kill -TERM "$w_pid" 2>/dev/null || true
 w_watch 30
@@ -456,7 +465,55 @@ else
   fail "test failed: a read's grandchild holding its output must not hold the wrapper, and must not be left running"
   status=1
 fi
-rm -f "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger"
+# 6n2) TERM at several moments right after the wrapper starts, the start
+#      hanging: before the trap is set, between the `&` that starts perl
+#      and the wait, while perl holds its signals. Each time the wrapper
+#      ends within seconds, serve is not started, and nothing of the start
+#      is left (Codex review, PR #664 round 2: a TERM before $! was taken
+#      left perl and the start running).
+w_early_ok=1
+for w_delay in 0 0.05 0.1 0.2 0.3 0.5; do
+  w_healthy
+  : > "$w_state/start-hang"
+  w_start_bg
+  sleep "$w_delay"
+  kill -TERM "$w_pid" 2>/dev/null || true
+  w_watch 15
+  w_left=0
+  w_leftovers || w_left=1
+  if [[ "$w_rc" == "hung" || -e "$w_state/runner-argv" || "$w_left" -ne 0 ]]; then
+    printf 'delay=%s rc=%s left=%s\ncalls:\n%s\n' "$w_delay" "$w_rc" "$w_left" "$(cat "$w_state/calls")" >&2
+    w_early_ok=0
+  fi
+done
+if [[ "$w_early_ok" -eq 1 ]]; then
+  ok "test passed: TERM at 0-0.5s after the wrapper starts -> it ends, serve not started, nothing of the start left"
+else
+  fail "test failed: an early TERM must end the wrapper and leave nothing of the start"
+  status=1
+fi
+# 6o2) A read that succeeds while its grandchild shrugs off TERM: after the
+#      read, its group gets TERM, then KILL 2s later, so nothing outlives
+#      the read (bootout would not stop it: AbandonProcessGroup), and the
+#      wrapper goes on to serve.
+w_healthy
+: > "$w_state/mount-stubborn"
+w_started=$SECONDS
+w_start_bg
+w_watch 30
+w_took=$((SECONDS - w_started))
+sleep 1
+w_left=0
+w_leftovers || w_left=1
+if [[ "$w_rc" == "0" && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" && "$w_left" -eq 0 && "$w_took" -le 10 ]] \
+  && [[ -e "$w_state/stubborn-ready" ]]; then
+  ok "test passed: a read whose grandchild ignores TERM -> the leftover group is KILLed (${w_took}s), serve started, nothing left"
+else
+  printf 'rc=%s took=%ss left=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$w_took" "$w_left" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: a read's grandchild that ignores TERM must not outlive the read"
+  status=1
+fi
+rm -f "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger" "$w_state/mount-stubborn"
 # 6p) Whatever way the wrapper ended above (serve, a refusal, the deadline,
 #     a signal), it left no directory for the VM's answers behind.
 if [[ -z "$(ls -A "$w_tmp")" ]]; then
