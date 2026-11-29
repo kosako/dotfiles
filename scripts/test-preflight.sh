@@ -244,6 +244,36 @@ else
   miss "personal with no herdr config must report the absent/creates ok line"
 fi
 
+# 5c1b. Lima override apply impact (#658): personal (otel-backend) manages
+#       ~/.colima/_lima/_config/override.yaml, so an existing one warns (Lima
+#       reads one override for every Colima VM: diff first); work does not
+#       list the module: left-as-is item; absent: ok line.
+lo_pf_home="$fixture_home/lima-override"
+mkdir -p "$lo_pf_home/.colima/_lima/_config"
+printf 'mounts: []\n' > "$lo_pf_home/.colima/_lima/_config/override.yaml"
+if pf_out="$(HOME="$lo_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
+  && grep -Fq "exists: $lo_pf_home/.colima/_lima/_config/override.yaml — apply (otel-backend) replaces it; Lima reads this one override for every Colima VM, so diff first" <<< "$pf_out"; then
+  pass "lima override: an existing Lima override warns that apply replaces it"
+else
+  printf '%s\n' "${pf_out:-<no output>}" >&2
+  miss "personal with an existing ~/.colima/_lima/_config/override.yaml must warn that apply replaces it"
+fi
+if pf_out="$(HOME="$lo_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
+  && grep -Fq "exists: $lo_pf_home/.colima/_lima/_config/override.yaml — not managed for profile work (left as-is)" <<< "$pf_out" \
+  && ! grep -Fq "apply (otel-backend) replaces it" <<< "$pf_out"; then
+  pass "lima override: work leaves an existing Lima override as-is"
+else
+  printf '%s\n' "${pf_out:-<no output>}" >&2
+  miss "work must report the existing ~/.colima/_lima/_config/override.yaml as left-as-is, not replaced"
+fi
+if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
+  && grep -Fq "absent: $empty_home/.colima/_lima/_config/override.yaml (apply creates the managed Lima override)" <<< "$pf_out"; then
+  pass "lima override: an absent Lima override is an ok line (apply creates it)"
+else
+  printf '%s\n' "${pf_out:-<no output>}" >&2
+  miss "personal with no ~/.colima/_lima/_config/override.yaml must report the absent/creates ok line"
+fi
+
 # 5c2. ci-runner-vm apply impact (#656): personal manages
 #      ~/.colima/ci/colima.yaml (the Colima profile ci), so an existing one
 #      warns (Colima reads that one file for the profile, no .local: diff

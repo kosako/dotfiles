@@ -19,7 +19,8 @@ upstream は、この image を開発・demo・検証向けとしている(produ
 | Collector の保管の設定 `~/.config/otel-lgtm/otelcol/archive.yaml`(tool の中身と trace の path を落とす処理を含む) | dotfiles(#517・#564・#571) | `chezmoi apply` |
 | Grafana の dashboard と provider `~/.config/otel-lgtm/grafana/` | dotfiles(#517) | `chezmoi apply` |
 | 生データの保管の directory `~/.local/share/otel-lgtm/archive/` | 人(中身は Collector が書く。管理しない) | `mkdir`(初回の手順) |
-| Colima の VM と設定(`~/.colima/`)、docker の context(`~/.docker/config.json`) | Colima / docker(管理しない) | `colima start`(初回の引数は下記) |
+| Lima の全体の override `~/.colima/_lima/_config/override.yaml`(VM の DNS の port 53 を host に転送しない規則) | dotfiles(`dot_colima/_lima/_config/override.yaml`、#658) | `chezmoi apply`(VM の次の起動から効く。下の「Colima の動き」) |
+| Colima の VM と設定(`~/.colima/`。上の override を除く)、docker の context(`~/.docker/config.json`) | Colima / docker(管理しない) | `colima start`(初回の引数は下記) |
 | 常駐の登録(LaunchAgent `sh.brew.colima`) | Homebrew(管理しない) | `brew services start colima` |
 | container・volume・image | docker(管理しない) | `docker-compose ... up -d` |
 | telemetry を送る側の設定(Codex の `[otel]` など) | 各 tool(管理しない) | 各 tool の設定 file を直接編集 |
@@ -166,19 +167,27 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
   `colima start` でも同じ)。
 - **VM を作り直すとき(`colima delete` の後)は、同じ引数をもう一度付ける。**
 - docker の context は `colima` に切り替わる(`~/.docker/config.json` が作られる)。
-- host に `*:53` の待ち受けが見える(`limactl`)。Lima の pseudoloopback で、loopback 以外からの接続は拒否される
-  (LAN の address からの DNS の問い合わせが reset されることを確認)。特権 port を `127.0.0.1` に bind できない
-  macOS の制約への、Lima の対処。
-  - VM の中の dnsmasq が `127.0.0.1:53` で待ち受けるので、Lima の `127.0.0.1` の規則で host の `127.0.0.1:53` に
-    出る。53 は特権 port で、root でない process は `127.0.0.1` には bind できず、`0.0.0.0` にはできる(1023 番で
-    確かめた)。そこで Lima は全 interface で待ち受け、相手の address が loopback でない接続を転送せずに閉じる。
-  - LAN の address からも TCP の接続(handshake)は成り立つので、port の scan では 53/tcp が開いて見える。DNS の
-    答えは返らない。転送されるのは TCP だけで、host に UDP の 53 番の待ち受けは無い(#658 で 2026-11-29 に
-    再確認。macOS の firewall は無効のまま)。
-  - 確かめ方: `lsof -nP -iTCP:53 -sTCP:LISTEN` で `limactl` の `*:53`、`dig +tcp @<LAN の address> example.com`
-    で `connection reset`、`dig +tcp @127.0.0.1 example.com` で答え。拒否は `~/.colima/_lima/colima/ha.stderr.log`
-    に `pseudoloopback forwarder: rejecting non-loopback remoteAddr` の行で残る。塞ぐ設定は足していない。LAN からは届かず、
-    VM の `127.0.0.1` を host の `127.0.0.1` に出す規則は otel backend の 3 つの port も使うため。
+- **VM の DNS の port 53 は host に転送しない**(#658)。managed な Lima の全体の override
+  `~/.colima/_lima/_config/override.yaml` が、VM の 53 番を無視する規則(`guestPort: 53`、`proto: any`、`ignore: true`)を
+  持つ。override の `portForwards` は各 VM の規則より前に並び、最初に合った規則が使われるので、otel backend の 3 つの
+  port は今までどおり host の `127.0.0.1` に出る。Lima はこの file を Colima のすべての VM(default と `ci`)で、VM の
+  起動のたびに読む。
+  - 塞ぐ前の動き: VM の中の dnsmasq が `127.0.0.1:53` で待ち受けるので、Lima の `127.0.0.1` の規則で host の
+    `127.0.0.1:53` に出る。53 は特権 port で、root でない process は `127.0.0.1` には bind できず、`0.0.0.0` には
+    できる(1023 番で確かめた)。そこで Lima は全 interface(`*:53`)で待ち受け、相手の address が loopback でない接続を
+    転送せずに閉じた(pseudoloopback)。LAN の address からも TCP の接続は成り立ち、port の scan では 53/tcp が
+    開いて見えた。DNS の答えは返らなかった。転送は TCP だけで、UDP の 53 番の待ち受けは無かった(2026-11-29 に実測)。
+  - 規則に `guestIP` を書かない。既定の `127.0.0.1` は、bind の address の `0.0.0.0`・`::`・`::1` にも当たる。
+    `guestIP: "0.0.0.0"` の規則は `127.0.0.1:53` に当たらず、53 番は転送されたままだった(使い捨ての profile で実測)。
+  - 効くのは VM の次の起動から。file を置いた・変えた後は、VM を起動し直す。`brew services` で常駐させた default の
+    VM は `brew services restart colima`、手で起動した VM は `colima stop` の後に `colima start`(`ci` は
+    `--profile ci --save-config=false`)。
+  - 確かめ方: `lsof -nP -iTCP:53 -sTCP:LISTEN` に `limactl` の行が無いこと。VM の起動の log
+    (`~/.colima/_lima/<VM>/ha.stderr.log`。default は `colima`)に `Not forwarding TCP 127.0.0.1:53` の行があること。
+    otel backend の 3 つの port が `127.0.0.1` で待ち受けていること(上の初回の手順の `lsof` の行)。
+  - 実測(2026-11-30、Colima 0.10.3・Lima 2.3.0、使い捨ての profile): override の規則があると、VM の
+    `127.0.0.1:53` と `[::1]:53` は転送されず、VM の中で `127.0.0.1:18080` に開いた port は host の `127.0.0.1:18080` に
+    出て、HTTP の 200 を返した。
 - Codex の sandbox の中からは、docker の socket に届かない(`codex sandbox -- docker ps` が permission denied)。
   sandbox の外で動く agent からは届くので、docker の command を許可するかは各 agent の承認の設定で決まる。
 

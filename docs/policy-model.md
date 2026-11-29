@@ -484,6 +484,10 @@ container runtime(Colima・docker の CLI・docker-compose)は software catalog 
   の「image の更新」)。file は 1 年残す。`test-otel-backend.sh` が pin する。
 - Colima の VM は、host の directory を 2 つだけ mount する(`~/.config/otel-lgtm` を読み取りだけ、
   `~/.local/share/otel-lgtm/archive` を書き込み可)。`$HOME` 全体は見せない。
+- VM の DNS の port 53 を host に転送しない(#658)。managed な Lima の全体の override
+  `~/.colima/_lima/_config/override.yaml` が 53 番を無視する。無いと Lima は VM の `127.0.0.1:53` を、特権 port のため host の
+  全 interface で待ち受ける。override は Colima のすべての VM に効き、VM の次の起動から読まれる。`test-otel-backend.sh` が
+  規則がこの 1 つだけであることを pin し、preflight は既にある override を apply が置き換えることを warn する。
 - **保存期間は用途で決める**(#520、#528): dashboard が読む Loki と、生の telemetry を持つ保管の file は 1 年。dashboard が
   長い期間では読まない Prometheus と Tempo は 30 日。Pyroscope は自分の profile を送らない。backend は `*_EXTRA_ARGS` の
   指定で、保管の file は `max_days: 365` で。Loki は 1 回の問い合わせの上限も 1 年に広げる(#532)。`test-otel-backend.sh` が

@@ -61,6 +61,7 @@ cleanup() {
 trap cleanup EXIT
 
 managed_rel=".config/otel-lgtm/compose.yaml"
+lima_override_rel=".colima/_lima/_config/override.yaml"
 archive_rel=".config/otel-lgtm/otelcol/archive.yaml"
 provider_rel=".config/otel-lgtm/grafana/provisioning/agents.yaml"
 dashboards_rel=".config/otel-lgtm/grafana/dashboards"
@@ -97,7 +98,7 @@ fi
 managed="$personal_root/home/$managed_rel"
 archive_cfg="$personal_root/home/$archive_rel"
 provider_cfg="$personal_root/home/$provider_rel"
-for rel in "$managed_rel" "$archive_rel" "$provider_rel" "${dashboard_rels[@]}"; do
+for rel in "$managed_rel" "$archive_rel" "$provider_rel" "$lima_override_rel" "${dashboard_rels[@]}"; do
   if [[ -f "$personal_root/home/$rel" ]]; then
     ok "test passed: personal applies $rel"
   else
@@ -116,10 +117,29 @@ if ! render_profile_into "$DOTFILES_ROOT" "$work_root" work; then
   exit 1
 fi
 if cmp -s "$work_root/work-own.yaml" "$work_root/home/$managed_rel" \
-  && [[ ! -e "$work_root/home/.config/otel-lgtm/otelcol" && ! -e "$work_root/home/.config/otel-lgtm/grafana" ]]; then
+  && [[ ! -e "$work_root/home/.config/otel-lgtm/otelcol" && ! -e "$work_root/home/.config/otel-lgtm/grafana" ]] \
+  && [[ ! -e "$work_root/home/$lima_override_rel" ]]; then
   ok "test passed: work leaves a compose file of its own untouched and applies none of the module's files"
 else
   fail "test failed: work apply changed an unmanaged compose file or applied otel-backend files although it does not list the module"
+  status=1
+fi
+
+section "otel-backend: Lima override (#658)"
+
+# The override holds exactly one rule: the VM's port 53, any protocol,
+# ignored, with no guestIP (its default 127.0.0.1 also matches 0.0.0.0, ::
+# and ::1; a rule with guestIP 0.0.0.0 did not match 127.0.0.1:53, measured)
+# and no hostIP / hostPort (an ignore rule forwards nothing). Nothing else is
+# overridden, since the file applies to every Colima VM.
+lima_override="$personal_root/home/$lima_override_rel"
+expected_override='{"portForwards":[{"guestPort":53,"ignore":true,"proto":"any"}]}'
+if got_override="$(yq -o=json -I=0 'sort_keys(..)' "$lima_override" 2>/dev/null)" \
+  && [[ "$got_override" == "$expected_override" ]]; then
+  ok "test passed: the Lima override only ignores the VM's port 53 (any protocol, no guestIP)"
+else
+  printf 'got: %s\n' "${got_override:-<unreadable>}" >&2
+  fail "test failed: the Lima override is not exactly the port 53 ignore rule"
   status=1
 fi
 
@@ -725,10 +745,10 @@ fi
 
 # 8) Modes under the stock umask pinned above: files 0644 in 0755 directories.
 modes_ok=1
-for rel in "$managed_rel" "$archive_rel" "$provider_rel" "${dashboard_rels[@]}"; do
+for rel in "$managed_rel" "$archive_rel" "$provider_rel" "$lima_override_rel" "${dashboard_rels[@]}"; do
   [[ "$(file_mode "$personal_root/home/$rel")" == "644" ]] || modes_ok=0
 done
-for rel in .config/otel-lgtm .config/otel-lgtm/otelcol .config/otel-lgtm/grafana .config/otel-lgtm/grafana/provisioning .config/otel-lgtm/grafana/dashboards; do
+for rel in .config/otel-lgtm .config/otel-lgtm/otelcol .config/otel-lgtm/grafana .config/otel-lgtm/grafana/provisioning .config/otel-lgtm/grafana/dashboards .colima/_lima .colima/_lima/_config; do
   [[ "$(file_mode "$personal_root/home/$rel")" == "755" ]] || modes_ok=0
 done
 if [[ "$modes_ok" -eq 1 ]]; then
