@@ -139,7 +139,7 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
 - npm hardening / Corepack: 検査内容は下記の docs に従う。
 - software catalog(report-only): catalog 宣言 vs 実機の brew/npm/go/mas。declared-missing / undeclared-sprawl / source-mismatch を report-only で表示。
 - runtime and shell: mise(`enableRuntimeManagement`)・direnv(`enableDirenv`)・zsh・starship の有無。mise を管理する profile では `go install` の行き先(`go env GOBIN`、空なら GOPATH の先頭の `bin`)が `~/go/bin` かを確かめ、違えば action(mise config の apply と、古い GOBIN を持たない新しい shell。installer は同じ行き先で導入済みを判定するので、usage reader の installer の案内より前に出る。#305)、PATH に `~/go/bin` が無ければ info。
-- 1Password: `allowSecretsAccess=true` のとき `op` の存在と sign-in。`op whoami` は 5 秒の期限付き・stdin `/dev/null` で回し、応答なしは「未確認」の warn にして doctor を止めない — 未ログインの `op` が対話 unlock 待ちで固まり診断全体が止まっていた(#231)。
+- 1Password: `allowSecretsAccess=true` のとき `op` が PATH にあるか。`op` は実行せず、sign-in は確かめない(確かめていないことを ok の行に書く)。`op` の command は 1Password のアプリのデータに触れるので、agent が doctor を走らせるたびに macOS の許可の画面が出ていた(#662)。
 - SSH (1Password agent): `enable1PasswordSSH` の managed `~/.ssh/config` が active か dangling か。
 - private-backup(report-only): public baseline の各 target の存在と、marker からのバックアップ有無・最終日時と、捕捉が完全かどうか(`capture: complete`。#242 以前の marker は `unknown`)を表示する。`capture_incomplete=true` なら warn とし、読めない entry を直してから再 backup する手順を next actions に出す(#242)。backup 未実行は allowSecretsAccess=true の profile でのみ warn — false の profile は backup 実行自体を拒否する設計なので中立表示(#174)。local 補足は **存在のみ**で中身・件数は出さない。アーカイブや captured file の中身は読まない。
 - managed-path orphans: managed-by header があるのに現 profile で管理対象でない file。profile 切替の残骸検出。宣言済み **file** path のみ検査し、その祖先の directory(allowlist が親として通すだけ、#207)の下には再帰しない — セッションログ等の header 引用を偽 orphan にしない(#174)。
@@ -161,7 +161,7 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
   残置や未確認があれば `not active` の ok は出さない。
 - GitHub injection guard(report-only): secret floor は managed settings.json の常時 deny 宣言として報告(live の状態は managed drift を参照)、`gateGitHubMcp` の MCP deny の wired 状態、`enableGitHubIsolatedReader` の PreToolUse hook 登録の wired 状態と hook body の presence — body は agent-tools 配布なので存在のみを contents-blind で見る(#137)。`enableGitHubIsolatedReader=false` でも live の `~/.claude/settings.json` / `~/.codex/hooks.json` に登録が残っていれば、file ごとに action にする(下の quality loop hooks と同じ検査。#201)。
 - quality loop hooks(report-only): `enableQualityLoopHooks` の PostToolUse / Stop hook 登録を両 home で wired 状態と body presence で report し、check 宣言 `~/.config/agent-tools/checks.local.json` は **presence のみ**を見る — hook が実行する command を列挙する file なので中身は読まない(#199)。capability=false でも live の `~/.claude/settings.json` / `~/.codex/hooks.json` に登録が残っていれば(apply 前の flip、または profile 切替の残置)、file ごとに action にする(`--actions-only` にも出る)。body の path (品質ループは PostToolUse と Stop の 2 本のどちらか) を固定文字列で探すだけで、中身は出さない。その profile が file を管理していれば(settings module が active)`chezmoi apply` を、管理していなければ hook の項目か file を手で消す手順(file を消したら herdr の登録を入れ直す)を出す。在るのに通常の file でない(FIFO なら読むと止まる)、または読めない file は、登録を確かめられないので warn にし、not-wired の ok は出さない(#200 / #201)。親の dir を辿れず在るかを確かめられない file も同じ(不在とするのは、親に入れてそこに file が無いときと、親が無い・dir でないと cd の errno で確かめたときだけ。#439)。
-- herdr integration(report-only): `enableHerdrIntegration` の SessionStart hook 登録を両 home で wired 状態と herdr 配置 body の presence で report し、herdr が PATH にあれば `herdr integration status` の currency(current / outdated / needs repair)も出す — body header を読むだけで server 不要。5 秒の期限付きで実行し exit 0 のときだけ採用、不在・失敗・hang は「未確認」と明示して doctor を止めない(一時ファイル不使用・stdin `/dev/null`・期限到達と中断時は probe の process tree ごと回収。各 process を止めてから子を辿る `kill_tree`(`lib-policy.sh`)で、辿っている間に増える子も残さない、#423。doctor 共通の `bounded_probe` helper で、1Password の `op whoami` と共有、#231)。capability=false は宣言上の状態として報告し、herdr 自身の見え方を module の active / inactive に応じた所有者説明つきで添える(#225)。OpenCode が入っていれば、herdr から見た OpenCode integration の状態も中立に表示する(plugin は herdr の installer が置き、dotfiles に登録の役割は無い。#263)。
+- herdr integration(report-only): `enableHerdrIntegration` の SessionStart hook 登録を両 home で wired 状態と herdr 配置 body の presence で report し、herdr が PATH にあれば `herdr integration status` の currency(current / outdated / needs repair)も出す — body header を読むだけで server 不要。5 秒の期限付きで実行し exit 0 のときだけ採用、不在・失敗・hang は「未確認」と明示して doctor を止めない(一時ファイル不使用・stdin `/dev/null`・期限到達と中断時は probe の process tree ごと回収。各 process を止めてから子を辿る `kill_tree`(`lib-policy.sh`)で、辿っている間に増える子も残さない、#423。doctor 共通の `bounded_probe` helper、#231)。capability=false は宣言上の状態として報告し、herdr 自身の見え方を module の active / inactive に応じた所有者説明つきで添える(#225)。OpenCode が入っていれば、herdr から見た OpenCode integration の状態も中立に表示する(plugin は herdr の installer が置き、dotfiles に登録の役割は無い。#263)。
 - herdr config(report-only): `herdr-config` module が active な profile で managed `~/.config/herdr/config.toml` の presence(無ければ `mkdir -p ~/.config` → `chezmoi apply` の action)、doctor を実行した環境の `HERDR_CONFIG_PATH` / `XDG_CONFIG_HOME` が別の file を指していないか(herdr は設定されていれば空でも採用する。同じ綴りか、両方あれば `-ef` で同じ file と判定。presence とは独立に warn し、欠損時の action は読み先がずれていれば「既定値で動く」と断定しない。ずれていれば検証もしない)、herdr が PATH にあれば `herdr config check` の結果(`bounded_probe` の期限付き。exit 0 なら ok、それ以外は action — parse error のとき herdr は黙って全部既定値で動くため。答えが無ければ「未確認」)。herdr の出力は表示しない。module 非 active は not managed(#261)。
 - otel backend(report-only): `otel-backend` module が active な profile で managed `~/.config/otel-lgtm/compose.yaml` の presence(無ければ `mkdir -p ~/.config` → `chezmoi apply` の action で、ほかは見ない)。file があれば、実行時の状態を読むだけで確かめる(`docker ps`・`docker inspect`(image と port、環境変数の 2 回)・`colima ssh -- mount` を `bounded_probe` の期限付きで実行): docker が PATH に無い → 未確認の item / daemon に届かない → 保管の directory の `mkdir -p` → `chmod 700` → 2 つの mount の `colima start --mount <設定> --mount <保管>:w --ssh-config=false` の action で、ほかは見ない / container が無い・running でない → `docker-compose -f <file> up -d` の action(image と port は見ず、mount と常駐の登録は見る)/ image が定義の固定と違う → action / 定義の `environment` の変数が container の環境変数に同じ値で無い → 名前だけを並べた action(`OTELCOL_EXTRA_ARGS` なら保管が読めない形になりうることも書く。答えが取れない・定義が 1 行の文字列の map でない → 未確認。#527)/ `127.0.0.1` 以外に公開した port がある → action、公開が 0 → warn(port の JSON は、Bridge One の確認と同じ方法で strict な 1 つの object と読めたときだけ使う)/ VM の host の share が設定(ro)と保管(rw)の 2 つだけ → ok、ほかの share・設定が rw・保管が ro・2 つのどちらかが無い → それを全部並べた 1 つの action(`colima stop` と上の 3 つの手順)、形の読めない share の行 → 未確認 / Colima の login の常駐の登録 → どちらでも item / 保管の directory が無い → `mkdir -p` と `chmod 700` の action、0700 でない → `chmod 700` の action、一覧できない → 未確認、file が無い → item、ある → 数・大きさ・最後に書いた時刻の item(中身は読まない。`du` が失敗したら大きさは未確認。数えるのは `*.jsonl.zst`(回した `*.jsonl-*.zst` も)と、#527 より前の `*.jsonl`・`*.jsonl.gz` で、前の 2 つは数を分けて出す。zstd の file は先頭の 4 byte だけを読み、zstd の frame の magic で始まらない file → 名前を並べた action(`stop` → `mkdir -p <保管>/unreadable` → file ごとの `mv` → `up -d`。#529)、4 byte に満たない file は判定しない、読めない file → 未確認)。`docker-compose up` を手順に持つ action は section の最後に出す(mount と権限の手順が先に並ぶ)。答えが取れない・読めないときは「未確認」で、ok にしない。非 active profile では「not managed」の ok で、何も実行しない(#514 / #517)。
 - CI runner VM(report-only): `ci-runner-vm` module が active な profile で managed `~/.colima/ci/colima.yaml` の presence(無ければ `mkdir -p ~/.colima` → `chezmoi apply` の action で、ほかは見ない)。file があれば、`colima list --json` で profile `ci` の状態を読み、未作成・停止は item、ほかの状態は warn。動いている VM では、`colima ssh --profile ci --` で mount の一覧(virtiofs・9p・sshfs の行が 1 つでもあれば、stop → apply → `--save-config=false` の start の action。root の file system の行が無ければ未確認)、default route(ちょうど 1 つでなければ未確認)、`sudo -n nft list table inet dotfiles_ci_guard`(file の script が書く table と行ごとに同じで、落とす address が今の gateway でなければ同じ action)を読む。値は出さず、読めないときは未確認で ok にしない(#656)。
@@ -608,7 +608,17 @@ bash32 job は、part ごとの group(doctor-1〜3)で並列に回す。`TEST_DO
 - herdr integration(#225): body 不在 / exec bit なし body / dir body / 末尾改行なしの status 応答 /
   outdated・needs repair / status が非ゼロ exit(出力を採用しない)/ hang(期限で process tree ごと回収)/
   probe 稼働中に doctor を SIGTERM(trap で回収・rc 143)/ cap off の module active・inactive 別の表示 /
-  module 除去の dangling。fake herdr は ok・fail・hang・interrupt・ok-nonl の mode を持つ。
+  module 除去の dangling。fake herdr は ok・fail・hang・interrupt・ok-nonl の mode を持つ。どの mode の fake も、自分の
+  stdin が `/dev/null` でないと印を残す。末尾改行なしの case は doctor の stdin に行を流し、印が無いこと(= stdin 隔離)を
+  確かめる。doctor が `op` を実行しなくなった(#662)ので、doctor の section を通した共有の `bounded_probe` の確かめ(stdin・
+  期限・中断・木の回収)は、ここが持つ。
+- herdr integration の respawn(#423。#662 までは 1Password の case): fake herdr は、自分の子の列挙が取られるまで待ってから
+  次の command(一意の `sleep 3000.<数字>`)を起動する。PATH 先頭の `pgrep` の shim が fake herdr の子の本物の列挙を取り、
+  取った印を置いてから、「fake herdr が止まった」か「次の command が起動した」まで答えを返さない。次の command は列挙より
+  前には起動できず、列挙は起動の後にしか返らないので、動いている process の子を先に殺す後始末(以前の `kill_process_tree`)は
+  timing に依らず次の command を残して落ちる。shim の待ちが「止まった」で終わり(timeout は fail)、doctor の後に次の
+  command が残らず、両 home の「currency 未確認」が出て(current は出ない)次の section へ進み、`kill_tree:` の warn が無い
+  こと。落ちたときは fake herdr の木も止める(後始末が fake herdr に届かないと、印を待って回り続けるため)。
 - herdr config(#261): PATH 先頭の fake herdr で `herdr config check` の exit を決め、`__rc=0` などの行を出してから
   失敗しても終了状態として読まれないこと(#335)、present + exit 0 → ok /
   exit 1 → action(stdout に何も出さない失敗も同じ。probe は stderr を捨てるので、診断を stderr に出す check はこの形で届く。
@@ -649,25 +659,18 @@ bash32 job は、part ごとの group(doctor-1〜3)で並列に回す。`TEST_DO
   (mode 000。root では skip)→ 未確認、`*.jsonl.zst` と回した `*.jsonl-*.zst`(ほかの名前の `*.zst` は数えない)→ 数・`du` の大きさ・更新時刻の最も新しい
   file の時刻の item、du の失敗 → 大きさは未確認、#527 より前の `*.jsonl` と `*.jsonl.gz` を足す → その数を分けた item、magic で始まらない zstd の file(現在のものと回したもの)→ その 2 つの名前だけの action で手順は `stop` → `mkdir` → `mv` ずつ → `up -d` の順、2 byte の file は判定しない、読めない zstd の file(root では skip)→ 未確認 / work → not managed で何も probe しない。どの run も `env -i` で hermetic。
 - CI runner VM(#656): PATH 先頭の fake の colima が file から答え、呼ばれた command を記録する。healthy(profile `ci` が running、share なし、default route が host の gateway、規則の table が実測の表示のまま)→ すべて ok で、実行されたのが `colima list --json` と `colima ssh --profile ci --` の `mount`・`ip -4 route show default`・`sudo -n nft list table inet dotfiles_ci_guard` の順の 4 つだけ / table を managed の script から取り出したもの → ok / definition missing → `mkdir -p` → `chezmoi apply` の連続 2 step の action で、何も probe しない / profile が無い・list が空 → 未作成の item / 停止 → item / ほかの状態 → warn(どれも ssh しない)/ list の失敗・hang・JSON の object でない行・status が文字列でない・同じ名前が 2 つ → 未確認 / virtiofs・9p・sshfs の share(形を問わない)→ stop → apply → start の連続 3 step の action で、規則は見続ける / share が 2 つ → 数を書く / mount の失敗、exit 0 でも空・mount の一覧でない答え → 未確認 / route の失敗・gateway の無い route・default route が 2 つ・無い → 規則は未確認で、table は読まない / table が無い → 同じ 3 step の action / table の読みの hang → 未確認 / accept の規則が先にある・address が違う・IPv6 の規則が無い・priority が違う・chain が 2 つ・VM の gateway が変わった → action / colima・jq が PATH に無い → item で何も probe しない / work → not managed で何も probe しない。
-- 1Password(#231): fake op の signed in(ok 1 行だけ。doctor の stdin に行を流し、fake は自分の stdin が
-  `/dev/null` でないと印を残す — 印が無いこと = stdin 隔離)/ signed out(既存 warn)。fake op は ok・fail の mode を
-  持つ。応答の無い `op whoami`(期限で回収し「未確認」の warn だけを出して次の section へ進む。signed in / out とは
-  断定しない)は次の respawn の case が見る。期限の時点で既に動いている孫の回収は、共有の `bounded_probe` の側で
-  HI-d2 / HI-d3 が見る。
-- 1Password の respawn(#423): fake op は、自分の子の列挙が取られるまで待ってから次の command(一意の
-  `sleep 3000.<数字>`)を起動する。PATH 先頭の `pgrep` の shim が fake op の子の本物の列挙を取り、取った印を置いてから、
-  「fake op が止まった」か「次の command が起動した」まで答えを返さない。次の command は列挙より前には起動できず、列挙は
-  起動の後にしか返らないので、動いている process の子を先に殺す後始末(以前の `kill_process_tree`)は timing に依らず次の
-  command を残して落ちる。shim の待ちが「止まった」で終わり(timeout は fail)、doctor の後に次の command が残らず、
-  「未確認」の warn だけが出て(signed in / out は出ない)次の section へ進み、`kill_tree:` の warn が無いこと。落ちたときは
-  fake op の木も止める(後始末が fake op に届かないと、印を待って回り続けるため)。
+- 1Password(#662): PATH 先頭の fake の op は、引数に依らず呼ばれたことを記録する。personal で op が PATH にある →
+  found の ok 1 行(sign-in は未確認と書く。以前の probe の判定は出ない)/ personal で PATH に op が無い(yq・op 以外の
+  host の stub・op を除いた system dir の写し。NT と同じ形)→ not found の warn / work → secret access disabled。どの case
+  も fake の記録が無いこと。suite の最後に、host の stub の op が suite のどの run からも呼ばれていないことも確かめる。
+  以前の op の case が見ていた `bounded_probe` の stdin と respawn は、herdr integration の case に移した。
 - kill_tree の停止の待ち(KT、#440): `kill_tree` を単独の bash で、PATH 先頭の `ps` と `pgrep` の shim の下で走らせる。対象は
   一意の `sleep 3000.<数字>` の子を 2 つ持つ `sh`。shim は対象についての問い合わせだけを順に記録し、`ps` は対象についてだけ
   答えを差し替える(子の `sleep` についての問い合わせは記録せず本物に渡す)。停止が遅れて見える(20 回は止まっていない `S` と
   答え、その後は本物の状態)とき、子の列挙は `ps` が停止を示した後になり、warn が出ないこと / process が在るのに `ps` が失敗し
   続けるとき、消えたとは扱わずに問い合わせを続け(20 回以上)、「状態を読めない」warn を出し、木を全部 KILL すること / `S` と
   答え続けるとき、20 回以上問い合わせてから「止まらない」warn を出し、木を全部 KILL すること。どれも 0 で返ること。20 回(約 0.4
-  秒)は待ちの上限(約 5 秒)より十分短く、上限そのものは固定しないが、待ちを数回で切ると 3 つとも落ちる。OP-e と中断の check
+  秒)は待ちの上限(約 5 秒)より十分短く、上限そのものは固定しないが、待ちを数回で切ると 3 つとも落ちる。herdr integration の respawn と中断の check
   の `pgrep` の shim は、止まるまで列挙を返さないので、kill_tree の側の待ちを外しても通る(順序だけを見る)。待ちと warn は
   この case が見る。
 - Git identity contexts(#202 / #241): identity file の状態(missing / empty / name-only / email-only / complete /

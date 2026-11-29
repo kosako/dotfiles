@@ -54,7 +54,7 @@ op run --env-file=.env.tmpl -- <command>
 dotfiles がこの宣言について確かめるのは、次の 2 つだけ。
 
 - `allowSecretsAccess` は [policy-model](policy-model.md) の environmentKind 不変条件により、**work / client / sandbox / agent では `false` 必須**(`validate-policy.sh` が profile の宣言を hard fail で確かめる)。供給規約を使ってよいのは `personal` 等に限られる。
-- `doctor` の `1Password` section は `allowSecretsAccess=true` のときだけ `op` の存在と sign-in を report-only で確認する。secret 値そのものは読まない。`false` の profile では「secret access disabled」と報告して終わる。sign-in 確認の `op whoami` は 5 秒の期限付き・stdin `/dev/null` で回し(未ログインの `op` は対話 unlock を待って応答しないことがある、#231)、期限内に答えが無ければ「sign-in 未確認」と warn して次の section へ進む(「not signed in」とは断定しない)。
+- `doctor` の `1Password` section は `allowSecretsAccess=true` のときだけ、`op` が PATH にあるかを report-only で確認する。`op` は実行しない(#662)。`op` の command は 1Password のアプリのデータに触れるので、agent が doctor を走らせるたびに macOS の許可の画面が出ていた。sign-in の状態は確かめず、確かめていないことを report に書く。確かめるときは人が `op whoami` を打つ。secret 値そのものは読まない。`false` の profile では「secret access disabled」と報告して終わる。
 
 この宣言が関わるのは **secret を扱う用途**(op による供給と private-backup)だけ。direnv 一般の利用(後述)はこの宣言の外にある。op の供給にも実行時の止めを足すなら、op を使わない `.envrc` まで止めない形を、別に設計する(#574 では足さないと決めた)。
 
@@ -83,7 +83,7 @@ direnv には 2 つの用途がある。本 doc が扱うのは後者(secret 供
 
 ## 検査
 
-- `doctor`(report-only、副作用なし): `allowSecretsAccess=true` のとき `1Password` section が `op` の存在と sign-in を確認する(`op whoami` は 5 秒の期限付き。応答なしは「未確認」の warn で doctor は止まらない、#231)。`enableDirenv=true` のとき `runtime and shell` section が `direnv` の存在を確認する。いずれも secret 値は読まない。
+- `doctor`(report-only、副作用なし): `allowSecretsAccess=true` のとき `1Password` section が `op` の存在を確認する(`op` は実行せず、sign-in は確かめない、#662)。`enableDirenv=true` のとき `runtime and shell` section が `direnv` の存在を確認する。いずれも secret 値は読まない。
 
 ## 対象外
 
