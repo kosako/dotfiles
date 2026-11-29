@@ -133,6 +133,7 @@ runner 自体が GitHub との通信を失う障害は、この再試行の対�
 ./scripts/test-ai-clip.sh
 ./scripts/test-zshrc-compinit.sh
 ./scripts/test-zshrc-order.sh
+./scripts/test-herdr-pane-name.sh
 bash -ec 'for file in scripts/*.sh; do bash -n "$file"; done'
 bash -ec 'for file in dot_zshenv dot_zshrc dot_zprofile; do zsh -n "$file"; done'
 shellcheck -S warning scripts/*.sh
@@ -144,7 +145,8 @@ git diff --check
 (CI では version pin して導入する。render job と、macOS の bash32 job の render group 所属)。`test-render.sh` / `test-claude-settings.sh` /
 `test-codex-settings.sh` / `test-opencode-settings.sh` は jq も必要とする(render した JSON がちょうど 1 つの object かを jq で確かめる。
 yq の JSON の reader は余分な comma を受け入れるため。jq は CI の runner と macOS に入っている)。`test-ci-runner-autostart.sh` は
-python3 も必要とする(render した plist を plistlib で読む。python3 は CI の runner と macOS に入っている)。`test-starship.sh` は source の静的検査と
+python3 も必要とする(render した plist を plistlib で読む。python3 は CI の runner と macOS に入っている)。`test-herdr-pane-name.sh` は
+zsh・jq・python3 を必要とする(python3 は対話の zsh を pseudo-terminal で動かす case に使う)。`test-starship.sh` は source の静的検査と
 Git fixture での条件実行なので chezmoi は不要だが、CI では同じく render job と bash32 の render group で走る。
 `test-codex-settings.sh` は、render した Codex の rules を `codex execpolicy check` で評価する節も持つ。CI の render job と
 bash32 の render group は、version と sha256 を固定した codex(release の Linux 用 / macOS 用の binary)を入れて回し、codex が無ければ CI では fail、手元では表示して飛ばす。

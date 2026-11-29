@@ -346,6 +346,26 @@ fake の brew の shellenv を読んだ後に `~/.zprofile.local` を読み、lo
 `~/.zprofile.local` のある HOME では、`dot_zprofile` が前置し直す `~/.local/bin` と mise の shims にも同名の probe を置き、
 local の dir の方に解決すること(#413。前置し直しの行を `~/.zprofile.local` の後へ動かすと fail する)。
 
+## test-herdr-pane-name.sh
+
+`dot_zshrc` の Herdr のペインの名前付けの block (`# --- herdr-pane-name begin ---` から `end` まで) を managed file から
+抽出し、fixture の HOME・TMPDIR と fake の `herdr` を持つ隔離 zsh (`zsh -f -i`、`env -i`) で振る舞いを検証する (#657)。
+fake の herdr は 1 つの workspace のペインを JSON の file に持ち、`pane list --workspace` に答え、`pane rename` を当て、
+呼び出しを記録する。実の herdr の server には触れない。`zsh -f -i FILE` は対話の shell で chpwd の hook は走るが prompt を
+出さず precmd が走らないので、最初の prompt の hook は case が自分で呼び、本物の prompt は pseudo-terminal の case が見る。
+
+- 最初の prompt で directory の名前、cd のたびに付け直し、home は `~`。最初の prompt の hook は 1 回で外れ、何も出力しない。
+- 同じ workspace の別のペインが持つ名前は `-2`、`-3` で避ける (proj と proj-2 があれば proj-3)。
+- この shell が付けたのではない名前 (cd の間に付け直した名前・消した名前・最初の prompt の前に起動の道具が付けた名前) は残り、
+  名前付けが止まり、次の cd で chpwd の hook が外れる。
+- Herdr のペインの外・jq か herdr が PATH に無いとき (何も登録しない)・`DOTFILES_HERDR_PANE_NAME=0`・非対話の shell では、
+  herdr を呼ばない。
+- directory の名前の制御文字は名前に入らない (`?` に置き換える)。
+- 1 つ目の呼び出しが herdr の答えを待つ間の cd: fake が最初の `pane list` を解放の印まで止め、case は止まったのを見てから cd
+  し、0.5 秒後に解放する。最後に付くのは新しい directory の名前 (順に走らせないと、古い名前が後から付く)。
+- pseudo-terminal の上の本物の対話 zsh (`zsh -d -i`、block を rc に): herdr の答えが 1 秒かかる間に、最初の prompt が
+  0.9 秒より前に出て、job の通知 (`[1] <pid>`) を出さず、ペインに名前が付く。
+
 ## test-ai-clip.sh
 
 `dot_zshrc` の Ctrl-O helper(`_ai_clip_strip_ansi` / `_ai_clip_copy` / `_ai_clip_run`)を

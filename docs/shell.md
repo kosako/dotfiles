@@ -152,6 +152,26 @@ Herdr の中では、Claude Code が端末を「画像を描ける」と判定�
 - iTerm2 の直下 (Herdr の外) では付けない。関数を通らない `command claude` にも付かない。
 - plugin の側からは設定できない (起動の後にも、起動時の hook からも、変えて効かないことを確かめた。#652)。
 
+### Herdr のペインの名前(#657)
+
+Herdr のペインの中の対話 shell は、ペインに今の directory の名前 (basename。home は `~`) を付ける。最初の prompt と、
+cd のたびに付け直す。zoom 中もペインを見分けられ、agent に「`<名前>` のペインを見て」と頼める (agent は
+`herdr pane list` の `label` から ID を引く)。
+
+- 同じ workspace の別のペインが同じ名前を持つときは、`-2`、`-3` と番号を足す (herdr は同じ名前を許すので、shell の側で避ける)。
+- この shell が付けたのではない名前は残す。手で `herdr pane rename` した名前、消した名前、起動の道具が付けた名前
+  (`personal-codex-launch` は review や worker のペインを作った直後に名前を付け、その名前でペインを探す) のどれか。
+  ペインの名前が、この shell が最後に付けた名前と違ったら、その shell では名前付けをやめる。
+  最初の名前付けを最初の prompt まで待つのは、`~/.zshrc.local` を読んだ後にし、起動の道具が付ける名前より後にするため。
+- herdr の CLI は裏で呼ぶので、prompt は待たない。出力は捨てる。1 つの shell の呼び出しは 1 つずつ順に走り、
+  新しい cd に追い越された依頼は何もしない。状態は `$TMPDIR/dotfiles-herdr-pane-name/` に shell ごとの小さな file で置く。
+- 動くのは、Herdr のペイン (`HERDR_PANE_ID` と `HERDR_WORKSPACE_ID` がある) の対話 shell で、`herdr` と `jq` が PATH に
+  あるときだけ。どの profile でも同じ (capability にはしていない。eza の chpwd の hook と同じく、道具と環境があるときだけ動く)。
+- agent が中で cd しても hook は走らないので、名前は agent を起動した directory のまま。
+- 同時に開いた 2 つのペインが同じ名前を選ぶことは、まれにありうる (それぞれ相手の名前を見る前に付けたとき)。
+- 止めるには `~/.zshrc.local` に `export DOTFILES_HERDR_PANE_NAME=0`。hook は走るたびにこの値を読むので、block より後に
+  読む `~/.zshrc.local` でも効く。
+
 ### 出力のコピー(AI 連携)
 
 - `Ctrl-O` … **Enter の代わりに**押すと、そのコマンドを実行しつつ「`$ コマンド` + 出力 + `[exit status]`」をクリップボードへコピーする(AI チャットに貼って相談する用途)。普段は今までどおり Enter、コピーしたいコマンドだけ Ctrl-O。`&&` 連結 / pipe / 複数行コマンドも行全体を捕捉する。

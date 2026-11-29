@@ -103,6 +103,9 @@ jobs:
       - name: zshrc PATH and source order tests
         run: ./scripts/test-zshrc-order.sh
 
+      - name: herdr pane name hook tests
+        run: ./scripts/test-herdr-pane-name.sh
+
       - name: gclone helper tests
         run: ./scripts/test-gclone.sh
 
@@ -181,7 +184,7 @@ jobs:
           - group: others
             suites: >-
               test-shell-syntax.sh test-ai-clip.sh test-zshrc-compinit.sh
-              test-zshrc-order.sh test-gclone.sh test-agent-launch-guard.sh
+              test-zshrc-order.sh test-herdr-pane-name.sh test-gclone.sh test-agent-launch-guard.sh
               test-cli-checked-versions.sh
               test-policy.sh test-gitconfig.sh
               test-npmrc.sh test-install-packages.sh test-preflight.sh
