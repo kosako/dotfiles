@@ -466,12 +466,13 @@ else
   status=1
 fi
 # 6n2) TERM at several moments right after the wrapper starts, the start
-#      hanging: before the trap is set, between the `&` that starts perl
-#      and the wait, while perl holds its signals. Each time the wrapper
-#      ends within seconds, serve is not started, and nothing of the start
-#      is left (Codex review, PR #664 round 2: a TERM before $! was taken
-#      left perl and the start running).
+#      hanging. Each time the wrapper ends with 143 within seconds, serve
+#      is not started, and nothing of the start is left; at least one of
+#      the moments falls while the start runs. Fixed delays cannot aim at
+#      the gap between the `&` that starts perl and the next command (that
+#      is 6n3's job); these cover the moments around it.
 w_early_ok=1
+w_early_reached=0
 for w_delay in 0 0.05 0.1 0.2 0.3 0.5; do
   w_healthy
   : > "$w_state/start-hang"
@@ -481,15 +482,40 @@ for w_delay in 0 0.05 0.1 0.2 0.3 0.5; do
   w_watch 15
   w_left=0
   w_leftovers || w_left=1
-  if [[ "$w_rc" == "hung" || -e "$w_state/runner-argv" || "$w_left" -ne 0 ]]; then
+  grep -Fq "$w_start_call" "$w_state/calls" && w_early_reached=1
+  if [[ "$w_rc" != "143" || -e "$w_state/runner-argv" || "$w_left" -ne 0 ]]; then
     printf 'delay=%s rc=%s left=%s\ncalls:\n%s\n' "$w_delay" "$w_rc" "$w_left" "$(cat "$w_state/calls")" >&2
     w_early_ok=0
   fi
 done
-if [[ "$w_early_ok" -eq 1 ]]; then
-  ok "test passed: TERM at 0-0.5s after the wrapper starts -> it ends, serve not started, nothing of the start left"
+if [[ "$w_early_ok" -eq 1 && "$w_early_reached" -eq 1 ]]; then
+  ok "test passed: TERM at 0-0.5s after the wrapper starts -> 143 each time, serve not started, nothing of the start left"
 else
-  fail "test failed: an early TERM must end the wrapper and leave nothing of the start"
+  fail "test failed: an early TERM must end the wrapper with 143 and leave nothing of the start (and one moment must fall in the start)"
+  status=1
+fi
+# 6n3) The trap itself, taken from the applied wrapper: with a background
+#      job started just before the signal and its pid in no variable (as
+#      in the gap between `&` and `$!`), the trap stops the job and ends
+#      with 143. A trap that looked for a pid kept in a variable would
+#      leave the job running (Codex review, PR #664 rounds 2 and 3).
+w_trap_harness="$personal_root/trap-harness.sh"
+{
+  printf '%s\n' 'say() { :; }'
+  printf '%s\n' 'tmp=""'
+  awk '/^cleanup\(\) \{$/ { f = 1 } f { print } f && /^}$/ { exit }' "$wrapper"
+  awk '/^on_signal\(\) \{$/ { f = 1 } f { print } f && /^}$/ { exit }' "$wrapper"
+  printf '%s\n' 'trap on_signal TERM INT HUP' '"$1" &' 'kill -TERM $$' 'wait' 'exit 0'
+} > "$w_trap_harness"
+w_rc=0
+/bin/bash "$w_trap_harness" "$w_bin/linger" </dev/null >/dev/null 2>&1 || w_rc=$?
+sleep 0.5
+w_left=0
+w_leftovers || w_left=1
+if [[ "$w_rc" == "143" && "$w_left" -eq 0 ]] && grep -q '^on_signal() {$' "$w_trap_harness"; then
+  ok "test passed: the trap stops a job started just before the signal whose pid no variable holds (143)"
+else
+  fail "test failed: the trap must stop a background job whose pid no variable holds (rc=$w_rc left=$w_left)"
   status=1
 fi
 # 6o2) A read that succeeds while its grandchild shrugs off TERM: after the

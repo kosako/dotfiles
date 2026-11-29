@@ -65,15 +65,22 @@ bounded_pl='
       POSIX::_exit(127);
     }
     setpgrp($pid, $pid);
+    # While the child is not reaped, its pid holds the group id, so a
+    # signal to the group cannot reach a group that reused the id. Once
+    # the child is reaped, KILL goes only to a group that still has a
+    # member (Codex review, PR #664 round 3).
+    my $reaped = 0;
     my $signal = sub { kill($_[0], -$pid) or kill($_[0], $pid) };
     my $stop = sub {
       $signal->("TERM");
       for (1 .. 20) {
-        last if waitpid($pid, POSIX::WNOHANG()) == $pid;
+        $reaped = 1 if !$reaped && waitpid($pid, POSIX::WNOHANG()) == $pid;
+        last if $reaped && !kill(0, -$pid);
         select(undef, undef, undef, 0.1);
       }
-      $signal->("KILL");
-      waitpid($pid, 0);
+      kill("KILL", -$pid) if !$reaped || kill(0, -$pid);
+      kill("KILL", $pid) if !$reaped;
+      waitpid($pid, 0) if !$reaped;
       exit $_[0];
     };
     $SIG{ALRM} = sub { $stop->(124) };
@@ -83,7 +90,7 @@ bounded_pl='
     my $rc = 1;
     while (1) {
       my $got = waitpid($pid, 0);
-      if ($got == $pid) { $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8; last; }
+      if ($got == $pid) { $reaped = 1; $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8; last; }
       last if $got == -1 && !$!{EINTR};
     }
     alarm 0;
@@ -93,7 +100,7 @@ bounded_pl='
         last unless kill(0, -$pid);
         select(undef, undef, undef, 0.1);
       }
-      kill("KILL", -$pid);
+      kill("KILL", -$pid) if kill(0, -$pid);
     }
     exit $rc;
 '

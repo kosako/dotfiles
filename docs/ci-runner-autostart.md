@@ -150,7 +150,8 @@ preflight は、apply の前に 2 つの file のどちらかがあれば、appl
   では chezmoi が既存の `~/Library` を 0755 にする。実測)、plist 0644、wrapper 0755、ほかの agent の plist に触れないこと。
   wrapper は、偽の colima と runner で、上の「wrapper の動き」の各分岐を確かめる。加えて、ALRM と TERM を無視して止まる読み取りを
   期限が切ること(60 秒の期限を 1 回待つ。test の側で見張りを付け、期限が効かなくても test は止まらない)、止まった start の最中の
-  TERM で数秒のうちに 143 で終わり何も残らないこと(起動の直後の 0〜0.5 秒の TERM も含む)、孫が出力を持ったまま残る読み取りで
+  TERM で数秒のうちに 143 で終わり何も残らないこと(起動の直後の 0〜0.5 秒の TERM も含む。`&` と次の命令の間は外から狙えないので、
+  wrapper から取り出した trap の関数が、pid を変数に持たない job を止めることも確かめる)、孫が出力を持ったまま残る読み取りで
   待たずに先へ進み孫も止まること(TERM を無視する孫は KILL で止まる)、一時 directory を残さないことを見る。VM の答えは doctor の test と同じもの
   (`test-lib.sh`)で、規則の table は managed の provision の script から取ったものでも通す。
 - `scripts/test-doctor.sh` の CA の case: 偽の launchctl で、上の doctor の表の分岐と、決まった `launchctl print` だけを走らせる
