@@ -3555,6 +3555,33 @@ else
   fail "test failed: doctor must stay exit 0 (quality loop hooks, fully deployed)"
   status=1
 fi
+#     QL-c2) checks.local.json that is not a regular file (a directory, a
+#            dangling symlink) -> the hooks treat it as a config error and
+#            run nothing, built-in checks included (agent-tools#814), so
+#            doctor warns instead of reporting it absent or present (#655).
+for ql_kind in directory dangling-symlink; do
+  rm -f "$fixture_home/.config/agent-tools/checks.local.json"
+  case "$ql_kind" in
+    directory) mkdir "$fixture_home/.config/agent-tools/checks.local.json" ;;
+    dangling-symlink) ln -s "$fixture_home/.config/agent-tools/no-such-target.json" "$fixture_home/.config/agent-tools/checks.local.json" ;;
+  esac
+  if ql_out="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal 2>&1)"; then
+    if grep -Fq "[warn] check declarations: ~/.config/agent-tools/checks.local.json is not a regular file" <<< "$ql_out" \
+      && ! grep -Fq "checks.local.json absent" <<< "$ql_out" \
+      && ! grep -Fq "checks.local.json present" <<< "$ql_out"; then
+      ok "test passed: a checks.local.json $ql_kind is warned as not a regular file (neither absent nor present)"
+    else
+      printf '%s\n' "$ql_out" >&2
+      fail "test failed: a checks.local.json $ql_kind not warned as not a regular file"
+      status=1
+    fi
+  else
+    printf '%s\n' "$ql_out" >&2
+    fail "test failed: doctor must stay exit 0 (quality loop hooks, checks.local.json $ql_kind)"
+    status=1
+  fi
+  rm -rf "$fixture_home/.config/agent-tools/checks.local.json"
+done
 rm -rf "$ql_claude" "$ql_codex" "$fixture_home/.config/agent-tools"
 #     QL-d) capability off -> the not-wired ok line and none of the wired /
 #           dangling lines (dead-capability guard in the other direction).

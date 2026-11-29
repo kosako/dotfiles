@@ -2888,11 +2888,15 @@ section "quality loop hooks (report-only)"
 # same registration=dotfiles / body=agent-tools split as the safe-gh hook above:
 # PostToolUse (Edit|Write) -> personal-fast-edit-check (steering, never blocks)
 # and Stop -> personal-changed-scope-qa (best-effort gate: blocks once per new
-# dirty scope, never when stop_hook_active; bypassable). Both are silent no-ops
-# until the user declares a repo in the untracked ~/.config/agent-tools/
-# checks.local.json (contract: agent-tools docs/quality-loop-hooks.md). Report
+# dirty scope, never when stop_hook_active; bypassable). Declared checks run
+# only in repos the user declares in the untracked ~/.config/agent-tools/
+# checks.local.json; elsewhere changed-scope-qa is a silent no-op and
+# fast-edit-check runs only its built-in .rb / .sh syntax checks (agent-tools
+# #814; contract: agent-tools docs/quality-loop-hooks.md). Report
 # registration + body presence contents-blind; the checks file names commands
-# the hooks will RUN, so doctor reports only its presence and never reads it.
+# the hooks will RUN, so doctor reports only whether it is absent, a regular
+# file, or something else (a directory or dangling symlink, which the hooks
+# treat as a config error that stops every check) and never reads it.
 quality_hooks_bodies=(personal-fast-edit-check personal-changed-scope-qa)
 if [[ "$(capability_value "$profile" enableQualityLoopHooks)" == "true" ]]; then
   for quality_hooks_home in .claude .codex; do
@@ -2927,10 +2931,13 @@ if [[ "$(capability_value "$profile" enableQualityLoopHooks)" == "true" ]]; then
       warn "enableQualityLoopHooks=true but the $quality_hooks_module module is inactive for this profile; no $quality_hooks_target carries the hook registration (dangling capability)"
     fi
   done
-  if [[ -f "$HOME/.config/agent-tools/checks.local.json" ]]; then
-    item "check declarations: ~/.config/agent-tools/checks.local.json present (contents never read; the hooks act only in repos declared there)"
+  quality_hooks_checks_file="$HOME/.config/agent-tools/checks.local.json"
+  if [[ -f "$quality_hooks_checks_file" ]]; then
+    item "check declarations: ~/.config/agent-tools/checks.local.json present (contents never read; declared checks run only in the repos declared there, fast-edit-check's built-in .rb / .sh syntax checks run unless the file sets \"default_edit_checks\": false, and a file the hooks cannot read or parse stops every check; agent-tools docs/quality-loop-hooks.md)"
+  elif [[ -e "$quality_hooks_checks_file" || -L "$quality_hooks_checks_file" ]]; then
+    warn "check declarations: ~/.config/agent-tools/checks.local.json is not a regular file (a directory or a dangling symlink) — fast-edit-check reports a config error and runs no checks, built-in ones included, and changed-scope-qa does nothing (agent-tools docs/quality-loop-hooks.md)"
   else
-    item "check declarations: ~/.config/agent-tools/checks.local.json absent — both hooks are silent no-ops in every repo until a repo is declared there (per-repo opt-in; agent-tools docs/quality-loop-hooks.md)"
+    item "check declarations: ~/.config/agent-tools/checks.local.json absent — changed-scope-qa is a silent no-op in every repo, and fast-edit-check runs only its built-in .rb / .sh syntax checks (never executing the file) on files edited inside a git repo (declared checks are per-repo opt-in; agent-tools docs/quality-loop-hooks.md)"
   fi
   item "best-effort: fast-edit-check never blocks; changed-scope-qa blocks once per new dirty scope and is bypassable (hook disabled, stop_hook_active) — not an enforcement boundary"
 # Off: a lingering registration would keep running the user-declared checks.

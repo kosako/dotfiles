@@ -41,8 +41,9 @@ build / sync)あり、さらにどちらにも属さない unmanaged なファ�
   **実体**の配備と path の安定は agent-tools(herdr integration の hook は herdr の installer。
   Codex 側は installer が codex 所有の `config.toml` に `[features] hooks = true` も書く —
   dotfiles 管理外)。どちらか一方だけでは活性化しない。
-  品質ループ hook(#199)はさらに **3 つ目の層**としてユーザー所有の check 宣言
-  (`checks.local.json`)が要り、宣言の無い repo では登録・配備済みでも無言 no-op。
+  品質ループ hook(#199)が宣言した check を走らせるには、さらに **3 つ目の層**としてユーザー所有の
+  check 宣言(`checks.local.json`)が要る。宣言の無い repo では、登録・配備済みでも changed-scope-qa は
+  無言 no-op で、fast-edit-check は既定の構文チェック(`.rb` と `.sh`。agent-tools#814)だけを走らせる。
   片方を変えるときはもう片方の Issue を確認する。登録先はハーネスごとに異なる:
   Claude は `~/.claude/settings.json` の `hooks` キー、Codex は **別ファイル**
   `~/.codex/hooks.json`(user 層)。Codex の `config.toml` は codex 自身が
