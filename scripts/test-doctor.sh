@@ -4175,6 +4175,20 @@ hi_claude_ok="managed ~/.claude/settings.json registers SessionStart -> herdr-ag
 hi_codex_ok="managed ~/.codex/hooks.json registers SessionStart -> herdr-agent-state.sh session; body present"
 hi_codex_note="(Codex: inert until a one-time /hooks trust; the installer also sets [features] hooks = true in codex-owned ~/.codex/config.toml, which dotfiles does not manage)"
 hi_unchecked="(version currency not checked: herdr integration status unavailable)"
+# hi_restore_steps_ok OUT: the Codex re-install action lists, right after
+# its install step, the diff and the apply of the managed ~/.codex/hooks.json
+# (the installer rewrites it, #672), each once; the Claude action does not.
+hi_restore_steps_ok() {
+  local out="$1" after_codex after_claude
+  after_codex="$(grep -Fx -A2 "        \$ herdr integration install codex" <<< "$out" || true)"
+  after_claude="$(grep -Fx -A1 "        \$ herdr integration install claude" <<< "$out" || true)"
+  [[ "$(grep -Fc 'chezmoi diff ~/.codex/hooks.json' <<< "$out" || true)" == 1 ]] \
+    && [[ "$(grep -Fc 'chezmoi apply ~/.codex/hooks.json' <<< "$out" || true)" == 1 ]] \
+    && [[ "$(sed -n 2p <<< "$after_codex")" == "        \$ chezmoi diff ~/.codex/hooks.json   # the installer rewrites the managed file" ]] \
+    && [[ "$(sed -n 3p <<< "$after_codex")" == "        \$ chezmoi apply ~/.codex/hooks.json   # only when the diff is key order / final newline; a changed hook goes into the template instead (#672)" ]] \
+    && [[ -n "$after_claude" ]] \
+    && ! grep -Fq chezmoi <<< "$after_claude"
+}
 #     HI-a) no bodies installed -> both homes warn body-absent naming the
 #           install command (fail-open no-op); the scope item shows. The
 #           suite's PATH, whose host-stub herdr exits 1 (#306): the
@@ -4182,8 +4196,9 @@ hi_unchecked="(version currency not checked: herdr integration status unavailabl
 if hi_out="$(HOME="$fixture_home" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
   if grep -Fq "managed ~/.claude/settings.json registers the SessionStart hook but the body is absent or unreadable ($hi_claude_body; run: herdr integration install claude) — fail-open no-op until installed" <<< "$hi_out" \
     && grep -Fq "managed ~/.codex/hooks.json registers the SessionStart hook but the body is absent or unreadable ($hi_codex_body; run: herdr integration install codex) — fail-open no-op until installed $hi_codex_note" <<< "$hi_out" \
-    && grep -Fq "scope: the hook reports the agent session id to the herdr server only from inside a herdr pane" <<< "$hi_out"; then
-    ok "test passed: herdr integration registered in both homes with absent bodies warned (fail-open, install command named) and the scope item shown"
+    && grep -Fq "scope: the hook reports the agent session id to the herdr server only from inside a herdr pane" <<< "$hi_out" \
+    && hi_restore_steps_ok "$hi_out"; then
+    ok "test passed: herdr integration registered in both homes with absent bodies warned (fail-open, install command named, Codex restore steps) and the scope item shown"
   else
     printf '%s\n' "$hi_out" >&2
     fail "test failed: herdr integration absent-body state not reported"
@@ -4265,8 +4280,9 @@ write_fake_herdr_status "outdated (v1 < v9)" "needs repair (v8)" ok
 if hi_out="$(HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
   if grep -Fq "managed ~/.claude/settings.json registers the SessionStart hook and the body is present, but herdr integration status reports it 'outdated' — re-run: herdr integration install claude" <<< "$hi_out" \
     && grep -Fq "managed ~/.codex/hooks.json registers the SessionStart hook and the body is present, but herdr integration status reports it 'needs repair' — re-run: herdr integration install codex $hi_codex_note" <<< "$hi_out" \
-    && ! grep -Fq "and current per herdr integration status" <<< "$hi_out"; then
-    ok "test passed: outdated / needs-repair herdr bodies warned per home with the re-install command"
+    && ! grep -Fq "and current per herdr integration status" <<< "$hi_out" \
+    && hi_restore_steps_ok "$hi_out"; then
+    ok "test passed: outdated / needs-repair herdr bodies warned per home with the re-install command (and the Codex restore steps)"
   else
     printf '%s\n' "$hi_out" >&2
     fail "test failed: outdated herdr integration state not warned"

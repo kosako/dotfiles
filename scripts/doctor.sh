@@ -3017,6 +3017,24 @@ herdr_integration_home() {
   esac
   herdr_file="${herdr_target#managed }"
 }
+# herdr_install_action REASON
+# The re-install action of the managed branch. `herdr integration install
+# codex` also rewrites the managed ~/.codex/hooks.json (2026-11-30, codex v8
+# -> v10: the same hooks with the keys reordered and no final newline), so
+# chezmoi diff shows drift until the managed bytes are put back. Compare
+# first: only order and format go back with apply; a changed hook is herdr's
+# new registration for the template (#672). The Claude installer left the
+# managed settings.json as it was.
+herdr_install_action() {
+  if [[ "$herdr_agent" == codex ]]; then
+    action "$1" \
+      "\$ herdr integration install codex" \
+      "\$ chezmoi diff ~/.codex/hooks.json   # the installer rewrites the managed file" \
+      "\$ chezmoi apply ~/.codex/hooks.json   # only when the diff is key order / final newline; a changed hook goes into the template instead (#672)"
+  else
+    action "$1" "\$ herdr integration install $herdr_agent"
+  fi
+}
 if [[ "$(capability_value "$profile" enableHerdrIntegration)" == "true" ]]; then
   for herdr_home in .claude .codex; do
     herdr_integration_home "$herdr_home"
@@ -3031,13 +3049,11 @@ if [[ "$(capability_value "$profile" enableHerdrIntegration)" == "true" ]]; then
             ok "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present (version currency not checked: herdr integration status unavailable)$herdr_note"
             ;;
           *)
-            action "enableHerdrIntegration=true; $herdr_target registers the SessionStart hook and the body is present, but herdr integration status reports it '$herdr_state' — re-run: herdr integration install $herdr_agent$herdr_note" \
-              "\$ herdr integration install $herdr_agent"
+            herdr_install_action "enableHerdrIntegration=true; $herdr_target registers the SessionStart hook and the body is present, but herdr integration status reports it '$herdr_state' — re-run: herdr integration install $herdr_agent$herdr_note"
             ;;
         esac
       else
-        action "enableHerdrIntegration=true; $herdr_target registers the SessionStart hook but the body is absent or unreadable ($herdr_body; run: herdr integration install $herdr_agent) — fail-open no-op until installed$herdr_note" \
-          "\$ herdr integration install $herdr_agent"
+        herdr_install_action "enableHerdrIntegration=true; $herdr_target registers the SessionStart hook but the body is absent or unreadable ($herdr_body; run: herdr integration install $herdr_agent) — fail-open no-op until installed$herdr_note"
       fi
     else
       warn "enableHerdrIntegration=true but the $herdr_module module is inactive for this profile; no $herdr_target carries the hook registration (dangling capability)"
