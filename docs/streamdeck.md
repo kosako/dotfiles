@@ -11,7 +11,7 @@ plugin の kosako/herdr-streamdeck が持ち、アプリのランチャー・キ
 | キーの配置(この文書) | dotfiles | Stream Deck の app で手で入れる(下の「入れ方」) |
 | プロファイルの写し(`~/Library/Application Support/com.elgato.StreamDeck/ProfilesV3`) | dotfiles の暗号化バックアップ([private-backup](private-backup.md)) | 一時 directory に restore して `ProfilesV3` だけを写す(下の「戻し方」) |
 | herdr のアクション(10 個) | kosako/herdr-streamdeck の plugin | plugin を入れる(下の「plugin」) |
-| plugin の設定(`herdrPath`・`socketPath`) | Stream Deck の app(app の中に保存され、file として管理できない) | アクションの設定画面で手で入れる |
+| plugin の設定(`herdrPath`・`socketPath`) | Stream Deck の app(app の中に保存され、file として管理できない) | アクションの設定画面で手で入れる(下の「plugin」) |
 
 プロファイルの file は public な repo に置かない。app の path のほかに、機器の識別子(serial に見える値)が入っているため。
 暗号化バックアップが持つ。
@@ -54,6 +54,13 @@ Stream Deck の標準の Multi Action で、2 つの Hotkey を順に並べる(�
 4. 3 列目(Shift と T)と 4 列目(Shift と P)も同じように作る。
 
 - 押すときは、herdr を動かしている端末が前面にある必要がある。Hotkey は前面の app にキー操作を送るため。
+- 前面が別の app だと、その app に `ctrl+b` と `shift+w`(`t`・`p`)が届く。Hotkey には送り先の app を選ぶ口が無いので、
+  「herdr が前面のときだけ送る」という条件は付けられない。今は押すときに気を付ける(利用者の判断、2026-11-30)。
+  困るようになったときの案は 2 つ。
+  - Multi Action の先頭に Open Application(herdr を動かしている端末)を足し、端末を前に出してから送る。端末に herdr
+    以外の window もあると、前に出た window に届く。
+  - plugin に名前を変えるアクションを足す。plugin は herdr の socket で操作するので、前面の app に関わらない。名前の文字は
+    Stream Deck から渡せないので、herdr の入力欄を外から開く口が herdr に要る(確かめていない)。herdr-streamdeck の作業。
 - herdr の prefix を `~/.config/herdr/config.toml`(dotfiles の [herdr-config](herdr-config.md))で変えたら、3 つの
   Multi Action の 1 つ目の Hotkey も合わせる。
 - herdr の既定のキーは herdr の docs の「Keyboard」と config の reference が正本(herdr 0.9.5 で確かめた)。
@@ -122,12 +129,36 @@ app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作って�
 
 ## plugin
 
-- 今は、kosako/herdr-streamdeck の開発中の checkout を `streamdeck link` で入れている。配布用の package
-  (`.streamDeckPlugin`)は herdr-streamdeck の段階 4 で作る。package ができるまで、plugin の入れ方と設定はこの文書で
-  決めない(利用者の判断、#661)。
-- package ができたら: package を入れ、アクションの設定画面で `socketPath` を普段の herdr の session の socket
-  (herdr のペインの中の `HERDR_SOCKET_PATH` の値。今は `~/.config/herdr/herdr.sock` を絶対 path で)に、`herdrPath` を
-  herdr の CLI の絶対 path に向ける。今の `socketPath` は開発の確認に使った使い捨ての session を指している。
+- kosako/herdr-streamdeck の配布用の package(v0.1.0、GitHub Releases)を入れてある(2026-11-30)。入れ方・版の上げ方は
+  herdr-streamdeck の README の「入れ方」が正本(取った package を `shasum -a 256 -c` で確かめてから開く)。開発の link から
+  入れ替えるときは、link を外した後に Stream Deck の app を起動し直してから package を開く。起動し直さないと、app は
+  「もう入っている」と見なして入れない(#661 のコメント)。入れ替えの後も、設定とプロファイルに置いたキーは残った。
+- 設定は、herdr のどのアクションの設定画面からでも入れられ、すべてのアクションで共有。
+
+  | 欄 | 入れる値 | 調べ方 |
+  | --- | --- | --- |
+  | `herdrPath` | herdr の CLI の絶対 path | `command -v herdr` の出力(この Mac では Homebrew の `bin` の下) |
+  | `socketPath` | 普段の herdr の session の socket の絶対 path | herdr のペインの中で `printf '%s\n' "$HERDR_SOCKET_PATH"` を実行した出力(この Mac では home の下の `.config/herdr/herdr.sock`) |
+
+  どちらも、出力の絶対 path をそのまま入れる。設定欄が `~` を展開するかは確かめていないので、`~` で始まる形は使わない。
+
+- 確かめ方: herdr のペインの中で、`herdr tab list` と `herdr pane list` の数と `focused`、`herdr pane layout --pane <id>` の
+  `zoomed` を見ながら押す。New Tab で作ったタブの中で試し、最後に Close Tab で閉じると、今のタブは変わらない。Next Tab・
+  Previous Tab で移った後は、作ったタブに戻り、`herdr tab list` でそのタブが `focused` なのを確かめてから Close Tab を押す
+  (Close Tab はフォーカスのあるタブを閉じるので、元からあるタブを閉じうる)。
+  2026-11-30 に、普段の session で 10 のアクションをこの表のとおり確かめた。
+
+  | アクション | 見ること |
+  | --- | --- |
+  | Split Right・Split Down | フォーカスのあるタブで、ペインが 1 つ増える |
+  | Close Pane(長押し) | フォーカスのあるペインが閉じ、数が戻る |
+  | New Tab | タブが 1 つ増え、新しいタブに移る |
+  | Close Tab(長押し) | フォーカスのあるタブが閉じ、中のペインも消える |
+  | Next Tab・Previous Tab | workspace のタブの並びで次・前に移る(末尾の次は先頭、先頭の前は末尾。どちらも確かめた) |
+  | Next Pane・Previous Pane | タブのペインの並びで次・前に移る(ペインが 3 つ以上あると向きを見分けられる。確かめたのは真ん中のペインからの移動だけ) |
+  | Zoom | `zoomed` が true になり、もう一度押すと false に戻る |
+
+  名前を変える 3 つのキーは Hotkey なので、plugin の設定を通らない。押して herdr の入力欄が開くことを目で見る。
 
 ## #653 との関係
 
