@@ -255,7 +255,9 @@ declared_targets() {
 }
 
 # Repo-management sources: never targets, kept out of the scan by name.
-never_managed_sources=(README.md AGENTS.md LICENSE docs scripts worklog)
+# system/ holds files a person installs outside $HOME with sudo (the Codex
+# managed requirements, #641); chezmoi never places them.
+never_managed_sources=(README.md AGENTS.md LICENSE docs scripts system worklog)
 # chezmoi's own files this repo uses. Any other .chezmoi* entry
 # (.chezmoiscripts, .chezmoiexternal*, .chezmoiremove, ...) is a source kind
 # the allowlist contract does not cover and fails instead of being ignored

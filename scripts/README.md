@@ -166,6 +166,7 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
 - otel backend(report-only): `otel-backend` module が active な profile で managed `~/.config/otel-lgtm/compose.yaml` の presence(無ければ `mkdir -p ~/.config` → `chezmoi apply` の action で、ほかは見ない)。file があれば、実行時の状態を読むだけで確かめる(`docker ps`・`docker inspect`(image と port、環境変数の 2 回)・`colima ssh -- mount` を `bounded_probe` の期限付きで実行): docker が PATH に無い → 未確認の item / daemon に届かない → 保管の directory の `mkdir -p` → `chmod 700` → 2 つの mount の `colima start --mount <設定> --mount <保管>:w --ssh-config=false` の action で、ほかは見ない / container が無い・running でない → `docker-compose -f <file> up -d` の action(image と port は見ず、mount と常駐の登録は見る)/ image が定義の固定と違う → action / 定義の `environment` の変数が container の環境変数に同じ値で無い → 名前だけを並べた action(`OTELCOL_EXTRA_ARGS` なら保管が読めない形になりうることも書く。答えが取れない・定義が 1 行の文字列の map でない → 未確認。#527)/ `127.0.0.1` 以外に公開した port がある → action、公開が 0 → warn(port の JSON は、Bridge One の確認と同じ方法で strict な 1 つの object と読めたときだけ使う)/ VM の host の share が設定(ro)と保管(rw)の 2 つだけ → ok、ほかの share・設定が rw・保管が ro・2 つのどちらかが無い → それを全部並べた 1 つの action(`colima stop` と上の 3 つの手順)、形の読めない share の行 → 未確認 / Colima の login の常駐の登録 → どちらでも item / 保管の directory が無い → `mkdir -p` と `chmod 700` の action、0700 でない → `chmod 700` の action、一覧できない → 未確認、file が無い → item、ある → 数・大きさ・最後に書いた時刻の item(中身は読まない。`du` が失敗したら大きさは未確認。数えるのは `*.jsonl.zst`(回した `*.jsonl-*.zst` も)と、#527 より前の `*.jsonl`・`*.jsonl.gz` で、前の 2 つは数を分けて出す。zstd の file は先頭の 4 byte だけを読み、zstd の frame の magic で始まらない file → 名前を並べた action(`stop` → `mkdir -p <保管>/unreadable` → file ごとの `mv` → `up -d`。#529)、4 byte に満たない file は判定しない、読めない file → 未確認)。`docker-compose up` を手順に持つ action は section の最後に出す(mount と権限の手順が先に並ぶ)。答えが取れない・読めないときは「未確認」で、ok にしない。非 active profile では「not managed」の ok で、何も実行しない(#514 / #517)。
 - CI runner VM(report-only): `ci-runner-vm` module が active な profile で managed `~/.colima/ci/colima.yaml` の presence(無ければ `mkdir -p ~/.colima` → `chezmoi apply` の action で、ほかは見ない)。file があれば、`colima list --json` で profile `ci` の状態を読み、未作成・停止は item、ほかの状態は warn。動いている VM では、`colima ssh --profile ci --` で mount の一覧(virtiofs・9p・sshfs の行が 1 つでもあれば、stop → apply → `--save-config=false` の start の action。root の file system の行が無ければ未確認)、default route(ちょうど 1 つでなければ未確認)、`sudo -n nft list table inet dotfiles_ci_guard`(file の script が書く table と行ごとに同じで、落とす address が今の gateway でなければ同じ action)を読む。値は出さず、読めないときは未確認で ok にしない(#656)。
 - CI runner autostart(report-only): `ci-runner-autostart` module が active な profile で、managed の plist `~/Library/LaunchAgents/local.dotfiles.ci-runner.plist` と wrapper `~/.config/dotfiles/ci-runner-autostart` の presence(無い・wrapper が実行できなければ `chezmoi apply` の action で、job は問い合わせない)、ci-runner-vm module が無ければ warn、runner の本体(`~/.claude/agent-tools/scripts/personal-ci-runner`)が無ければ warn、runner の設定 `~/.config/agent-tools/ci-runner.json` の presence(無ければ item、regular file でない・dir を辿れなければ warn。中身は読まない)。2 つの file があれば `launchctl print gui/<uid>/local.dotfiles.ci-runner` で job の状態を読み、running は ok、exit 113 は item(次の login で読む。今すぐなら bootstrap)、loaded で running でなければ warn(最後の exit code と log の場所)、ほかの失敗・答えない・state の行が無ければ未確認。module の無い profile に plist が残っていれば bootout と `rm -i` の action(#656)。
+- Codex managed requirements(report-only): `codex-requirements` module が active な profile で、人が sudo で置く `/etc/codex/requirements.toml` と置き場の directory の種類・持ち主(root)・mode(group と other が書けない)と、repo の `system/codex/requirements.toml` との byte の一致(中身は出さない)。無い・違うときは install の action、root の持ち物でない・書ける・file でないときは warn、確かめられないときは未確認の warn。module の無い profile では、file があれば「Codex は読み続ける」の item(#641)。
 - Codex review / worker profiles(report-only): `codexReviewEffort` / `codexWorkerEffort` が配る
   `~/.codex/agent-tools-{review,worker}.config.toml` の **presence のみ**(中身は config 値なので出さない)。
   codex-settings が active な profile では、値があるのに file が無い / `off` なのに file が残る(agent-tools は読み続ける)を
@@ -1257,6 +1258,16 @@ herdr-config module(#261)を検証する。personal で `~/.config/herdr/config.
 directory 0755 であること(既存 host の初回 apply で権限を変えない。apply した file の mode は apply する process の umask に従うので、
 test は umask 022 に固定して確かめる。#332 F38)、隣に置いた `session.json` と log が apply で
 変わらないこと(herdr の実行時状態には触れない)。chezmoi と yq が必要(render job)。実 home には触れない。
+
+## test-codex-requirements.sh
+
+codex-requirements module(#641)を、doctor を走らせず、`/etc` に触れずに検証する。repo の `system/codex/requirements.toml` が
+`~/.ssh` と `~/.aws`(directory とその下の `/**`)の `deny_read` だけを持ち(key を sort した JSON で比べる)、1 行目に
+managed-by の header があること。module が paths を持たず、personal の profile だけが並べること。`codex_requirements_state` の
+判定を決まった入力で(無い・確かめられない・link や file でない・root の持ち物でない・group か other が書ける・byte が違う・ok。
+持ち主や mode の形が崩れた値は ok にしない)、`path_facts` を fixture の file・directory・link・無い path・入れない
+directory の下の path で確かめる(root では最後を skip)。判定の変異(root の判定・書き込みの判定を外す、比べられないときを
+ok にする、link を file と読む)で落ちることを確かめてある。
 
 ## test-otel-backend.sh
 

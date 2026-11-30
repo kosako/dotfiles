@@ -1,0 +1,21 @@
+# Managed by kosako/dotfiles (codex-requirements module, #641). chezmoi does
+# not apply it (/etc is outside $HOME): a person installs it with sudo,
+#   sudo mkdir -p /etc/codex
+#   sudo install -m 0644 -o root -g wheel system/codex/requirements.toml /etc/codex/requirements.toml
+# and removes it with
+#   sudo rm /etc/codex/requirements.toml && sudo rmdir /etc/codex
+# Codex's managed requirements layer (beta): every Codex on this Mac reads
+# it, and neither the user's config nor --ignore-user-config weakens it.
+# The paths below are unreadable to the commands Codex runs in its sandbox
+# (Seatbelt on macOS); an approved escalation runs outside the sandbox.
+# Both each directory and everything under it are listed: with permission
+# profiles, a glob alone left the directory listable, and an exact path
+# alone did not stop reads under :workspace (Codex 0.171.0). See
+# docs/ai-environment-boundary.md.
+[permissions.filesystem]
+deny_read = [
+  "~/.ssh",
+  "~/.ssh/**",
+  "~/.aws",
+  "~/.aws/**",
+]
