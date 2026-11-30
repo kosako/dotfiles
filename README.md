@@ -224,6 +224,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [git-identity.md](docs/git-identity.md) — Git identity の分離と SSH 署名。
     - [git-ignore.md](docs/git-ignore.md) — AI agent の local-only file を除外する global gitignore。
     - [herdr-config.md](docs/herdr-config.md) — herdr の config(UI の設定と OS 通知の配信先)。
+    - [streamdeck.md](docs/streamdeck.md) — Stream Deck のキーの配置と、入れ方・戻し方(プロファイルは暗号化バックアップが持つ)。
     - [agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md) — agent-tools の残量の読み取り口の設定(`usage-reader.json`)。
     - [otel-backend.md](docs/otel-backend.md) — local の OpenTelemetry backend(container runtime の初回の手順と compose file)。
     - [ci-runner-vm.md](docs/ci-runner-vm.md) — CI の self-hosted runner 用の Colima の profile `ci`(初回の手順と、host の loopback を塞ぐ規則)。

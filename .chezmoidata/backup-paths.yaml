@@ -58,6 +58,12 @@ backup_paths:
   # server, so it stays out of the public repo; the encrypted archive carries
   # it. Absent => no telemetry settings, nothing is sent.
   - { path: .config/dotfiles/claude-telemetry.local, type: file, category: ai-tools }
+  # Stream Deck profiles (#661): the key layout and the app's actions. The
+  # layout is documented in docs/streamdeck.md and set up by hand in the
+  # Stream Deck app; the profile files also carry the device's identifier
+  # (a serial-like value), so they stay out of the public repo and the
+  # encrypted archive carries them. Quit the Stream Deck app before a restore.
+  - { path: Library/Application Support/com.elgato.StreamDeck/ProfilesV3, type: dir, category: streamdeck }
   # Claude Code local allow (#538): WebFetch(domain:<host>) rules the managed
   # ~/.claude/settings.json adds to permissions.allow at apply time. The
   # hosts stay out of the public repo; the encrypted archive carries them.
