@@ -20,6 +20,7 @@ profiles:
       - gui-apps
       - update-policy
       - ai-policy
+      - codex-requirements
       - claude-settings
       - codex-settings
       # #234: managed OpenCode permission floor (~/.config/opencode/opencode.json).

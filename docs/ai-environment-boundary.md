@@ -136,6 +136,58 @@ enableAiTools: false
 `enableAiPolicy=true` は policy document と report-only check(doctor の AI policy / agent-tools section)を有効にする。また `codex-settings` module が active な profile(personal)では、managed な Codex 承認 rules baseline `~/.codex/rules/default.rules` の render もこの capability で gate する(#139。template 自己 gate のため、false にすると空 render になり、apply 済みの file も次の `chezmoi apply` で削除される)。
 `enableAiTools` は roadmap 上の placeholder(`implemented: false`)で、現在は何も駆動しない(true にすると doctor が未実装を warn し、work / client / agent では policy 違反)。AI tool を install するか、harness 設定を置くかはこの capability では決まらず、上記の catalog と module で決まる。AI asset の sync は AI skills / agents project の責務で、dotfiles は行わない。
 
+## Codex の managed requirements(`codex-requirements` module、#641)
+
+Codex の rules(prefix_rule)は token ごとの固定の値で比べ、path の wildcard を書けない。そのため rules だけでは、
+Codex が shell で `~/.ssh` と `~/.aws` の下の file を読むことを止められない(#640、[ai-policy](ai-policy.md))。personal の
+Mac では、Codex の管理者の層の設定 `/etc/codex/requirements.toml`(managed requirements、beta)の
+`[permissions.filesystem] deny_read` で、この 2 つの directory を、Codex が sandbox の中で走らせる command から読めなくする。
+
+- 正本は repo の `system/codex/requirements.toml`。`/etc` は `$HOME` の外なので chezmoi は置かず、人が sudo で置く。
+
+  ```sh
+  sudo mkdir -p /etc/codex
+  sudo install -m 0644 -o root -g wheel ~/dotfiles/system/codex/requirements.toml /etc/codex/requirements.toml
+  ```
+
+  外すときは `sudo rm /etc/codex/requirements.toml && sudo rmdir /etc/codex`。repo の file を変えたら、同じ install で
+  置き直す。`!` を付けて agent の session から走らせた sudo は password を聞けないので、自分の端末で実行する。
+- `mkdir -p` は既にある directory の持ち主と mode を直さない。doctor が「root の持ち物でない」「書ける」と言ったときは、
+  次で直す(doctor の action と同じ)。
+
+  ```sh
+  sudo chown root:wheel /etc/codex /etc/codex/requirements.toml && sudo chmod 0755 /etc/codex && sudo chmod 0644 /etc/codex/requirements.toml
+  ```
+
+  path に file でないもの(link・directory など)があると doctor は「file でない」と言う。何があるかを確かめて消してから、
+  上の install で置く。
+- 効く範囲: この Mac のすべての Codex(CLI・ChatGPT の app の Codex・app-server)が、sandbox の中で走らせる command。
+  利用者の `config.toml` や `--ignore-user-config` では弱められず、agent-tools の review と worker の起動にも効く。
+  本人が使う Codex も、その path を読めなくなる。
+- 効かない範囲: 承認して sandbox の外で走らせた command(escalation)、Codex 以外の agent(Claude と OpenCode は
+  それぞれの deny。下の「GitHub injection 防御の射程と限界」と [ai-policy](ai-policy.md))、人のターミナル。
+- 副作用: Codex の docs によれば、`deny_read` があると Codex は full-access を拒み、実行を read-only か workspace の
+  sandbox に保つ。この Mac には full-access を使う設定や script は無かった(2026-11-30 に確かめた)。
+- 書き方: directory そのものと、その下(`/**`)の両方を書く。permission profile で測ったとき、glob だけでは
+  directory の一覧が残り、`:workspace` を継承した profile に path そのものだけを書いても読み取りが止まらなかった
+  (Codex 0.171.0)。
+- 実測(2026-11-30、Codex 0.171.0、試しの file を置いた後。deny_read の 4 つの path は今の file と同じ):
+  - review の形(`codex exec --ignore-user-config --ignore-rules -s read-only`): model に中身を見せない script の中で、
+    `~/.ssh/config` の読み取りは失敗し、`~/.zshrc` は読めた。path を command に書くと、Codex は実行の前に拒んだ。
+  - worker の形(同じ flag で `-s workspace-write`): `~/.ssh` の file と `~/.aws` の一覧は読めず、`~/.zshrc` は読め、
+    作業の directory に書けた。
+  - 普段の形(`~/.codex/config.toml` の `sandbox_mode = "workspace-write"`): `~/.ssh` の file は読めず、`~/.zshrc` は
+    読め、作業の directory に書けた。
+  - `codex sandbox` の subcommand は、同じ設定で作業の directory に書けなかった。`codex exec` は書けるので、file を
+    置く前の同じ形は測っておらず、この file との関係は確かめていない。
+- これは sandbox(Seatbelt)での拒否で、command の文字列の steering ではない。それでも hard な隔離の全部ではなく
+  (escalation、ほかの agent、sandbox の外の process)、上の「基本方針」の整理は変わらない。
+- doctor の「Codex managed requirements」の節が、file と置き場の directory の種類・持ち主(root)・mode(group と
+  other が書けない)と、repo の file との byte の一致を確かめる。中身は出さない。比べるのは、file と directory が
+  link でない通常の file と directory のときだけ(link を辿らず、FIFO で止まらない)。無い・違うときは install の
+  action、root の持ち物でない・書けるときは上の chown と chmod の action、file でないときは warn、比べられないときは
+  未確認の warn。module の無い profile(work)では item。
+
 ## Claude Code sandbox の射程と限界(`enforceAiSandbox`)
 
 `enforceAiSandbox` capability は、managed な `~/.claude/settings.json` に Claude Code の native

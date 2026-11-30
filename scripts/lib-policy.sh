@@ -368,6 +368,120 @@ file_mode() {
   fi
 }
 
+# stat owner (numeric uid) portably, like file_mode.
+file_owner_uid() {
+  if [[ "$(uname)" == "Darwin" ]]; then
+    stat -f '%u' "$1"
+  else
+    stat -c '%u' "$1"
+  fi
+}
+
+# path_facts PATH — what codex_requirements_state takes for one path:
+# "absent" (absence confirmed), "unknown" (neither there nor confirmed
+# absent, or owner / mode unreadable), or "<kind> <uid> <mode>" with kind
+# link (checked first: a link is never followed), file, dir or other.
+path_facts() {
+  local path="$1" kind uid mode
+  if [[ -L "$path" ]]; then
+    kind="link"
+  elif [[ -f "$path" ]]; then
+    kind="file"
+  elif [[ -d "$path" ]]; then
+    kind="dir"
+  elif [[ -e "$path" ]]; then
+    kind="other"
+  elif absence_confirmed "$path"; then
+    printf 'absent\n'
+    return 0
+  else
+    printf 'unknown\n'
+    return 0
+  fi
+  uid="$(file_owner_uid "$path" 2>/dev/null)" || uid=""
+  mode="$(file_mode "$path" 2>/dev/null)" || mode=""
+  if [[ -z "$uid" || -z "$mode" ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  printf '%s %s %s\n' "$kind" "$uid" "$mode"
+}
+# requirements_bytes_same FILE_FACTS DIR_FACTS FILE SRC — the SAME that
+# codex_requirements_state takes: 1 when FILE's bytes equal SRC's, 0 when
+# they differ, "unknown" otherwise. FILE is compared only when its facts
+# (path_facts) say a regular file in a directory, neither a link, and SRC is
+# a regular file that is not a link: a link would be followed and a FIFO
+# would block cmp. cmp exits 1 on a difference and 2 on an error (an
+# unreadable file); only 1 is a difference.
+requirements_bytes_same() {
+  local file_facts="$1" dir_facts="$2" file="$3" src="$4" rc=0
+  if [[ "$file_facts" != "file "* || "$dir_facts" != "dir "* || ! -f "$src" || -L "$src" ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  cmp -s "$file" "$src" </dev/null 2>/dev/null || rc=$?
+  case "$rc" in
+    0) printf '1\n' ;;
+    1) printf '0\n' ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# codex_requirements_state FILE DIR SAME — the judgment of doctor's "Codex
+# managed requirements" section (#641) on collected facts; doctor collects
+# them for /etc/codex/requirements.toml and its directory. FILE and DIR are
+# each "absent", "unknown" (could not tell), or "<kind> <uid> <mode>" with
+# kind file / dir / link / other, the numeric owner and the octal mode. SAME
+# is 1 when the file's bytes equal the repo's system/codex/requirements.toml,
+# 0 when they differ, and "unknown" when either could not be read. Codex
+# reads the file from a root-owned place so that the user cannot weaken it,
+# so a file or directory that someone other than root can change counts
+# against it. Prints one state:
+#   missing        no file (directory or not)
+#   unchecked      the file or its directory could not be looked at, or the
+#                  bytes could not be compared
+#   not-regular    the path is a link, a directory or anything but a file
+#   not-root       the file or the directory is not owned by root (uid 0)
+#   writable       the file or the directory is writable by group or others
+#   differs        the bytes differ from the repo's file
+#   ok             a root-owned file, unwritable by others, in a root-owned
+#                  directory unwritable by others, with the repo's bytes
+codex_requirements_state() {
+  local file="$1" dir="$2" same="$3" kind uid mode dkind duid dmode
+  if [[ "$file" == absent ]]; then
+    printf 'missing\n'
+    return 0
+  fi
+  if [[ "$file" == unknown || "$dir" == unknown || "$dir" == absent ]]; then
+    printf 'unchecked\n'
+    return 0
+  fi
+  read -r kind uid mode <<< "$file"
+  read -r dkind duid dmode <<< "$dir"
+  if [[ ! "$uid" =~ ^[0-9]+$ || ! "$mode" =~ ^[0-7]{3,4}$ || ! "$duid" =~ ^[0-9]+$ || ! "$dmode" =~ ^[0-7]{3,4}$ ]]; then
+    printf 'unchecked\n'
+    return 0
+  fi
+  if [[ "$kind" != file || "$dkind" != dir ]]; then
+    printf 'not-regular\n'
+    return 0
+  fi
+  if [[ "$uid" != 0 || "$duid" != 0 ]]; then
+    printf 'not-root\n'
+    return 0
+  fi
+  # The group and other write bits (the last two digits of the mode).
+  if (( (8#$mode & 8#022) != 0 || (8#$dmode & 8#022) != 0 )); then
+    printf 'writable\n'
+    return 0
+  fi
+  case "$same" in
+    1) printf 'ok\n' ;;
+    0) printf 'differs\n' ;;
+    *) printf 'unchecked\n' ;;
+  esac
+}
+
 # absence_confirmed PATH — whether PATH is absent for certain, for a caller
 # that saw nothing there. [[ -e ]] / [[ -L ]] are false for a path under a
 # directory without search permission too, and that file may exist (#414).
