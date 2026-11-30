@@ -143,7 +143,9 @@ app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作って�
   どちらも、出力の絶対 path をそのまま入れる。設定欄が `~` を展開するかは確かめていないので、`~` で始まる形は使わない。
 
 - 確かめ方: herdr のペインの中で、`herdr tab list` と `herdr pane list` の数と `focused`、`herdr pane layout --pane <id>` の
-  `zoomed` を見ながら押す。New Tab で作ったタブの中で試し、最後に Close Tab で閉じると、今のタブは変わらない。
+  `zoomed` を見ながら押す。New Tab で作ったタブの中で試し、最後に Close Tab で閉じると、今のタブは変わらない。Next Tab・
+  Previous Tab で移った後は、作ったタブに戻り、`herdr tab list` でそのタブが `focused` なのを確かめてから Close Tab を押す
+  (Close Tab はフォーカスのあるタブを閉じるので、元からあるタブを閉じうる)。
   2026-11-30 に、普段の session で 10 のアクションをこの表のとおり確かめた。
 
   | アクション | 見ること |
@@ -152,8 +154,8 @@ app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作って�
   | Close Pane(長押し) | フォーカスのあるペインが閉じ、数が戻る |
   | New Tab | タブが 1 つ増え、新しいタブに移る |
   | Close Tab(長押し) | フォーカスのあるタブが閉じ、中のペインも消える |
-  | Next Tab・Previous Tab | workspace のタブの並びで次・前に移る(端では回り込む) |
-  | Next Pane・Previous Pane | タブのペインの並びで次・前に移る(端では回り込む。ペインが 3 つ以上あると向きを見分けられる) |
+  | Next Tab・Previous Tab | workspace のタブの並びで次・前に移る(末尾の次は先頭、先頭の前は末尾。どちらも確かめた) |
+  | Next Pane・Previous Pane | タブのペインの並びで次・前に移る(ペインが 3 つ以上あると向きを見分けられる。確かめたのは真ん中のペインからの移動だけ) |
   | Zoom | `zoomed` が true になり、もう一度押すと false に戻る |
 
   名前を変える 3 つのキーは Hotkey なので、plugin の設定を通らない。押して herdr の入力欄が開くことを目で見る。
