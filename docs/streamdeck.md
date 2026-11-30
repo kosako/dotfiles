@@ -82,29 +82,42 @@ app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作って�
 
 ## 戻し方
 
-どの場合も、app を終了してから、今の `ProfilesV3` を退避して入れ替える。`cp` で上書きすると、後から増えた file が残るため。
+どの場合も、app を終了してから行う。戻す元を確かめ、`ProfilesV3.incoming` に写して確かめた後で、今の `ProfilesV3` と
+入れ替える。途中で止まっても、入れ替えの直前までは今の `ProfilesV3` が残る(`cp` で上書きしないのは、後から増えた file が
+残るため)。止まったときは `ProfilesV3.incoming` を消してからやり直す。`SD` は上の「入れ方」と同じ。
 
-- 変える前の写しに戻す(上の 2. の写し):
+- 変える前の写しに戻す(上の 2. の写し。新しい shell では `$before` が無いので、写しの directory の名前を書く):
 
   ```sh
-  mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"
-  cp -Rp "$before" "$SD/ProfilesV3"
+  src="$SD/ProfilesV3.before-<日時>"
+  [ -d "$src" ] \
+    && cp -Rp "$src" "$SD/ProfilesV3.incoming" \
+    && diff -r "$src" "$SD/ProfilesV3.incoming" \
+    && { [ ! -e "$SD/ProfilesV3" ] || mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"; } \
+    && mv "$SD/ProfilesV3.incoming" "$SD/ProfilesV3" \
+    && echo restored
   ```
 
 - 暗号化バックアップから戻す(新しい Mac、写しが無いとき): `private-backup.sh restore --apply` は archive の中の file を
-  全部戻すので、`$HOME` には戻さない。0700 の一時 directory に戻し、`ProfilesV3` だけを写してから、一時 directory を消す。
-  一時 directory には、ほかの file(`~/.codex/config.toml` などの中身)も入るので、すぐ消す。
+  全部戻すので、`$HOME` には戻さない。0700 の一時 directory に戻し、`ProfilesV3` だけを写す。一時 directory には、ほかの
+  file(`~/.codex/config.toml` などの中身)も入るので、成否に関わらず最後の行で消す。`<archive>` と `<cmd>` は
+  [private-backup](private-backup.md) の restore の手順のとおり。
 
   ```sh
-  tmp="$(mktemp -d)"   # 0700
-  ./scripts/private-backup.sh restore --in <archive> --identity-command '<cmd>' --apply --target-home "$tmp"
-  mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"
-  cp -Rp "$tmp/Library/Application Support/com.elgato.StreamDeck/ProfilesV3" "$SD/ProfilesV3"
-  rm -rf "$tmp"
+  tmp="$(mktemp -d)" \
+    && ./scripts/private-backup.sh restore --in <archive> --identity-command '<cmd>' --apply --target-home "$tmp" \
+    && src="$tmp/Library/Application Support/com.elgato.StreamDeck/ProfilesV3" \
+    && [ -d "$src" ] \
+    && cp -Rp "$src" "$SD/ProfilesV3.incoming" \
+    && { [ ! -e "$SD/ProfilesV3" ] || mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"; } \
+    && mv "$SD/ProfilesV3.incoming" "$SD/ProfilesV3" \
+    && echo restored
+  [ -n "${tmp:-}" ] && rm -rf "$tmp"
   ```
 
-  `<archive>` と `<cmd>` は [private-backup](private-backup.md) の restore の手順のとおり。
-- 戻した後に app を起動し、ページ 1 の配置を見る。退避した `ProfilesV3.replaced-*` は、確かめてから消す。
+- `restored` が出たら app を起動し、ページ 1 の配置を見る。退避した `ProfilesV3.replaced-*` は、確かめてから消す。
+- 2 つの手順は、偽の directory で zsh と bash の両方で確かめた(戻す元が無い・restore が失敗するときは、今の
+  `ProfilesV3` が残り、一時 directory は消える)。
 - 機器の識別子がプロファイルに入っているので、別の Stream Deck では app が別のプロファイルとして扱うことがある。
 
 ## plugin
