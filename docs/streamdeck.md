@@ -9,7 +9,7 @@ plugin の kosako/herdr-streamdeck が持ち、アプリのランチャー・キ
 | 対象 | 持ち主 | 入れ方 |
 | --- | --- | --- |
 | キーの配置(この文書) | dotfiles | Stream Deck の app で手で入れる(下の「入れ方」) |
-| プロファイルの写し(`~/Library/Application Support/com.elgato.StreamDeck/ProfilesV3`) | dotfiles の暗号化バックアップ([private-backup](private-backup.md)) | `private-backup.sh restore`(下の「戻し方」) |
+| プロファイルの写し(`~/Library/Application Support/com.elgato.StreamDeck/ProfilesV3`) | dotfiles の暗号化バックアップ([private-backup](private-backup.md)) | 一時 directory に restore して `ProfilesV3` だけを写す(下の「戻し方」) |
 | herdr のアクション(10 個) | kosako/herdr-streamdeck の plugin | plugin を入れる(下の「plugin」) |
 | plugin の設定(`herdrPath`・`socketPath`) | Stream Deck の app(app の中に保存され、file として管理できない) | アクションの設定画面で手で入れる |
 
@@ -60,19 +60,52 @@ Stream Deck の標準の Multi Action で、2 つの Hotkey を順に並べる(�
 
 ## 入れ方
 
-1. 変える前に、Stream Deck の app にバックアップを作らせる。app は変更のたびに
-   `~/Library/Application Support/com.elgato.StreamDeck/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作るので、
-   直近の file があることを確かめる。
-2. 上の「配置」と「名前を変えるキー」のとおりに、app でキーを置く。
-3. 入れた後に、暗号化バックアップを取り直す([private-backup](private-backup.md) の backup の手順)。
+`SD` は `~/Library/Application Support/com.elgato.StreamDeck` を指す(下の command は zsh か bash で、この変数を先に置く)。
+
+```sh
+SD="$HOME/Library/Application Support/com.elgato.StreamDeck"
+```
+
+1. Stream Deck の app を終了する。
+2. 変える前のプロファイルを、日付つきの directory に写す。写せたことを `diff -r` で確かめる(何も出なければ同じ)。
+
+   ```sh
+   before="$SD/ProfilesV3.before-$(date +%Y%m%d-%H%M%S)"
+   cp -Rp "$SD/ProfilesV3" "$before" && diff -r "$SD/ProfilesV3" "$before" && echo copied
+   ```
+
+3. app を起動し、上の「配置」と「名前を変えるキー」のとおりにキーを置く。
+4. 入れた後に、暗号化バックアップを取り直す([private-backup](private-backup.md) の backup の手順)。
+
+app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作っている(2026-11 に 7 つあった)。ただ、どの変更で作る
+かは確かめていないので、変える前の状態は上の 2. の写しで持つ。
 
 ## 戻し方
 
-- 直前の状態に戻す: Stream Deck の app のバックアップ(`BackupV3` の `.streamDeckProfilesBackup`)を、app から復元する。
-- 新しい Mac に入れる・app のバックアップが無い: 暗号化バックアップから `ProfilesV3` を戻す。app を終了してから
-  [private-backup](private-backup.md) の restore の手順で戻す(既定は dry-run で、`--apply` で書く。既にある file は
-  退避される)。
-  機器の識別子がプロファイルに入っているので、別の Stream Deck では app が別のプロファイルとして扱うことがある。
+どの場合も、app を終了してから、今の `ProfilesV3` を退避して入れ替える。`cp` で上書きすると、後から増えた file が残るため。
+
+- 変える前の写しに戻す(上の 2. の写し):
+
+  ```sh
+  mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"
+  cp -Rp "$before" "$SD/ProfilesV3"
+  ```
+
+- 暗号化バックアップから戻す(新しい Mac、写しが無いとき): `private-backup.sh restore --apply` は archive の中の file を
+  全部戻すので、`$HOME` には戻さない。0700 の一時 directory に戻し、`ProfilesV3` だけを写してから、一時 directory を消す。
+  一時 directory には、ほかの file(`~/.codex/config.toml` などの中身)も入るので、すぐ消す。
+
+  ```sh
+  tmp="$(mktemp -d)"   # 0700
+  ./scripts/private-backup.sh restore --in <archive> --identity-command '<cmd>' --apply --target-home "$tmp"
+  mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"
+  cp -Rp "$tmp/Library/Application Support/com.elgato.StreamDeck/ProfilesV3" "$SD/ProfilesV3"
+  rm -rf "$tmp"
+  ```
+
+  `<archive>` と `<cmd>` は [private-backup](private-backup.md) の restore の手順のとおり。
+- 戻した後に app を起動し、ページ 1 の配置を見る。退避した `ProfilesV3.replaced-*` は、確かめてから消す。
+- 機器の識別子がプロファイルに入っているので、別の Stream Deck では app が別のプロファイルとして扱うことがある。
 
 ## plugin
 
