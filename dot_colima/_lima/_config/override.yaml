@@ -1,0 +1,17 @@
+# Managed by chezmoi from kosako/dotfiles (otel-backend module, #658).
+# Lima's global override for every Colima VM (LIMA_HOME is ~/.colima/_lima),
+# read at each VM start, so a change takes effect at the next start
+# (colima stop, then colima start). Its portForwards come before each VM's
+# own rules, and the first rule that matches decides. This one keeps the
+# VM's DNS server (dnsmasq, port 53) off the host: without it Lima forwards
+# the VM's 127.0.0.1:53, and since 53 is a privileged port it listens on the
+# host's every interface (*:53) and closes non-loopback peers itself.
+# guestIP is left out: its default, 127.0.0.1, also matches the bind
+# addresses 0.0.0.0, :: and ::1 (a rule with guestIP 0.0.0.0 did not match
+# 127.0.0.1:53). Measured on Colima 0.10.3 / Lima 2.3.0 with a disposable
+# profile (docs/otel-backend.md): with this rule the VM's 53 is not
+# forwarded, and a port the VM opens on 127.0.0.1 still is.
+portForwards:
+  - guestPort: 53
+    proto: any
+    ignore: true

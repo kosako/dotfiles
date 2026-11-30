@@ -118,6 +118,23 @@ elif [[ -e "$herdr_config" ]]; then
   item "exists: $herdr_config — not managed for profile $profile (left as-is)"
 fi
 
+section "Lima override (apply impact)"
+# When otel-backend is active (#658), apply places Lima's global override
+# ~/.colima/_lima/_config/override.yaml (the rule that keeps a VM's port 53
+# off the host). Lima reads one override file for every Colima VM, so an
+# existing one (other overrides of one's own) is replaced: diff first.
+# Existence only; the file is never read here. See docs/otel-backend.md.
+lima_override="$HOME/.colima/_lima/_config/override.yaml"
+if module_active_for_profile "$profile" otel-backend; then
+  if [[ -e "$lima_override" || -L "$lima_override" ]]; then
+    warn "exists: $lima_override — apply (otel-backend) replaces it; Lima reads this one override for every Colima VM, so diff first and fold other overrides into the managed file (see docs/otel-backend.md)"
+  else
+    ok "absent: $lima_override (apply creates the managed Lima override)"
+  fi
+elif [[ -e "$lima_override" || -L "$lima_override" ]]; then
+  item "exists: $lima_override — not managed for profile $profile (left as-is)"
+fi
+
 section "CI runner VM (apply impact)"
 # When ci-runner-vm is active (#656), apply replaces ~/.colima/ci/colima.yaml
 # (the Colima profile `ci`) with the managed version. Colima reads that one
