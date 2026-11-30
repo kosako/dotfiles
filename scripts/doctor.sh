@@ -3884,24 +3884,19 @@ section "Codex managed requirements (report-only)"
 # place it): Codex's managed requirements, whose deny_read keeps ~/.ssh and
 # ~/.aws unreadable to the commands Codex runs in its sandbox. The facts of
 # the file and its directory (kind, owner, mode) come from path_facts and the
-# judgment from codex_requirements_state, both in lib-policy.sh and tested on
-# fixtures (test-codex-requirements.sh); the byte compare with the repo's
-# file is here. The contents are never shown.
+# judgment from codex_requirements_state, and the byte compare with the
+# repo's file from requirements_bytes_same, all in lib-policy.sh and tested
+# on fixtures (test-codex-requirements.sh). The contents are never shown.
 codex_req_src="$DOTFILES_ROOT/system/codex/requirements.toml"
 codex_req_dir="/etc/codex"
 codex_req_file="$codex_req_dir/requirements.toml"
-codex_req_install="sudo mkdir -p $codex_req_dir && sudo install -m 0644 -o root -g wheel $(display_safe "$codex_req_src") $codex_req_file"
+codex_req_install="sudo mkdir -p $codex_req_dir && sudo install -m 0644 -o root -g wheel $(shell_quote_safe "$codex_req_src") $codex_req_file"
+codex_req_repair="sudo chown root:wheel $codex_req_dir $codex_req_file && sudo chmod 0755 $codex_req_dir && sudo chmod 0644 $codex_req_file"
 codex_req_file_facts="$(path_facts "$codex_req_file")"
 if module_active_for_profile "$profile" codex-requirements; then
-  codex_req_same=unknown
-  if [[ -r "$codex_req_file" && -r "$codex_req_src" ]]; then
-    if cmp -s "$codex_req_file" "$codex_req_src" 2>/dev/null; then
-      codex_req_same=1
-    elif [[ -f "$codex_req_file" && -f "$codex_req_src" ]]; then
-      codex_req_same=0
-    fi
-  fi
-  codex_req_state="$(codex_requirements_state "$codex_req_file_facts" "$(path_facts "$codex_req_dir")" "$codex_req_same")"
+  codex_req_dir_facts="$(path_facts "$codex_req_dir")"
+  codex_req_same="$(requirements_bytes_same "$codex_req_file_facts" "$codex_req_dir_facts" "$codex_req_file" "$codex_req_src")"
+  codex_req_state="$(codex_requirements_state "$codex_req_file_facts" "$codex_req_dir_facts" "$codex_req_same")"
   case "$codex_req_state" in
     ok)
       ok "Codex managed requirements: $codex_req_file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh and ~/.aws from Codex's sandboxed commands)" ;;
@@ -3912,11 +3907,13 @@ if module_active_for_profile "$profile" codex-requirements; then
       action "Codex managed requirements differ from the repo: $codex_req_file is not the repo's system/codex/requirements.toml (contents not shown; diff them, then reinstall)" \
         "\$ $codex_req_install" ;;
     not-regular)
-      warn "Codex managed requirements not checked as installed: $codex_req_file is not a regular file in a directory (a link or anything else; reinstall it as a file)" ;;
+      warn "Codex managed requirements not checked as installed: $codex_req_file is not a regular file in a directory (a link or anything else). Look at what is there, remove it, then install (docs/ai-environment-boundary.md)" ;;
     not-root)
-      warn "Codex managed requirements can be weakened: $codex_req_file or $codex_req_dir is not owned by root, so the user can change what Codex enforces (reinstall with the command in docs/ai-environment-boundary.md)" ;;
+      action "Codex managed requirements can be weakened: $codex_req_file or $codex_req_dir is not owned by root, so someone other than root can change what Codex enforces" \
+        "\$ $codex_req_repair" ;;
     writable)
-      warn "Codex managed requirements can be weakened: $codex_req_file or $codex_req_dir is writable by group or others (reinstall with mode 0644 in a 0755 directory)" ;;
+      action "Codex managed requirements can be weakened: $codex_req_file or $codex_req_dir is writable by group or others" \
+        "\$ $codex_req_repair" ;;
     *)
       warn "Codex managed requirements not checked: $codex_req_file or its directory could not be looked at, or its bytes could not be compared with the repo's file" ;;
   esac

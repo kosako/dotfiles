@@ -132,6 +132,43 @@ else
   ok "test skipped: running as root, a mode-000 directory can be entered"
 fi
 
+section "unit: requirements_bytes_same on fixtures (#641)"
+printf 'x\n' > "$fixture/src"
+printf 'x\n' > "$fixture/same"
+printf 'y\n' > "$fixture/other"
+mkfifo "$fixture/fifo"
+ln -s "$fixture/same" "$fixture/same-link"
+# check_same NAME WANT FILE (the facts come from path_facts, as in doctor)
+check_same() {
+  local name="$1" want="$2" file="$3" actual
+  actual="$(requirements_bytes_same "$(path_facts "$file")" "$(path_facts "$fixture")" "$file" "$fixture/src")"
+  if [[ "$actual" == "$want" ]]; then
+    ok "test passed: $name"
+  else
+    fail "test failed: $name (got: $actual, want: $want)"
+    status=1
+  fi
+}
+check_same "the same bytes" 1 "$fixture/same"
+check_same "different bytes" 0 "$fixture/other"
+check_same "a link to the same bytes is not followed" unknown "$fixture/same-link"
+check_same "a FIFO is not read (cmp would block)" unknown "$fixture/fifo"
+check_same "a missing file" unknown "$fixture/none"
+if [[ "$(id -u)" -ne 0 ]]; then
+  printf 'x\n' > "$fixture/unreadable"
+  chmod 000 "$fixture/unreadable"
+  check_same "an unreadable file is unknown (cmp exits 2), never different" unknown "$fixture/unreadable"
+  chmod 644 "$fixture/unreadable"
+else
+  ok "test skipped: running as root, a mode-000 file can be read"
+fi
+if [[ "$(requirements_bytes_same "$(path_facts "$fixture/same")" "$(path_facts "$fixture")" "$fixture/same" "$fixture/same-link")" == unknown ]]; then
+  ok "test passed: a link as the repo's file is not compared"
+else
+  fail "test failed: a link as the repo's file must not be compared"
+  status=1
+fi
+
 if [[ "$status" -eq 0 ]]; then
   ok "codex-requirements tests passed"
 fi

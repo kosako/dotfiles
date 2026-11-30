@@ -406,6 +406,27 @@ path_facts() {
   fi
   printf '%s %s %s\n' "$kind" "$uid" "$mode"
 }
+# requirements_bytes_same FILE_FACTS DIR_FACTS FILE SRC — the SAME that
+# codex_requirements_state takes: 1 when FILE's bytes equal SRC's, 0 when
+# they differ, "unknown" otherwise. FILE is compared only when its facts
+# (path_facts) say a regular file in a directory, neither a link, and SRC is
+# a regular file that is not a link: a link would be followed and a FIFO
+# would block cmp. cmp exits 1 on a difference and 2 on an error (an
+# unreadable file); only 1 is a difference.
+requirements_bytes_same() {
+  local file_facts="$1" dir_facts="$2" file="$3" src="$4" rc=0
+  if [[ "$file_facts" != "file "* || "$dir_facts" != "dir "* || ! -f "$src" || -L "$src" ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  cmp -s "$file" "$src" </dev/null 2>/dev/null || rc=$?
+  case "$rc" in
+    0) printf '1\n' ;;
+    1) printf '0\n' ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
 # codex_requirements_state FILE DIR SAME — the judgment of doctor's "Codex
 # managed requirements" section (#641) on collected facts; doctor collects
 # them for /etc/codex/requirements.toml and its directory. FILE and DIR are

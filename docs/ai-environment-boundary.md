@@ -152,6 +152,15 @@ Mac では、Codex の管理者の層の設定 `/etc/codex/requirements.toml`(ma
 
   外すときは `sudo rm /etc/codex/requirements.toml && sudo rmdir /etc/codex`。repo の file を変えたら、同じ install で
   置き直す。`!` を付けて agent の session から走らせた sudo は password を聞けないので、自分の端末で実行する。
+- `mkdir -p` は既にある directory の持ち主と mode を直さない。doctor が「root の持ち物でない」「書ける」と言ったときは、
+  次で直す(doctor の action と同じ)。
+
+  ```sh
+  sudo chown root:wheel /etc/codex /etc/codex/requirements.toml && sudo chmod 0755 /etc/codex && sudo chmod 0644 /etc/codex/requirements.toml
+  ```
+
+  path に file でないもの(link・directory など)があると doctor は「file でない」と言う。何があるかを確かめて消してから、
+  上の install で置く。
 - 効く範囲: この Mac のすべての Codex(CLI・ChatGPT の app の Codex・app-server)が、sandbox の中で走らせる command。
   利用者の `config.toml` や `--ignore-user-config` では弱められず、agent-tools の review と worker の起動にも効く。
   本人が使う Codex も、その path を読めなくなる。
@@ -174,8 +183,10 @@ Mac では、Codex の管理者の層の設定 `/etc/codex/requirements.toml`(ma
 - これは sandbox(Seatbelt)での拒否で、command の文字列の steering ではない。それでも hard な隔離の全部ではなく
   (escalation、ほかの agent、sandbox の外の process)、上の「基本方針」の整理は変わらない。
 - doctor の「Codex managed requirements」の節が、file と置き場の directory の種類・持ち主(root)・mode(group と
-  other が書けない)と、repo の file との byte の一致を確かめる。中身は出さない。無い・違うときは install の
-  action、root の持ち物でない・書ける・file でないときは warn。module の無い profile(work)では item。
+  other が書けない)と、repo の file との byte の一致を確かめる。中身は出さない。比べるのは、file と directory が
+  link でない通常の file と directory のときだけ(link を辿らず、FIFO で止まらない)。無い・違うときは install の
+  action、root の持ち物でない・書けるときは上の chown と chmod の action、file でないときは warn、比べられないときは
+  未確認の warn。module の無い profile(work)では item。
 
 ## Claude Code sandbox の射程と限界(`enforceAiSandbox`)
 
