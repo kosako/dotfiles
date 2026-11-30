@@ -275,6 +275,11 @@ session restore 用。Claude の lifecycle state は引き続き画面検出)。
 - **Codex 固有**: `herdr integration install codex` は codex 所有の `~/.codex/config.toml` に
   `[features] hooks = true` を書く(dotfiles 管理外・doctor も読まない)。hook 定義が増える
   ので一度 `/hooks` で再 trust するまで skip される(registration ≠ activation)。
+  また installer は、dotfiles が管理する `~/.codex/hooks.json` も書き直す(2026-11-30 に codex v8 → v10 で、同じ hook の
+  key を並べ替え、末尾の改行を消した。#672)。`chezmoi diff ~/.codex/hooks.json` にずれが出るので、並べ替えだけなら
+  `chezmoi apply ~/.codex/hooks.json` で管理側に戻す。hook の中身が変わっていたら戻さず、herdr の新しい登録の形を
+  template に取り込むかを考える。doctor の入れ直しの action は、Codex のときだけこの 2 つの step も出す。Claude の
+  installer は、管理下の `~/.claude/settings.json` を変えなかった。
 - **work profile**: `claude-settings` / `codex-settings` が非 active なので dotfiles は登録を
   持てない → capability は false。work 機では `herdr integration install` が unmanaged な
   両 file に登録と body の両方を持つ(managed-wins の衝突が無いので installer 任せでよい)。
