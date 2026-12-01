@@ -1218,14 +1218,21 @@ pba_time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 pba_day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 pba_int_re='^(0|[1-9][0-9]{0,14})$'
 pba_name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
+# pba_utc_of EPOCH — EPOCH as the wrapper writes a time (UTC; BSD date -r,
+# GNU date -d).
+pba_utc_of() {
+  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
 # report_pba_record CONFIGURED — the wrapper's record. With CONFIGURED 0 (no
 # destination file: the job is stopped) nothing is warned about its age.
 # Every field must have the JSON type and the form the wrapper writes, and
-# the fields must agree; a record that does not is reported as such, and
-# none of its values is shown as a result (the wrapper moves it aside and
-# starts a new count at its next run).
+# the fields must agree (a time is the UTC time of the epoch next to it; a
+# complete run names its archive and its time): the wrapper's
+# record_fields_ok rules, kept equal to these. A record that fails is
+# reported as such, and none of its values is shown as a result (the
+# wrapper moves it aside and starts a new count at its next run).
 report_pba_record() {
-  local configured="$1" fields pipes schema attempt attempt_epoch day result code archive complete epoch archives since bad="" age days
+  local configured="$1" fields pipes schema attempt attempt_epoch day result code archive complete epoch archives since pending bad="" age days
   if [[ ! -e "$pba_record" && ! -L "$pba_record" ]]; then
     if [[ "$configured" -eq 1 ]]; then
       item "private-backup auto: no automatic run recorded yet (launchd starts the wrapper at the next login and daily at 12:00)"
@@ -1245,17 +1252,18 @@ report_pba_record() {
       (if (.last_complete | tag) == "!!str" then .last_complete else "x" end),
       (if (.last_complete_epoch | tag) == "!!int" then (.last_complete_epoch | tostring) else "x" end),
       (if (.archives | tag) == "!!int" then (.archives | tostring) else "x" end),
-      (if (.count_since | tag) == "!!str" then .count_since else "x" end)
+      (if (.count_since | tag) == "!!str" then .count_since else "x" end),
+      (if (.pending_archive | tag) == "!!str" then .pending_archive else "x" end)
     ] | join("|")' "$pba_record" 2>/dev/null)"; then
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
   pipes="${fields//[!|]/}"
-  if [[ ${#pipes} -ne 10 ]]; then
+  if [[ ${#pipes} -ne 11 ]]; then
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
-  IFS='|' read -r schema attempt attempt_epoch day result code archive complete epoch archives since <<< "$fields"
+  IFS='|' read -r schema attempt attempt_epoch day result code archive complete epoch archives since pending <<< "$fields"
   [[ "$schema" == 1 ]] || bad="$bad schema_version"
   [[ "$attempt" =~ $pba_time_re ]] || bad="$bad last_attempt"
   [[ "$attempt_epoch" =~ $pba_int_re ]] || bad="$bad last_attempt_epoch"
@@ -1270,10 +1278,15 @@ report_pba_record() {
   [[ "$epoch" =~ $pba_int_re ]] || bad="$bad last_complete_epoch"
   [[ "$archives" =~ $pba_int_re ]] || bad="$bad archives"
   [[ "$since" =~ $pba_time_re ]] || bad="$bad count_since"
-  # The fields must agree: a time of the last complete backup goes with its
-  # epoch, and a complete run names its archive and that time.
+  [[ -z "$pending" || "$pending" =~ $pba_name_re ]] || bad="$bad pending_archive"
+  # The fields must agree: each time is the UTC time of its epoch (none
+  # without a complete backup), and a complete run names its archive and
+  # that time.
   if [[ -z "$bad" ]]; then
-    if [[ -z "$complete" && "$epoch" != 0 ]] || [[ -n "$complete" && "$epoch" == 0 ]]; then
+    [[ "$(pba_utc_of "$attempt_epoch")" == "$attempt" ]] || bad="$bad last_attempt"
+    if [[ "$epoch" == 0 ]]; then
+      [[ -z "$complete" ]] || bad="$bad last_complete"
+    elif [[ "$(pba_utc_of "$epoch")" != "$complete" ]]; then
       bad="$bad last_complete"
     fi
     if [[ "$result" == complete ]] && [[ -z "$archive" || -z "$complete" ]]; then
@@ -1289,7 +1302,7 @@ report_pba_record() {
       ok "private-backup auto: last run $attempt complete (archive: $archive)"
       ;;
     started)
-      warn "private-backup auto: last run $attempt did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day; see $pba_log"
+      warn "private-backup auto: last run $attempt did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pba_log"
       ;;
     incomplete)
       warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files that could not be read are missing from it; the wrapper tries again the next day, and $pba_log says which"

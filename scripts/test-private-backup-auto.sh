@@ -245,15 +245,25 @@ w_archives() {
 w_field() { yq -p=json -o=tsv "$1" "$w_state"; }
 w_logged() { grep -Fq "$1" "$w_log"; }
 w_notes_count() { if [[ -f "$w_notes" ]]; then wc -l < "$w_notes" | tr -d ' '; else echo 0; fi; }
-# w_set_state LAST_COMPLETE_EPOCH LAST_ATTEMPT_DAY ARCHIVES — a record as the
-# wrapper writes it (ARCHIVES is written as given, so a case can make it a
-# string). The count runs since 2026-11-01.
+# w_utc EPOCH — EPOCH as the wrapper writes a time.
+w_utc() {
+  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
+# w_set_state LAST_COMPLETE_EPOCH LAST_ATTEMPT_DAY ARCHIVES [PENDING] — a
+# record as the wrapper writes it, after a failed attempt on
+# LAST_ATTEMPT_DAY (empty: 2026-11-30, not today), with the last complete
+# backup at LAST_COMPLETE_EPOCH (0: none). ARCHIVES is written as given, so a
+# case can make it a string. The count runs since 2026-11-01.
 w_since="2026-11-01T00:00:00Z"
 w_set_state() {
+  local complete=""
+  [[ "$1" -gt 0 ]] && complete="$(w_utc "$1")"
   mkdir -p "${w_state%/*}"
-  printf '{"schema_version": 1, "last_attempt": "2026-11-01T00:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "%s", "last_result": "complete", "last_exit": 0, "last_archive": "", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "%s"}\n' \
-    "$2" "$( [[ "$1" -gt 0 ]] && date -u +%Y-%m-%dT%H:%M:%SZ || true)" "$1" "$3" "$w_since" > "$w_state"
+  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1796007600, "last_attempt_day": "%s", "last_result": "failed", "last_exit": 4, "last_archive": "", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "%s", "pending_archive": "%s"}\n' \
+    "${2:-2026-11-30}" "$complete" "$1" "$3" "$w_since" "${4:-}" > "$w_state"
 }
+# w_edit EXPR — change the record in place with a yq expression.
+w_edit() { yq -i -p=json -o=json "$1" "$w_state"; }
 # w_asides — the records the wrapper moved aside, one per line.
 w_asides() { find "${w_state%/*}" -name "${w_state##*/}.unreadable-*" | LC_ALL=C sort; }
 name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
@@ -378,6 +388,7 @@ case "\$(cat $(shell_single_quote "$w_root/fake-mode"))" in
   fail-written) : > "\$out"; exit 3 ;;
   fail) exit 4 ;;
   zero-nofile) printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker" ;;
+  complete) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker" ;;
   strfalse) : > "\$out"; printf '{"archive":"%s","capture_incomplete":"false"}\n' "\$name" > "\$marker" ;;
   lock-state) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker"; chmod 500 "\${marker%/*}" ;;
   term) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker"; kill -TERM "\$PPID" ;;
@@ -521,13 +532,23 @@ run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 # 6k) A record that cannot be read (not JSON, or a count that is a string
 #     such as "08", which bash arithmetic would read as octal) is moved aside,
 #     never overwritten, and a new count starts from now; the run goes ahead.
-for bad in json string; do
+# Also a record whose result is not one of the wrapper's words, and one
+#     whose last complete time disagrees with its epoch (an epoch of
+#     yesterday, which would read as not due, with a time of January).
+for bad in json string result mismatch; do
   rm -f "$w_state" "$w_state".unreadable-*
-  if [[ "$bad" == json ]]; then
-    printf 'not json\n' > "$w_state"
-  else
-    w_set_state 0 "" '"08"'
-  fi
+  case "$bad" in
+    json) printf 'not json\n' > "$w_state" ;;
+    string) w_set_state 0 "" '"08"' ;;
+    result)
+      w_set_state 0 "" 5
+      w_edit '.last_result = "bogus"'
+      ;;
+    mismatch)
+      w_set_state "$(($(date +%s) - 86400))" "" 5
+      w_edit '.last_complete = "2026-01-01T00:00:00Z"'
+      ;;
+  esac
   cp "$w_state" "$w_root/bad-record"
   printf 'other\n' > "$w_root/fake-mode"
   w_run
@@ -573,13 +594,25 @@ if [[ "$(id -u)" != "0" ]]; then
   before_notes="$(w_notes_count)"
   w_run
   chmod 700 "$w_state_dir"
+  pending_name="$(w_field .pending_archive)"
   if [[ "$w_rc" -eq 1 && "$(w_field .last_result)" == started && "$(w_field .last_attempt_day)" == "$(date +%Y-%m-%d)" ]] \
+    && [[ "$pending_name" =~ $name_re && -f "$w_dest/$pending_name" && "$(w_field .archives)" == 5 ]] \
     && w_logged "could not be recorded in $w_state; the record still says this run started" \
     && tail -n 1 "$w_notes" | grep -Fxq "Automatic backup result could not be recorded. See ~/Library/Logs/dotfiles-private-backup.log" \
     && [[ "$(w_notes_count)" -eq $((before_notes + 1)) ]]; then
     pass "a result that cannot be recorded exits 1, is notified, and leaves the run recorded as started"
   else
     miss "a result that cannot be recorded must exit 1 and leave the run recorded as started (rc $w_rc)"
+  fi
+  # The next day's run counts that archive by its name, then its own.
+  w_edit '.last_attempt_day = "2026-11-30"'
+  printf 'complete\n' > "$w_root/fake-mode"
+  w_run
+  if [[ "$w_rc" -eq 0 && "$(w_field .archives)" == 7 && -z "$(w_field .pending_archive)" ]] \
+    && w_logged "counted $pending_name, written by a run whose result was not recorded"; then
+    pass "the next run counts the archive of a run whose result was not recorded, then its own"
+  else
+    miss "the next run must count the archive of a run whose result was not recorded (rc $w_rc, archives $(w_field .archives))"
   fi
 fi
 
@@ -596,6 +629,23 @@ if [[ "$term_rc" -eq 143 && "$(w_field .last_result)" == started && "$w_rc" -eq 
   pass "a run stopped by TERM stays recorded as started, removes its tree, and is not retried the same day"
 else
   miss "a run stopped by TERM must stay recorded as started and not be retried the same day (rc $term_rc, then $w_rc)"
+fi
+w_edit '.last_attempt_day = "2026-11-30"'
+printf 'complete\n' > "$w_root/fake-mode"
+w_run
+if [[ "$w_rc" -eq 0 && "$(w_field .archives)" == 7 ]]; then
+  pass "the archive of a run stopped by TERM is counted by the next run"
+else
+  miss "the archive of a run stopped by TERM must be counted by the next run (archives $(w_field .archives))"
+fi
+# A pending name that is not in the destination is not counted.
+w_set_state 0 "" 5 "private-backup-auto-20261130T030000Z-0123abcd.age"
+w_run
+if [[ "$w_rc" -eq 0 && "$(w_field .archives)" == 6 ]] \
+  && w_logged "private-backup-auto-20261130T030000Z-0123abcd.age, named by a run whose result was not recorded, is not in the destination; not counted"; then
+  pass "a pending archive that is not in the destination is not counted"
+else
+  miss "a pending archive that is not in the destination must not be counted (archives $(w_field .archives))"
 fi
 
 # 6n) A symbolic link in main's scripts/ (here private-backup.sh pointing at

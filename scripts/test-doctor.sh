@@ -2446,15 +2446,19 @@ exit 97
 SH
 chmod +x "$pa_fakebin/launchctl"
 # pa_write_record RESULT EXIT ARCHIVE DAYS_AGO ARCHIVES — the wrapper's
-# record; DAYS_AGO "" means no complete backup yet.
+# record of an attempt at 2026-11-30T03:00:00Z; DAYS_AGO "" means no complete
+# backup yet. The last complete time is the UTC time of its epoch, as the
+# wrapper writes it, and is left in pa_complete_at.
+pa_complete_at=""
 pa_write_record() {
-  local epoch=0 complete=""
+  local epoch=0
+  pa_complete_at=""
   if [[ -n "$4" ]]; then
     epoch=$(($(date +%s) - $4 * 86400 - 600))
-    complete="2026-11-29T03:00:00Z"
+    pa_complete_at="$(date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)"
   fi
-  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "%s", "last_exit": %s, "last_archive": "%s", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "2026-11-01T00:00:00Z"}\n' \
-    "$1" "$2" "$3" "$complete" "$epoch" "$5" > "$pa_record"
+  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1796007600, "last_attempt_day": "2026-11-30", "last_result": "%s", "last_exit": %s, "last_archive": "%s", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "2026-11-01T00:00:00Z", "pending_archive": ""}\n' \
+    "$1" "$2" "$3" "$pa_complete_at" "$epoch" "$5" > "$pa_record"
 }
 # pa_healthy — both managed files, a destination file, a complete run two
 # days ago with 3 archives counted, and the job loaded between runs. The
@@ -2489,7 +2493,7 @@ pa_not_configured="[info] - private-backup auto: not configured: the job does no
 pa_healthy
 pa_expect "healthy -> ok for both files, the destination file, the last run, the last complete backup and the loaded job" -- \
   "$pa_plist_ok" "$pa_wrapper_ok" "$pa_dest_ok" "$pa_run_ok" \
-  "[ok] private-backup auto: last complete automatic backup 2026-11-29T03:00:00Z (2 days ago)" \
+  "[ok] private-backup auto: last complete automatic backup $pa_complete_at (2 days ago)" \
   "$pa_count" "$pa_loaded" \
   ! "$pa_dest" "private-backup auto job not checked" "private-backup auto: not configured"
 if [[ "$(cat "$pa_state/calls")" == "launchctl print $pa_domain/$pa_label" ]]; then
@@ -2508,14 +2512,14 @@ pa_write_record complete 0 "$pa_archive" 20 3
 printf '113' > "$pa_state/print-rc"
 pa_expect "not configured and not loaded -> items, no age warning" -- \
   "$pa_not_configured" \
-  "[ok] private-backup auto: last complete automatic backup 2026-11-29T03:00:00Z (20 days ago)" \
+  "[ok] private-backup auto: last complete automatic backup $pa_complete_at (20 days ago)" \
   "[info] - private-backup auto not loaded: launchd loads it at the next login; to load it now a person runs launchctl bootstrap $pa_domain $(printf '%q' "$pa_plist")" \
   ! "$pa_dest_ok" "days old, over" "$pa_loaded"
 # PA-3) configured and the last complete backup 15 days old -> warn.
 pa_healthy
 pa_write_record complete 0 "$pa_archive" 15 3
 pa_expect "last complete backup over 14 days -> warn" -- \
-  "[warn] private-backup auto: the last complete automatic backup (2026-11-29T03:00:00Z) is 15 days old, over 14; see $pa_log" \
+  "[warn] private-backup auto: the last complete automatic backup ($pa_complete_at) is 15 days old, over 14; see $pa_log" \
   "$pa_run_ok" ! "days ago)"
 # PA-4) a run that stopped before private-backup.sh, with no complete backup
 #       yet -> two warns; an incomplete run -> warn.
@@ -2545,7 +2549,7 @@ pa_expect "unreadable record and a relative destination -> warns" -- \
 #        a string) -> one warn naming the fields, and none of its values is
 #        reported as a result.
 pa_healthy
-printf '{"schema_version": 2, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "complete", "last_exit": 0, "last_archive": "other.age", "last_complete": "2026-11-29T03:00:00Z", "last_complete_epoch": %s, "archives": "3", "count_since": "2026-11-01T00:00:00Z"}\n' \
+printf '{"schema_version": 2, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "complete", "last_exit": 0, "last_archive": "other.age", "last_complete": "2026-11-29T03:00:00Z", "last_complete_epoch": %s, "archives": "3", "count_since": "2026-11-01T00:00:00Z", "pending_archive": ""}\n' \
   "$(($(date +%s) - 2 * 86400))" > "$pa_record"
 pa_expect "record of the wrong form -> one warn, no result reported" -- \
   "[warn] private-backup auto: record $pa_record has values of an unexpected form or that disagree (schema_version last_archive archives); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run" \
@@ -2555,9 +2559,18 @@ pa_expect "record of the wrong form -> one warn, no result reported" -- \
 pa_healthy
 pa_write_record started null "" 9 3
 pa_expect "run recorded as started -> warn" -- \
-  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day; see $pa_log" \
-  "[ok] private-backup auto: last complete automatic backup 2026-11-29T03:00:00Z (9 days ago)" \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pa_log" \
+  "[ok] private-backup auto: last complete automatic backup $pa_complete_at (9 days ago)" \
   ! "$pa_run_ok"
+# PA-5d) every field of the right form, but the last complete time is not
+#        the time of its epoch (a time of January next to an epoch of two
+#        days ago, which would read as recent) and the attempt's time is not
+#        its epoch's -> one warn naming both, no result reported.
+pa_healthy
+yq -i -p=json -o=json '.last_complete = "2026-01-01T00:00:00Z" | .last_attempt_epoch = 1' "$pa_record"
+pa_expect "times that disagree with their epochs -> one warn, no result reported" -- \
+  "[warn] private-backup auto: record $pa_record has values of an unexpected form or that disagree (last_attempt last_complete); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run" \
+  ! "last run 2026" "last complete automatic backup" "archives written by the job"
 # PA-6) a managed file missing -> action naming the apply, nothing probed.
 pa_healthy
 rm -f "$pa_plist"

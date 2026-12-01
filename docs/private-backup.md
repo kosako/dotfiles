@@ -212,12 +212,14 @@ secret ではないが repo にはコミットしない)。
 - 置き場の file が無ければ、wrapper は log に 1 行書いて exit 0 で終わる。
 - 前回の完全な自動の backup から 7 日を過ぎていなければ、何もしない。過ぎていても、今日すでに試していれば翌日まで待つ
   (失敗の通知が 1 日に何度も出ないため)。前回の日時が未来のとき(時計を戻したとき)は、取る。
-- 取る前に、試したこと(結果は `started`)を記録に書く。書けなければ backup をせずに止める(1 日 1 回の制限を守れない
-  ため)。途中で止められた run や、結果を書けなかった run は `started` のまま残り、翌日まで取り直さない。結果の書き込みに
-  失敗したときも、通知して exit 1 で終わる。
-- 記録の値は、JSON の型と wrapper が書く形(数は 15 桁までの先頭 0 の無い整数、日時と日付は決まった形)を確かめる。
-  合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で数え直す。新しい記録の `count_since` が
-  数え始めの日時で、doctor は「いつからの数か」を添えて出す。
+- 取る前に、試したこと(結果は `started`)と、これから書く archive の名前(`pending_archive`)を記録に書く。書けなければ
+  backup をせずに止める(1 日 1 回の制限を守れないため)。途中で止められた run や、結果を書けなかった run は `started` の
+  まま残り、翌日まで取り直さない。結果の書き込みに失敗したときも、通知して exit 1 で終わる。次の run は、`pending_archive`
+  の名前の file が置き場にあれば数に足す(名前を指定した有無の確認で、一覧はしない)。
+- 記録の値は、JSON の型と wrapper が書く形(数は 15 桁までの先頭 0 の無い整数、日時と日付は決まった形、結果は決まった語)
+  と、値どうしの一致(日時の文字列が隣の epoch の UTC の日時と同じ、完全な run は archive と日時を持つ)を、全 field で
+  確かめる。doctor も同じ規則で確かめる。合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で
+  数え直す。新しい記録の `count_since` が数え始めの日時で、doctor は「いつからの数か」を添えて出す。
 - 取るときは、chezmoi の source の repo(`chezmoi source-path`)の手元の `main` の commit から、`scripts/` と `.chezmoidata/` を
   `git archive` で一時 directory に取り出し、そこの `private-backup.sh backup --out <置き場>/<名前> --yes` を走らせる。checkout が
   別の branch にあっても、commit していない変更があっても、それは走らない。取り出した tree に symlink があれば、走らせずに

@@ -20,9 +20,11 @@
 #   existing iCloud Drive folder (measured 2026-12-01). The number of
 #   archives is this job's own count, kept in its record with the time it
 #   counts from.
-# - The attempt is recorded before the backup runs; when the record cannot
-#   be written, nothing is backed up. A record that cannot be read is moved
-#   aside, never overwritten.
+# - The attempt is recorded, with the archive name it is about to write,
+#   before the backup runs; when the record cannot be written, nothing is
+#   backed up, and an archive whose result was not recorded is counted by the
+#   next run (a check of that one name). A record that cannot be read is
+#   moved aside, never overwritten.
 # See docs/private-backup.md ("自動の backup").
 set -u
 
@@ -69,11 +71,11 @@ fi
 
 now="$(date +%s)"
 today="$(date +%Y-%m-%d)"
-# utc FORMAT — $now in UTC (BSD date -r, GNU date -d).
-utc() {
-  date -u -r "$now" "+$1" 2>/dev/null || date -u -d "@$now" "+$1"
+# utc_of EPOCH FORMAT — EPOCH in UTC (BSD date -r, GNU date -d).
+utc_of() {
+  date -u -r "$1" "+$2" 2>/dev/null || date -u -d "@$1" "+$2"
 }
-stamp="$(utc %Y-%m-%dT%H:%M:%SZ)"
+stamp="$(utc_of "$now" %Y-%m-%dT%H:%M:%SZ)"
 
 # The previous record, read with yq. Without yq nothing is read or written,
 # so the record is kept as it is.
@@ -83,17 +85,50 @@ if ! command -v yq >/dev/null 2>&1; then
   exit 1
 fi
 
-# Every field must have the JSON type and the form this script writes: a
-# number is an integer of at most 15 digits without a leading zero (so bash
-# arithmetic reads it as decimal and cannot overflow), a time or a day of the
-# fixed form. A record that does not (or is not a regular file) is moved
+int_re='^(0|[1-9][0-9]{0,14})$'
+exit_re='^(0|[1-9][0-9]{0,2}|null)$'
+time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
+# record_fields_ok FIELDS — whether FIELDS (the record's twelve fields, as
+# read below, joined by "|") all have the JSON type and the form this script
+# writes, and agree with each other; sets r_* to them. A number is an integer
+# of at most 15 digits without a leading zero (bash arithmetic reads it as
+# decimal and cannot overflow); a time is the UTC time of the epoch next to
+# it; a complete run names its archive and its time. doctor's "private-backup
+# auto" section applies the same rules: keep the two equal
+# (test-private-backup-auto.sh and test-doctor.sh feed both such records).
+record_fields_ok() {
+  local pipes="${1//[!|]/}"
+  [[ ${#pipes} -eq 11 ]] || return 1
+  IFS='|' read -r r_schema r_attempt r_attempt_epoch r_day r_result r_exit r_archive \
+    r_complete r_complete_epoch r_archives r_since r_pending <<<"$1"
+  [[ "$r_schema" == 1 && "$r_attempt" =~ $time_re && "$r_attempt_epoch" =~ $int_re \
+    && "$r_day" =~ $day_re && "$r_exit" =~ $exit_re && "$r_complete_epoch" =~ $int_re \
+    && "$r_archives" =~ $int_re && "$r_since" =~ $time_re ]] || return 1
+  case "$r_result" in
+    started | complete | incomplete | unknown | failed) ;;
+    *) return 1 ;;
+  esac
+  [[ -z "$r_archive" || "$r_archive" =~ $name_re ]] || return 1
+  [[ -z "$r_pending" || "$r_pending" =~ $name_re ]] || return 1
+  [[ "$(utc_of "$r_attempt_epoch" %Y-%m-%dT%H:%M:%SZ)" == "$r_attempt" ]] || return 1
+  if [[ "$r_complete_epoch" == 0 ]]; then
+    [[ -z "$r_complete" ]] || return 1
+  else
+    [[ "$(utc_of "$r_complete_epoch" %Y-%m-%dT%H:%M:%SZ)" == "$r_complete" ]] || return 1
+  fi
+  if [[ "$r_result" == complete ]]; then
+    [[ -n "$r_archive" && -n "$r_complete" ]] || return 1
+  fi
+  return 0
+}
+
+# A record that fails the rules above (or is not a regular file) is moved
 # aside to <record>.unreadable-<epoch>, never overwritten, and a new record
 # counts archives from now: count_since says from when, so the new count
 # does not read as a continuation of the old one.
-int_re='^(0|[1-9][0-9]{0,14})$'
-time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
-day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-last_complete="" last_complete_epoch=0 last_attempt_day="" archives=0 count_since="$stamp"
+last_complete="" last_complete_epoch=0 last_attempt_day="" archives=0 count_since="$stamp" pending=""
 if [[ -e "$state" || -L "$state" ]]; then
   fields=""
   if [[ -f "$state" && ! -L "$state" ]]; then
@@ -101,25 +136,27 @@ if [[ -e "$state" || -L "$state" ]]; then
     # empty field would shift the ones after it. A wrong type becomes "x",
     # which no form accepts.
     fields="$(yq -p=json -o=tsv '[
+      (if (.schema_version | tag) == "!!int" then (.schema_version | tostring) else "x" end),
+      (if (.last_attempt | tag) == "!!str" then .last_attempt else "x" end),
+      (if (.last_attempt_epoch | tag) == "!!int" then (.last_attempt_epoch | tostring) else "x" end),
+      (if (.last_attempt_day | tag) == "!!str" then .last_attempt_day else "x" end),
+      (if (.last_result | tag) == "!!str" then .last_result else "x" end),
+      (if (.last_exit | tag) == "!!int" or (.last_exit | tag) == "!!null" then (.last_exit | tostring) else "x" end),
+      (if (.last_archive | tag) == "!!str" then .last_archive else "x" end),
+      (if (.last_complete | tag) == "!!str" then .last_complete else "x" end),
       (if (.last_complete_epoch | tag) == "!!int" then (.last_complete_epoch | tostring) else "x" end),
       (if (.archives | tag) == "!!int" then (.archives | tostring) else "x" end),
-      (if (.last_complete | tag) == "!!str" then .last_complete else "x" end),
-      (if (.last_attempt_day | tag) == "!!str" then .last_attempt_day else "x" end),
-      (if (.count_since | tag) == "!!str" then .count_since else "x" end)
+      (if (.count_since | tag) == "!!str" then .count_since else "x" end),
+      (if (.pending_archive | tag) == "!!str" then .pending_archive else "x" end)
     ] | join("|")' "$state" 2>/dev/null)" || fields=""
   fi
-  f_epoch="" f_archives="" f_complete="x" f_day="x" f_since="" pipes="${fields//[!|]/}"
-  if [[ ${#pipes} -eq 4 ]]; then
-    IFS='|' read -r f_epoch f_archives f_complete f_day f_since <<<"$fields"
-  fi
-  if [[ "$f_epoch" =~ $int_re && "$f_archives" =~ $int_re && "$f_since" =~ $time_re \
-    && ( -z "$f_complete" || "$f_complete" =~ $time_re ) \
-    && ( -z "$f_day" || "$f_day" =~ $day_re ) ]]; then
-    last_complete_epoch="$f_epoch"
-    archives="$f_archives"
-    last_complete="$f_complete"
-    last_attempt_day="$f_day"
-    count_since="$f_since"
+  if record_fields_ok "$fields"; then
+    last_complete="$r_complete"
+    last_complete_epoch="$r_complete_epoch"
+    last_attempt_day="$r_day"
+    archives="$r_archives"
+    count_since="$r_since"
+    pending="$r_pending"
   else
     aside="$state.unreadable-$now"
     if [[ ! -e "$aside" && ! -L "$aside" ]] && mv "$state" "$aside" 2>/dev/null; then
@@ -146,14 +183,16 @@ if [[ "$last_attempt_day" == "$today" ]]; then
   exit 0
 fi
 
-# write_state RESULT EXIT ARCHIVE — write the record: RESULT is started /
-# complete / incomplete / unknown / failed; EXIT is private-backup.sh's exit
-# code, or null when it did not run (yet); ARCHIVE is the name this run
-# wrote, or empty. The values are built here (digits, times, a fixed set of
-# words, a name of the fixed form), so printf writes the JSON. Every step is
-# checked; returns 1 when the record could not be written.
+# write_state RESULT EXIT ARCHIVE PENDING — write the record: RESULT is
+# started / complete / incomplete / unknown / failed; EXIT is
+# private-backup.sh's exit code, or null when it did not run (yet); ARCHIVE
+# is the name this run wrote, or empty; PENDING is the name of an archive
+# that may be in the destination without having been counted, or empty. The
+# values are built here (digits, times, a fixed set of words, names of the
+# fixed form), so printf writes the JSON. Every step is checked; returns 1
+# when the record could not be written.
 write_state() {
-  local result="$1" code="$2" name="$3" temp
+  local result="$1" code="$2" name="$3" pending_name="$4" temp
   if [[ "$result" == complete ]]; then
     last_complete="$stamp"
     last_complete_epoch="$now"
@@ -165,29 +204,19 @@ write_state() {
     || ! temp="$(mktemp "$state.XXXXXX" 2>/dev/null)"; then
     return 1
   fi
-  if ! printf '{\n  "schema_version": 1,\n  "last_attempt": "%s",\n  "last_attempt_epoch": %s,\n  "last_attempt_day": "%s",\n  "last_result": "%s",\n  "last_exit": %s,\n  "last_archive": "%s",\n  "last_complete": "%s",\n  "last_complete_epoch": %s,\n  "archives": %s,\n  "count_since": "%s"\n}\n' \
-    "$stamp" "$now" "$today" "$result" "$code" "$name" "$last_complete" "$last_complete_epoch" "$archives" "$count_since" >"$temp" 2>/dev/null \
+  if ! printf '{\n  "schema_version": 1,\n  "last_attempt": "%s",\n  "last_attempt_epoch": %s,\n  "last_attempt_day": "%s",\n  "last_result": "%s",\n  "last_exit": %s,\n  "last_archive": "%s",\n  "last_complete": "%s",\n  "last_complete_epoch": %s,\n  "archives": %s,\n  "count_since": "%s",\n  "pending_archive": "%s"\n}\n' \
+    "$stamp" "$now" "$today" "$result" "$code" "$name" "$last_complete" "$last_complete_epoch" "$archives" "$count_since" "$pending_name" >"$temp" 2>/dev/null \
     || ! mv -f "$temp" "$state" 2>/dev/null; then
     rm -f "$temp"
     return 1
   fi
 }
 
-# The attempt is recorded before anything else, so a run that is stopped, or
-# whose result cannot be recorded, still counts as today's attempt (the next
-# try is tomorrow) and doctor shows it as not finished. When this cannot be
-# written nothing is backed up: the once-a-day limit would not hold.
-if ! write_state started null ""; then
-  say "not backing up: the record $state could not be written"
-  notify "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"
-  exit 1
-fi
-
-# give_up TEXT — a run that stopped before private-backup.sh: log, record,
-# notify, exit 1.
+# give_up TEXT — a run that stopped before private-backup.sh: log, record
+# (keeping an archive still to be counted), notify, exit 1.
 give_up() {
   say "not backing up: $1"
-  write_state failed null "" || say "the record $state could not be written"
+  write_state failed null "" "$pending" || say "the record $state could not be written"
   notify "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"
   exit 1
 }
@@ -207,9 +236,42 @@ done
 if [[ ! -d "$dest" ]]; then
   give_up "the destination directory named in $dest_file does not exist"
 fi
+
+# An archive named by a run whose result was not recorded (it was stopped,
+# or the record could not be written after the backup) is counted now when
+# it is in the destination: a check of that one name, never a listing.
+if [[ -n "$pending" ]]; then
+  if [[ -f "$dest/$pending" ]]; then
+    archives=$((archives + 1))
+    say "counted $pending, written by a run whose result was not recorded"
+  else
+    say "$pending, named by a run whose result was not recorded, is not in the destination; not counted"
+  fi
+  pending=""
+fi
+
 for tool in git tar find chezmoi; do
   command -v "$tool" >/dev/null 2>&1 || give_up "$tool is not on PATH"
 done
+rand="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+[[ "$rand" =~ ^[0-9a-f]{8}$ ]] || give_up "no random part for the archive name"
+name="private-backup-auto-$(utc_of "$now" %Y%m%dT%H%M%SZ)-$rand.age"
+out="$dest/$name"
+if [[ -e "$out" || -L "$out" ]]; then
+  give_up "the archive name $name is taken"
+fi
+
+# The attempt is recorded, with the name of the archive it is about to
+# write, before anything else runs: a run that is stopped, or whose result
+# cannot be recorded, still counts as today's attempt (the next try is
+# tomorrow), doctor shows it as not finished, and the next run counts its
+# archive. When this cannot be written nothing is backed up: the once-a-day
+# limit would not hold.
+if ! write_state started null "" "$name"; then
+  say "not backing up: the record $state could not be written"
+  notify "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"
+  exit 1
+fi
 
 # The repository chezmoi applies from, and its local main.
 src="$(chezmoi source-path 2>/dev/null)" || src=""
@@ -237,14 +299,6 @@ links="$(find "$tmp/src" -type l)" || give_up "the taken-out tree of main ($comm
 [[ -z "$links" ]] || give_up "main ($commit) has a symbolic link under scripts/ or .chezmoidata/"
 script="$tmp/src/scripts/private-backup.sh"
 [[ -f "$script" ]] || give_up "main ($commit) has no scripts/private-backup.sh"
-
-rand="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-[[ "$rand" =~ ^[0-9a-f]{8}$ ]] || give_up "no random part for the archive name"
-name="private-backup-auto-$(utc %Y%m%dT%H%M%SZ)-$rand.age"
-out="$dest/$name"
-if [[ -e "$out" || -L "$out" ]]; then
-  give_up "the archive name $name is taken"
-fi
 
 say "backing up from main ($commit) as $name"
 rc=0
@@ -276,8 +330,8 @@ if [[ "$rc" -eq 0 && -n "$written" ]]; then
     result=unknown
   fi
 fi
-if ! write_state "$result" "$rc" "$written"; then
-  say "the result ($result, $name) could not be recorded in $state; the record still says this run started"
+if ! write_state "$result" "$rc" "$written" ""; then
+  say "the result ($result, $name) could not be recorded in $state; the record still says this run started, and the next run counts its archive"
   notify "Automatic backup result could not be recorded. See ~/Library/Logs/dotfiles-private-backup.log"
   exit 1
 fi
