@@ -2404,6 +2404,258 @@ if [[ -s "$ca_state/calls" ]]; then
 fi
 rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 
+# PA) private-backup auto (private-backup-auto module, #671). doctor stays
+#     report-only / exit 0. With both managed files present doctor reports
+#     them, the destination file (its form only: the path in it is never
+#     printed, and the destination is never touched), the wrapper's record
+#     and the job's state from `launchctl print gui/<uid>/<label>`. Loaded and
+#     not running is the healthy state between runs. It must tell apart: the
+#     destination file absent (item: not configured; the record is shown
+#     without an age warning), the last complete backup over 14 days old
+#     (warn), a last run that failed, stopped or was incomplete (warn), no
+#     complete backup yet (warn), an unreadable record (warn), a destination
+#     file of the wrong form (warn), not loaded (exit 113: item naming the
+#     bootstrap). A managed file missing -> action naming the apply, nothing
+#     probed. The module-inactive profile (work): a plist left in place ->
+#     action naming bootout and rm; none -> not managed; nothing probed.
+#     launchctl is a PATH-front fake as in CA.
+pa_home="$fixture_home/pa"
+pa_fakebin="$fixture_home/pafake"
+pa_state="$fixture_home/pastate"
+pa_label="local.dotfiles.private-backup"
+pa_domain="gui/$(id -u)"
+pa_plist="$pa_home/Library/LaunchAgents/$pa_label.plist"
+pa_wrapper="$pa_home/.config/dotfiles/private-backup-auto"
+pa_dest_file="$pa_home/.config/dotfiles/private-backup-auto.local"
+pa_record="$pa_home/.local/state/dotfiles/private-backup-auto.json"
+pa_log="$pa_home/Library/Logs/dotfiles-private-backup.log"
+pa_dest="$fixture_home/pa-destination-never-printed"
+pa_archive="private-backup-auto-20261129T030000Z-0123abcd.age"
+mkdir -p "${pa_plist%/*}" "${pa_wrapper%/*}" "${pa_record%/*}" "$pa_fakebin" "$pa_state"
+cat > "$pa_fakebin/launchctl" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$pa_state")
+printf 'launchctl %s\n' "\$*" >> "\$d/calls"
+case "\$*" in
+  "print $pa_domain/$pa_label")
+    [ -e "\$d/print-out" ] && cat "\$d/print-out"
+    exit "\$(cat "\$d/print-rc")"
+    ;;
+esac
+exit 97
+SH
+chmod +x "$pa_fakebin/launchctl"
+# pa_write_record RESULT EXIT ARCHIVE DAYS_AGO ARCHIVES [PENDING] — the
+# wrapper's record; DAYS_AGO "" means no complete backup yet. Times are the
+# UTC times of their epochs, as the wrapper writes them: the attempt is at
+# 2026-11-30T03:00:00Z, except for a complete run, whose attempt is its
+# complete backup. The two times are left in pa_attempt_at and
+# pa_complete_at.
+pa_attempt_at="" pa_complete_at=""
+pa_utc() {
+  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
+pa_write_record() {
+  local epoch=0 attempt_epoch=1796007600
+  pa_complete_at=""
+  if [[ -n "$4" ]]; then
+    epoch=$(($(date +%s) - $4 * 86400 - 600))
+    pa_complete_at="$(pa_utc "$epoch")"
+  fi
+  [[ "$1" == complete ]] && attempt_epoch="$epoch"
+  pa_attempt_at="$(pa_utc "$attempt_epoch")"
+  printf '{"schema_version": 1, "last_attempt": "%s", "last_attempt_epoch": %s, "last_attempt_day": "2026-11-30", "last_result": "%s", "last_exit": %s, "last_archive": "%s", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "2026-11-01T00:00:00Z", "pending_archive": "%s"}\n' \
+    "$pa_attempt_at" "$attempt_epoch" "$1" "$2" "$3" "$pa_complete_at" "$epoch" "$5" "${6:-}" > "$pa_record"
+}
+# pa_run_ok_line — the ok line of the complete run pa_write_record wrote last.
+pa_run_ok_line() {
+  printf '[ok] private-backup auto: last run %s complete (archive: %s)' "$pa_attempt_at" "$pa_archive"
+}
+# pa_healthy — both managed files, a destination file, a complete run two
+# days ago with 3 archives counted, and the job loaded between runs. The
+# call log starts empty.
+pa_healthy() {
+  cp "$DOTFILES_ROOT/private_Library/private_LaunchAgents/$pa_label.plist" "$pa_plist"
+  cp "$DOTFILES_ROOT/private_dot_config/dotfiles/executable_private-backup-auto" "$pa_wrapper"
+  chmod 755 "$pa_wrapper"
+  printf '%s\n' "$pa_dest" > "$pa_dest_file"
+  pa_write_record complete 0 "$pa_archive" 2 3
+  printf '%s = {\n\tactive count = 0\n\tpath = %s\n\tstate = not running\n\n\tprogram = /bin/sh\n\tendpoints = {\n\t\tstate = active\n\t}\n\tlast exit code = 0\n}\n' \
+    "$pa_domain/$pa_label" "$pa_plist" > "$pa_state/print-out"
+  printf '0' > "$pa_state/print-rc"
+  : > "$pa_state/calls"
+}
+pa_doctor() {
+  env -i PATH="$1" HOME="$pa_home" "$SCRIPT_DIR/doctor.sh" "$2"
+}
+pa_path="$pa_fakebin:$PATH"
+pa_expect() {
+  doctor_expect "private-backup auto $1" pa_doctor "$pa_path" personal "${@:2}"
+}
+pa_plist_ok="[ok] private-backup auto: managed $pa_plist present"
+pa_wrapper_ok="[ok] private-backup auto: managed wrapper $pa_wrapper present and executable"
+pa_dest_ok="[ok] private-backup auto: destination file $pa_dest_file present (one absolute path; the destination itself is not checked here)"
+pa_count="[info] - private-backup auto: archives written by the job since 2026-11-01T00:00:00Z: 3 (its own count: the destination is never listed, and nothing deletes old archives)"
+pa_loaded="[ok] private-backup auto: job $pa_label is loaded (not running)"
+pa_not_configured="[info] - private-backup auto: not configured: the job does nothing until a person writes the destination directory's absolute path to $pa_dest_file (docs/private-backup.md)"
+# PA-1) everything in place -> ok for each, the count as an item, exactly
+#       the one launchctl print, and the destination's path never printed.
+pa_healthy
+pa_expect "healthy -> ok for both files, the destination file, the last run, the last complete backup and the loaded job" -- \
+  "$pa_plist_ok" "$pa_wrapper_ok" "$pa_dest_ok" "$(pa_run_ok_line)" \
+  "[ok] private-backup auto: last complete automatic backup $pa_complete_at (2 days ago)" \
+  "$pa_count" "$pa_loaded" \
+  ! "$pa_dest" "private-backup auto job not checked" "private-backup auto: not configured"
+if [[ "$(cat "$pa_state/calls")" == "launchctl print $pa_domain/$pa_label" ]]; then
+  ok "test passed: private-backup auto check runs only the one launchctl print"
+else
+  cat "$pa_state/calls" >&2
+  fail "test failed: private-backup auto check must run exactly launchctl print $pa_domain/$pa_label"
+  status=1
+fi
+# PA-2) no destination file (stopped) with an old record -> item, the record
+#       shown without an age warning; not loaded (exit 113) -> item.
+pa_healthy
+rm -f "$pa_dest_file"
+pa_write_record complete 0 "$pa_archive" 20 3
+: > "$pa_state/print-out"
+printf '113' > "$pa_state/print-rc"
+pa_expect "not configured and not loaded -> items, no age warning" -- \
+  "$pa_not_configured" \
+  "[ok] private-backup auto: last complete automatic backup $pa_complete_at (20 days ago)" \
+  "[info] - private-backup auto not loaded: launchd loads it at the next login; to load it now a person runs launchctl bootstrap $pa_domain $(printf '%q' "$pa_plist")" \
+  ! "$pa_dest_ok" "days old, over" "$pa_loaded"
+# PA-3) configured and the last complete backup 15 days old -> warn.
+pa_healthy
+pa_write_record complete 0 "$pa_archive" 15 3
+pa_expect "last complete backup over 14 days -> warn" -- \
+  "[warn] private-backup auto: the last complete automatic backup ($pa_complete_at) is 15 days old, over 14; see $pa_log" \
+  "$(pa_run_ok_line)" ! "days ago)"
+# PA-4) a run that stopped before private-backup.sh, with no complete backup
+#       yet -> two warns; an incomplete run -> warn.
+pa_healthy
+pa_write_record failed null "" "" 0
+pa_expect "stopped run and no complete backup -> warns" -- \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z stopped before private-backup.sh; the wrapper tries again the next day, and $pa_log says why" \
+  "[warn] private-backup auto: no complete automatic backup recorded yet; see $pa_log" \
+  "[info] - private-backup auto: archives written by the job since 2026-11-01T00:00:00Z: 0 (its own count: the destination is never listed, and nothing deletes old archives)" \
+  ! "complete (archive:" "last complete automatic backup 2"
+pa_healthy
+pa_write_record incomplete 0 "$pa_archive" 2 4
+pa_expect "incomplete run -> warn" -- \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z was INCOMPLETE (archive: $pa_archive): files that could not be read are missing from it; the wrapper tries again the next day, and $pa_log says which" \
+  ! "complete (archive:"
+# PA-5) an unreadable record and a destination file of the wrong form ->
+#       warns, and the path in it is not printed.
+pa_healthy
+printf 'not json\n' > "$pa_record"
+printf 'relative/%s\n' "${pa_dest##*/}" > "$pa_dest_file"
+pa_expect "unreadable record and a relative destination -> warns" -- \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
+  "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
+  ! "$pa_dest_ok" "${pa_dest##*/}"
+# PA-5b) a record of the right JSON but values of the wrong type or form
+#        (schema 2, an archive name not of the wrapper's form, a count that is
+#        a string) -> one warn naming the fields, and none of its values is
+#        reported as a result.
+pa_healthy
+printf '{"schema_version": 2, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "complete", "last_exit": 0, "last_archive": "other.age", "last_complete": "2026-11-29T03:00:00Z", "last_complete_epoch": %s, "archives": "3", "count_since": "2026-11-01T00:00:00Z", "pending_archive": ""}\n' \
+  "$(($(date +%s) - 2 * 86400))" > "$pa_record"
+pa_expect "record of the wrong form -> one warn, no result reported" -- \
+  "[warn] private-backup auto: record $pa_record has values of an unexpected form or that disagree (schema_version last_archive archives); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run" \
+  ! "last run 2026" "last complete automatic backup" "archives written by the job"
+# PA-5c) a run recorded as started (stopped, or its result not recorded) ->
+#        warn.
+pa_healthy
+pa_write_record started null "" 9 3 "$pa_archive"
+pa_expect "run recorded as started -> warn" -- \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pa_log" \
+  "[ok] private-backup auto: last complete automatic backup $pa_complete_at (9 days ago)" \
+  ! "complete (archive:"
+# PA-5d) every field of the right form, but the last complete time is not
+#        the time of its epoch (a time of January next to an epoch of two
+#        days ago, which would read as recent) and the attempt's time is not
+#        its epoch's -> one warn naming both, and the complete result whose
+#        time is no longer its attempt's, no result reported.
+pa_healthy
+yq -i -p=json -o=json '.last_complete = "2026-01-01T00:00:00Z" | .last_attempt_epoch = 1' "$pa_record"
+pa_expect "times that disagree with their epochs -> one warn, no result reported" -- \
+  "[warn] private-backup auto: record $pa_record has values of an unexpected form or that disagree (last_attempt last_complete last_result); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run" \
+  ! "last run 2026" "last complete automatic backup" "archives written by the job"
+# PA-5e) a complete result with exit 1 (the wrapper writes complete only
+#        after exit 0) -> one warn naming last_result.
+pa_healthy
+yq -i -p=json -o=json '.last_exit = 1' "$pa_record"
+pa_expect "complete result with exit 1 -> one warn, no result reported" -- \
+  "[warn] private-backup auto: record $pa_record has values of an unexpected form or that disagree (last_result); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run" \
+  ! "complete (archive:" "last complete automatic backup"
+# PA-5f) the record a symlink to a sound record -> unreadable, as the wrapper
+#        reads it (it moves a symlink aside).
+pa_healthy
+mv "$pa_record" "$fixture_home/pa-record-target.json"
+ln -s "$fixture_home/pa-record-target.json" "$pa_record"
+pa_expect "record a symlink -> unreadable" -- \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
+  ! "complete (archive:" "last complete automatic backup"
+rm -f "$pa_record" "$fixture_home/pa-record-target.json"
+# PA-5g) a line break at the end of the last field (a started run's
+#        pending_archive), which $(...) would strip -> unreadable.
+pa_healthy
+pa_write_record started null "" 9 3 "$pa_archive"
+yq -i -p=json -o=json '.pending_archive = .pending_archive + "\n"' "$pa_record"
+pa_expect "line break at the end of the last field -> unreadable" -- \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
+  ! "did not finish" "last complete automatic backup"
+# PA-5h) a NUL in a string of the record (pending_archive), which $(...)
+#        would drop -> unreadable; a NUL in the destination file -> of the
+#        wrong form.
+pa_healthy
+pa_write_record started null "" 9 3 "$pa_archive"
+sed 's/\.age"}/.age\\u0000"}/' "$pa_record" > "$pa_record.edit"
+mv "$pa_record.edit" "$pa_record"
+printf '%s\0\n' "$pa_dest" > "$pa_dest_file"
+pa_expect "NUL in the record and in the destination file -> unreadable and wrong form" -- \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
+  "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
+  ! "$pa_dest_ok" "did not finish"
+# PA-5i) a blank line after the destination path ($(...) would strip it)
+#        -> of the wrong form.
+pa_healthy
+printf '%s\n\n' "$pa_dest" > "$pa_dest_file"
+pa_expect "destination file with a blank line after the path -> wrong form" -- \
+  "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
+  ! "$pa_dest_ok"
+# PA-6) a managed file missing -> action naming the apply, nothing probed.
+pa_healthy
+rm -f "$pa_plist"
+pa_expect "plist missing -> action naming the apply" -- \
+  "[warn] private-backup auto plist missing: $pa_plist (private-backup-auto module)" \
+  "        \$ chezmoi apply $(printf '%q' "$pa_plist")" \
+  "$pa_wrapper_ok" ! "$pa_loaded" "not loaded"
+if [[ -s "$pa_state/calls" ]]; then
+  cat "$pa_state/calls" >&2
+  fail "test failed: with a managed file missing the private-backup auto job must not be probed"
+  status=1
+fi
+# PA-7) work does not list the module: a plist left in place -> action
+#       naming bootout and rm; none -> not managed. Nothing probed.
+pa_healthy
+doctor_expect "private-backup auto work with a plist left in place -> action naming bootout and rm" pa_doctor "$pa_path" work -- \
+  "[warn] private-backup auto plist left in place: $pa_plist (private-backup-auto module inactive for profile work) — launchd still loads it at every login" \
+  "        \$ launchctl bootout $pa_domain/$pa_label   # if it is loaded" \
+  "        \$ rm -i $(printf '%q' "$pa_plist")" \
+  ! "$pa_plist_ok"
+rm -f "$pa_plist"
+doctor_expect "private-backup auto work without a plist -> not managed" pa_doctor "$pa_path" work -- \
+  "[ok] private-backup auto not managed (private-backup-auto module inactive for profile work)" \
+  ! "left in place"
+if [[ -s "$pa_state/calls" ]]; then
+  cat "$pa_state/calls" >&2
+  fail "test failed: an inactive private-backup-auto module must not probe launchctl"
+  status=1
+fi
+rm -rf "$pa_home" "$pa_fakebin" "$pa_state"
+
 # UR) agent-tools usage reader (agent-tools-usage-reader module, #301).
 #     doctor stays report-only / exit 0. Presence is its own check: missing
 #     -> action naming mkdir + apply; a symlink to nothing -> absent-like

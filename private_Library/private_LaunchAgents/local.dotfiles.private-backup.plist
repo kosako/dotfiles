@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Managed by chezmoi from kosako/dotfiles (private-backup-auto module, #671).
+     The automatic private-backup: launchd starts the wrapper at login and
+     daily at 12:00 (on wake, when the Mac slept through it), and the wrapper
+     backs up only when its last complete backup is 7 days old or older. It
+     does nothing until a person writes the destination's path to
+     ~/.config/dotfiles/private-backup-auto.local. See docs/private-backup.md
+     before changing a value. No home path is written here: launchd gives
+     the agent its HOME, and the wrapper logs on its own. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.dotfiles.private-backup</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec "$HOME/.config/dotfiles/private-backup-auto"</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>12</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+</dict>
+</plist>

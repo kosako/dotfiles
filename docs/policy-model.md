@@ -541,6 +541,21 @@ login のときに、launchd の user agent(`~/Library/LaunchAgents/local.dotfil
   profile に plist が残っていれば action。**preflight**: 既存 file の置換 warn。値・手順・実測・限界は
   [ci-runner-autostart](ci-runner-autostart.md)。
 
+## private-backup の自動の取得(`private-backup-auto` module、#671)
+
+login のときと毎日 12:00 に、launchd の user agent(`~/Library/LaunchAgents/local.dotfiles.private-backup.plist`)が managed の
+wrapper(`~/.config/dotfiles/private-backup-auto`)を起動し、wrapper が期限を見て `private-backup.sh backup` を走らせる。
+
+- **module 列挙だけで gate**(capability 無し)。personal のみ列挙する。apply は 2 つの file を置くだけで `launchctl` を呼ばないが、
+  plist は次の login から launchd が読む。backup を始める合図は、人が置き場の file(`~/.config/dotfiles/private-backup-auto.local`、
+  非コミット)を書くことで、それまで wrapper は何もしない。止めるときは file を消す。
+- 無人で走らせる script は、手元の `main` の commit から `git archive` で取り出したものだけ(作業中の branch・未 commit の変更は
+  走らない)。`private-backup.sh` の runtime gate(`allowSecretsAccess`)はそのままかかる。
+- 置き場は一覧せず、古い archive を消さない(削除の口を持たない)。完全と数えるのは、共通の marker がその run の archive を
+  指し、`capture_incomplete` が false の run だけ。
+- **doctor**: 2 つの file、置き場の file の有無と形(path は出さず、置き場に触れない)、wrapper の記録、`launchctl print` での
+  job の状態。**preflight**: 既存 file の置換 warn。値・手順・限界は [private-backup](private-backup.md) の「自動の backup」。
+
 ## dormant capability の扱い(残す基準)
 
 宣言だけで実装が無い capability を schema に置いてよいのは、次の**両方**を満たすときだけ

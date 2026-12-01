@@ -72,7 +72,7 @@ backup は archive も marker も書かない。
 
 ## スクリプト
 
-`scripts/private-backup.sh`(手動起動のみ):
+`scripts/private-backup.sh`(人が手で起動する。backup は自動の job からも起動する。下の「自動の backup」):
 
 ```sh
 # backup: baseline + local 補足を解決し、暗号化アーカイブと marker を書く
@@ -155,6 +155,7 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
 - **第2段(完了)**: restore(dry-run 既定 / `--apply` / 既存は timestamp 退避 / 0700 temp /
   home-relative 検証 / symlink 親ディレクトリ経由の書き込み拒否 / verify 済みアーカイブのみ復元)。
   冒頭で `require_secrets_access` を通す。
+- **第3段(#671)**: 自動の backup(`private-backup-auto` module。下の「自動の backup」)。
 
 ## 新マシン bootstrap 手順(復元チェーン)
 
@@ -192,9 +193,83 @@ true になっていても、environmentKind の違反として拒否する(#357
 `~/.config/dotfiles/private-backup.recipient` を置くか `--recipient` で渡す(公開鍵なので
 secret ではないが repo にはコミットしない)。
 
+## 自動の backup(`private-backup-auto` module、#671)
+
+手で取る backup に加えて、launchd の user agent が 7 日ごとに自動で取る。verify と restore は手動のまま。設計の判断は #671。
+
+| もの | 持ち主 | 置く・書く |
+| --- | --- | --- |
+| launchd の user agent `~/Library/LaunchAgents/local.dotfiles.private-backup.plist` | dotfiles(`private_Library/private_LaunchAgents/`) | `chezmoi apply` が置く。launchd が次の login から読む |
+| wrapper `~/.config/dotfiles/private-backup-auto` | dotfiles(`private_dot_config/dotfiles/`) | `chezmoi apply` が置く。launchd が起動する |
+| 置き場の file `~/.config/dotfiles/private-backup-auto.local` | 人(git / chezmoi の管理外) | 人が書く。消すと止まる |
+| wrapper の記録 `~/.local/state/dotfiles/private-backup-auto.json` | wrapper | 試すたびに wrapper が書き直す |
+| log `~/Library/Logs/dotfiles-private-backup.log` | wrapper | wrapper と `private-backup.sh` の出力を追記する |
+
+### 動き
+
+- launchd は wrapper を login のときと毎日 12:00 に起動する(`RunAtLoad` と `StartCalendarInterval`)。launchd の man には、
+  sleep の間に過ぎた回は起きたときに 1 回にまとめて起動するとある。電源が切れていた日は、login のときの起動で拾う。
+- 置き場の file が無ければ、wrapper は log に 1 行書いて exit 0 で終わる。
+- 前回の完全な自動の backup から 7 日を過ぎていなければ、何もしない。過ぎていても、今日すでに試していれば翌日まで待つ
+  (失敗の通知が 1 日に何度も出ないため)。前回の日時が未来のとき(時計を戻したとき)は、取る。
+- 取る前に、試したこと(結果は `started`)と、これから書く archive の名前(`pending_archive`)を記録に書く。書けなければ
+  backup をせずに止める(1 日 1 回の制限を守れないため)。途中で止められた run や、結果を書けなかった run は `started` の
+  まま残り、翌日まで取り直さない。結果の書き込みに失敗したときも、通知して exit 1 で終わる。次の run は、`pending_archive`
+  の名前の file が置き場にあれば数に足す(名前を指定した有無の確認で、一覧はしない)。
+- 記録の値は、JSON の型と wrapper が書く形(数は 15 桁までの先頭 0 の無い整数、日時と日付は決まった形、結果は決まった語)
+  と、値どうしの一致(日時の文字列が隣の epoch の UTC の日時と同じ、結果ごとに wrapper が書く組み合わせ。例えば
+  `complete` は exit 0 で archive を持ち、`pending_archive` は空で、完全な backup の日時が試行の日時と同じ)を、全 field で
+  確かめる。制御文字(改行と NUL を含む)のある文字列も受け付けない(NUL は `$(...)` が黙って落とすので、yq の中で数える)。置き場の file は 1 行だけを受け付け(NUL や、path の後の空行があれば止める)、marker の archive の名前に制御文字があれば不明として数えない。symlink の記録も読めない記録として扱う。doctor も同じ規則で
+  確かめる。合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で
+  数え直す。新しい記録の `count_since` が数え始めの日時で、doctor は「いつからの数か」を添えて出す。
+- 取るときは、chezmoi の source の repo(`chezmoi source-path`)の手元の `main` の commit から、`scripts/` と `.chezmoidata/` を
+  `git archive` で一時 directory に取り出し、そこの `private-backup.sh backup --out <置き場>/<名前> --yes` を走らせる。checkout が
+  別の branch にあっても、commit していない変更があっても、それは走らない。取り出した tree に symlink があれば、走らせずに
+  止める(link の先は main の外でありうるため)。手元の `main` が古ければ、その commit の対象の一覧で取る(pull すれば
+  追いつく)。recipient は手動と同じ `~/.config/dotfiles/private-backup.recipient`。
+- archive の名前は毎回違う(`private-backup-auto-<UTC の日時>-<乱数 8 桁>.age`)。手で取る backup と `--out` が重ならないので、
+  lock は要らない。古い archive は消さない(1 回は 300 KB ほど)。
+- 完全と数えるのは、exit 0 で、archive が `--out` にあり、共通の marker(`~/.local/state/dotfiles/private-backup.json`)の
+  `archive` がその名前で、`capture_incomplete` が JSON の真偽値の false の run だけ。marker は手で取る backup と共有なので、名前が違えば
+  その run の結果としては読まない(不明)。不完全・不明・失敗の run は数えず、macOS の通知を出し、翌日に取り直す。
+  `private-backup.sh` の前で止まったとき(置き場の file の形、置き場の directory、main の有無など)も同じ。
+- 置き場の中は一覧しない。launchd から起動した job は、iCloud Drive のもとからある folder の一覧を読めない(2026-12-01 に
+  測った。macOS が画面を出さずに拒否する)。書く・rename で移す・名前を指定して有無を確かめるのは通る。archive の数は
+  wrapper が記録で数える。
+- 自動の backup は復号を確かめない。verify は人が手で行う(間隔は決めていない)。
+
+### 始める・止める
+
+1. personal の profile で apply し、2 つの file を置く。
+2. 置き場の directory を作り、その絶対 path を 1 行で置き場の file に書く。
+
+   ```sh
+   mkdir -p '<同期 folder>/<dir>'
+   printf '%s\n' '<同期 folder>/<dir>' > ~/.config/dotfiles/private-backup-auto.local
+   ```
+
+3. launchd は次の login から plist を読む。今すぐ読ませるなら、人が
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.private-backup.plist` を実行する(読むとすぐ 1 回起動する)。
+
+- 今すぐ 1 回起動する: `launchctl kickstart gui/$(id -u)/local.dotfiles.private-backup`(7 日と 1 日 1 回の判定はそのまま)。
+- 止める: 置き場の file を消す。
+- 完全に外す: `launchctl bootout gui/$(id -u)/local.dotfiles.private-backup` の後、profile から module を外し、plist を消す。
+- 新しい machine に restore した後は、置き場の file を書き直す(backup の対象に入れていない)。
+
+### doctor・preflight
+
+- doctor の「private-backup auto」節: 2 つの file、置き場の file の有無と形、wrapper の記録(前回の run の結果、前回の完全な
+  自動の backup からの日数、job が数えた archive の数)、`launchctl print` での job の状態。置き場の path は出さず、置き場にも
+  触れない(agent の shell から iCloud Drive の path を確かめると、許可の画面が出うるため。#662)。置き場の file がある間、
+  前回の完全な backup が 14 日より古ければ warn。前回の run が失敗・不完全・不明・途中(`started`)なら warn。記録の値は
+  型と形と食い違いを確かめ、合わない記録は 1 行の warn にして、その値を結果としては出さない。run の合間の not running は正常。
+  module の無い profile に plist が残っていれば action。
+- preflight: 2 つの file の置換の warn。
+
 ## 安全境界(スクリプトが守る規約)
 
-- backup / restore は **手動起動のみ**・`chezmoi apply` 非結合。
+- verify / restore は **手動起動のみ**。backup は手動と、自動の job(上の「自動の backup」)から起動する。どれも
+  `chezmoi apply` には結合しない(apply は自動の job の file を置くだけで、backup を走らせない)。
 - **runtime gate**: 実 profile を chezmoi config から fail-closed に取得し、
   `allowSecretsAccess != true`(work / client / sandbox / agent など)では実行を拒否する。
 - restore は home-relative entry のみ許可・**0700 temp** に展開して検証後 copy・
@@ -224,6 +299,7 @@ secret ではないが repo にはコミットしない)。
   local 補足は **存在のみ**(中身・件数を出さない。`docs/local-overrides.md` の規約に従う)。archive は最後の path の
   要素だけを出し、`-` で始まる名前(`--out ./-name` が記録する形)もそのまま出す。名前が残らない値(`/` で終わる)は
   unknown にする(#444。以前は basename が option と読んで失敗し、doctor がそこで止まっていた)。
+  自動の backup の節(「private-backup auto」)は上の「自動の backup」。
 - marker・manifest に絶対 home path / host 名 / private list path を入れない。
 - 復元チェーンの循環を避ける: 復元に必要な op 設定 / 1Password sign-in 材料を
   アーカイブにだけ置かない。新マシンで最初に手動で用意するものを docs に固定する。

@@ -68,6 +68,13 @@ profiles:
       # ~/Library/LaunchAgents at the next login: listing it here installs
       # the autostart (a person approves that, agent-tools#803).
       - ci-runner-autostart
+      # #671: the automatic private-backup (a launchd user agent and its
+      # wrapper: at login and daily, back up with main's private-backup.sh
+      # when the last complete automatic backup is 7 days old). Module-gated,
+      # personal only. Apply places the two files and calls no launchctl;
+      # launchd reads ~/Library/LaunchAgents at the next login, and the
+      # wrapper does nothing until a person writes the destination file.
+      - private-backup-auto
     capabilities:
       installPackages: true
       installGuiApps: true
