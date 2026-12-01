@@ -199,4 +199,23 @@ if [[ "$wiring_failed" -ne 0 ]]; then
   exit 1
 fi
 
+# Every scripts/*.sh (the glob of the CI bash syntax step) starts with
+# `#!/usr/bin/env bash`, the source-only libraries included. The agent-tools
+# quality-loop hook picks `/bin/bash -O extglob -n` over `/bin/sh -n` by the
+# shebang alone (agent-tools#821): a script without one is parsed by sh,
+# which cannot read process substitution, so every edit to it reports a
+# false syntax error (#663). `|| true` keeps a last line with no newline.
+shebang_bad=()
+for script in "$DOTFILES_ROOT"/scripts/*.sh; do
+  first_line=""
+  IFS= read -r first_line < "$script" || true
+  [[ "$first_line" == '#!/usr/bin/env bash' ]] || shebang_bad+=("${script##*/}")
+done
+if [[ "${#shebang_bad[@]}" -eq 0 ]]; then
+  ok "every scripts/*.sh starts with #!/usr/bin/env bash"
+else
+  fail "scripts/*.sh whose first line is not #!/usr/bin/env bash (the quality-loop hook parses them with sh): ${shebang_bad[*]}"
+  exit 1
+fi
+
 ok "shell syntax gate tests passed"
