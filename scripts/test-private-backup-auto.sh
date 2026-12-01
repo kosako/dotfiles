@@ -391,6 +391,7 @@ case "\$(cat $(shell_single_quote "$w_root/fake-mode"))" in
   fail) exit 4 ;;
   zero-nofile) printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker" ;;
   complete) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker" ;;
+  nularchive) : > "\$out"; printf '{"archive":"%s%s","capture_incomplete":false}\n' "\$name" '\u0000' > "\$marker" ;;
   strfalse) : > "\$out"; printf '{"archive":"%s","capture_incomplete":"false"}\n' "\$name" > "\$marker" ;;
   lock-state) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker"; chmod 500 "\${marker%/*}" ;;
   term) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker"; kill -TERM "\$PPID" ;;
@@ -437,7 +438,7 @@ else
 fi
 # 6g) The marker names another archive (a manual run in between), or has no
 #     capture_incomplete: unknown, not counted, notified.
-for mode in other nofield strfalse; do
+for mode in other nofield strfalse nularchive; do
   w_fake_case "$mode"
   if w_outcome unknown 0 6 "Automatic backup could not be confirmed. See ~/Library/Logs/dotfiles-private-backup.log"; then
     pass "a marker that does not speak for this run ($mode) is not counted complete and is notified"
@@ -500,6 +501,12 @@ if w_stop_case "$w_dest_file must hold one absolute directory path on one line";
 else
   miss "a destination file of two lines must stop the run (rc $w_rc)"
 fi
+printf '%s\0\n' "$w_dest" > "$w_dest_file"
+if w_stop_case "$w_dest_file must hold one absolute directory path on one line"; then
+  pass "a destination file holding a NUL byte stops the run"
+else
+  miss "a destination file holding a NUL byte must stop the run (rc $w_rc)"
+fi
 printf '%s\n' "$w_root/missing" > "$w_dest_file"
 if w_stop_case "the destination directory named in $w_dest_file does not exist"; then
   pass "a missing destination directory stops the run"
@@ -542,7 +549,9 @@ run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 #     would be counted twice) are refused the same way.
 #     A line break at the end of the last field (pending_archive), which
 #     $(...) would strip, is refused too.
-for bad in json string result mismatch newline trailing exit pending; do
+#     A NUL in a string (pending_archive here), which $(...) would drop
+#     without a trace, is refused too.
+for bad in json string result mismatch newline trailing nul exit pending; do
   rm -f "$w_state" "$w_state".unreadable-*
   case "$bad" in
     json) printf 'not json\n' > "$w_state" ;;
@@ -565,6 +574,11 @@ for bad in json string result mismatch newline trailing exit pending; do
     trailing)
       w_set_state 0 "" 5 "private-backup-auto-20261130T030000Z-0123abcd.age"
       w_edit '.pending_archive = .pending_archive + "\n"'
+      ;;
+    nul)
+      w_set_state 0 "" 5 "private-backup-auto-20261130T030000Z-0123abcd.age"
+      sed 's/0123abcd\.age"}/0123abcd.age\\u0000"}/' "$w_state" > "$w_state.edit"
+      mv "$w_state.edit" "$w_state"
       ;;
     exit | pending)
       w_set_state "$(($(date +%s) - 86400))" "" 5

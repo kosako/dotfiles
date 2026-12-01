@@ -1243,6 +1243,7 @@ report_pba_record() {
   # shift the ones after it. A wrong type becomes "x", which no form accepts.
   # A symlink is unreadable, as to the wrapper, which moves it aside.
   if [[ ! -f "$pba_record" || -L "$pba_record" ]] || ! fields="$(yq -p=json -o=tsv '[
+      ([.. | select(tag == "!!str") | select(test("[[:cntrl:]]"))] | length | tostring),
       (if (.schema_version | tag) == "!!int" then (.schema_version | tostring) else "x" end),
       (if (.last_attempt | tag) == "!!str" then .last_attempt else "x" end),
       (if (.last_attempt_epoch | tag) == "!!int" then (.last_attempt_epoch | tostring) else "x" end),
@@ -1260,14 +1261,17 @@ report_pba_record() {
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
-  # Closed by the "|." mark ($(...) strips trailing line breaks; the mark
-  # keeps one at the end of the last field in view), no control character
-  # (a line break would end read early and drop the fields after it), and
-  # exactly twelve fields.
-  if [[ "$fields" != *'|.' ]]; then
+  # No string in the record holds a control character (yq counts them first:
+  # $(...) drops a NUL byte without a trace), the fields are closed by the
+  # "|." mark ($(...) strips trailing line breaks; the mark keeps one at the
+  # end of the last field in view), none holds a control character (a line
+  # break would end read early and drop the fields after it), and there are
+  # exactly twelve.
+  if [[ "$fields" != '0|'*'|.' ]]; then
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
+  fields="${fields#0|}"
   fields="${fields%|.}"
   pipes="${fields//[!|]/}"
   if [[ "$fields" == *[[:cntrl:]]* || ${#pipes} -ne 11 ]]; then
@@ -1411,7 +1415,12 @@ if module_active_for_profile "$profile" private-backup-auto; then
   # The destination file: its form only, the same check as the wrapper's.
   pba_configured=0
   if [[ -f "$pba_dest_file" && ! -L "$pba_dest_file" ]]; then
-    pba_dest="$(cat "$pba_dest_file" 2>/dev/null)" || pba_dest=""
+    # $(...) drops a NUL byte without a trace: a file holding one is of the
+    # wrong form before it is read, as to the wrapper.
+    pba_dest=""
+    if LC_ALL=C tr -d '\000' < "$pba_dest_file" 2>/dev/null | cmp -s - "$pba_dest_file"; then
+      pba_dest="$(cat "$pba_dest_file" 2>/dev/null)" || pba_dest=""
+    fi
     if [[ -n "$pba_dest" && "$pba_dest" != *[[:cntrl:]]* && "$pba_dest" == /* ]]; then
       pba_configured=1
       ok "private-backup auto: destination file $pba_dest_file present (one absolute path; the destination itself is not checked here)"

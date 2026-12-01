@@ -90,21 +90,23 @@ exit_re='^(0|[1-9][0-9]{0,2}|null)$'
 time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
-# record_fields_ok FIELDS — whether FIELDS (the record's twelve fields, as
-# read below, joined by "|" and closed by a "|." mark) all have the JSON type and the form this script
+# record_fields_ok FIELDS — whether FIELDS (as read below: the number of
+# strings in the record that hold a control character, then the record's
+# twelve fields, joined by "|" and closed by a "|." mark) all have the JSON type and the form this script
 # writes, and agree with each other; sets r_* to them. A number is an integer
 # of at most 15 digits without a leading zero (bash arithmetic reads it as
 # decimal and cannot overflow); a time is the UTC time of the epoch next to
 # it; each result comes with the fields this script writes with it (below).
-# No field may hold a control character: a line break would end read early
-# and drop the fields after it. The closing mark keeps a line break at the
-# end of the last field in view: $(...) strips trailing line breaks, and
-# without the mark they would leave no trace. doctor's "private-backup
+# No string may hold a control character. yq counts them, since $(...)
+# drops a NUL byte without a trace; a line break would also end read early
+# and drop the fields after it, and the closing mark keeps one at the end of
+# the last field in view ($(...) strips trailing line breaks). doctor's "private-backup
 # auto" section applies the same rules: keep the two equal
 # (test-private-backup-auto.sh and test-doctor.sh feed both such records).
 record_fields_ok() {
   local f="$1" pipes
-  [[ "$f" == *'|.' ]] || return 1
+  [[ "$f" == '0|'*'|.' ]] || return 1
+  f="${f#0|}"
   f="${f%|.}"
   pipes="${f//[!|]/}"
   [[ "$f" != *[[:cntrl:]]* && ${#pipes} -eq 11 ]] || return 1
@@ -154,6 +156,7 @@ if [[ -e "$state" || -L "$state" ]]; then
     # empty field would shift the ones after it. A wrong type becomes "x",
     # which no form accepts.
     fields="$(yq -p=json -o=tsv '[
+      ([.. | select(tag == "!!str") | select(test("[[:cntrl:]]"))] | length | tostring),
       (if (.schema_version | tag) == "!!int" then (.schema_version | tostring) else "x" end),
       (if (.last_attempt | tag) == "!!str" then .last_attempt else "x" end),
       (if (.last_attempt_epoch | tag) == "!!int" then (.last_attempt_epoch | tostring) else "x" end),
@@ -242,6 +245,11 @@ give_up() {
 
 dest=""
 if [[ -f "$dest_file" && ! -L "$dest_file" ]]; then
+  # $(...) drops a NUL byte without a trace, so a file holding one is
+  # refused before it is read.
+  if ! LC_ALL=C tr -d '\000' <"$dest_file" 2>/dev/null | cmp -s - "$dest_file"; then
+    give_up "$dest_file must hold one absolute directory path on one line"
+  fi
   dest="$(cat "$dest_file" 2>/dev/null)" || dest=""
 else
   give_up "$dest_file is not a regular file"
@@ -331,10 +339,11 @@ fi
 result=failed
 if [[ "$rc" -eq 0 && -n "$written" ]]; then
   # The marker is shared with manual runs: it speaks for this run only when
-  # it names this run's archive, and capture_incomplete counts only as a
+  # it names this run's archive (a name holding a control character, which
+  # $(...) could drop, names none), and capture_incomplete counts only as a
   # JSON boolean (the string "false" is not one).
   m_fields="$(yq -p=json -o=tsv '[
-    (if (.archive | tag) == "!!str" then .archive else "" end),
+    (if (.archive | tag) == "!!str" and ((.archive | test("[[:cntrl:]]")) | not) then .archive else "" end),
     (if (.capture_incomplete | tag) == "!!bool" then (.capture_incomplete | tostring) else "" end)
   ] | join("|")' "$marker" 2>/dev/null)" || m_fields=""
   m_archive="" m_incomplete=""

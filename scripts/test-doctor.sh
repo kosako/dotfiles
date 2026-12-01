@@ -2606,6 +2606,18 @@ yq -i -p=json -o=json '.pending_archive = .pending_archive + "\n"' "$pa_record"
 pa_expect "line break at the end of the last field -> unreadable" -- \
   "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
   ! "did not finish" "last complete automatic backup"
+# PA-5h) a NUL in a string of the record (pending_archive), which $(...)
+#        would drop -> unreadable; a NUL in the destination file -> of the
+#        wrong form.
+pa_healthy
+pa_write_record started null "" 9 3 "$pa_archive"
+sed 's/\.age"}/.age\\u0000"}/' "$pa_record" > "$pa_record.edit"
+mv "$pa_record.edit" "$pa_record"
+printf '%s\0\n' "$pa_dest" > "$pa_dest_file"
+pa_expect "NUL in the record and in the destination file -> unreadable and wrong form" -- \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
+  "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
+  ! "$pa_dest_ok" "did not finish"
 # PA-6) a managed file missing -> action naming the apply, nothing probed.
 pa_healthy
 rm -f "$pa_plist"
