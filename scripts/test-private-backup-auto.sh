@@ -540,7 +540,9 @@ run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 # A line break inside a field (count_since here), a complete result with
 #     exit 1, and a complete result that still names a pending archive (it
 #     would be counted twice) are refused the same way.
-for bad in json string result mismatch newline exit pending; do
+#     A line break at the end of the last field (pending_archive), which
+#     $(...) would strip, is refused too.
+for bad in json string result mismatch newline trailing exit pending; do
   rm -f "$w_state" "$w_state".unreadable-*
   case "$bad" in
     json) printf 'not json\n' > "$w_state" ;;
@@ -559,6 +561,10 @@ for bad in json string result mismatch newline exit pending; do
       # that passes every other rule.
       w_set_state 0 "" 5
       w_edit '.last_exit = null | .pending_archive = "private-backup-auto-20261130T030000Z-0123abcd.age" | .count_since = "2026-11-01T00:00:00Z\nx"'
+      ;;
+    trailing)
+      w_set_state 0 "" 5 "private-backup-auto-20261130T030000Z-0123abcd.age"
+      w_edit '.pending_archive = .pending_archive + "\n"'
       ;;
     exit | pending)
       w_set_state "$(($(date +%s) - 86400))" "" 5

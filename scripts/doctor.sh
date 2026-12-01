@@ -1254,13 +1254,21 @@ report_pba_record() {
       (if (.last_complete_epoch | tag) == "!!int" then (.last_complete_epoch | tostring) else "x" end),
       (if (.archives | tag) == "!!int" then (.archives | tostring) else "x" end),
       (if (.count_since | tag) == "!!str" then .count_since else "x" end),
-      (if (.pending_archive | tag) == "!!str" then .pending_archive else "x" end)
+      (if (.pending_archive | tag) == "!!str" then .pending_archive else "x" end),
+      "."
     ] | join("|")' "$pba_record" 2>/dev/null)"; then
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
-  # No control character (a line break would end read early and drop the
-  # fields after it) and exactly twelve fields.
+  # Closed by the "|." mark ($(...) strips trailing line breaks; the mark
+  # keeps one at the end of the last field in view), no control character
+  # (a line break would end read early and drop the fields after it), and
+  # exactly twelve fields.
+  if [[ "$fields" != *'|.' ]]; then
+    warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
+    return 0
+  fi
+  fields="${fields%|.}"
   pipes="${fields//[!|]/}"
   if [[ "$fields" == *[[:cntrl:]]* || ${#pipes} -ne 11 ]]; then
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"

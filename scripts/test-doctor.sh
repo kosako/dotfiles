@@ -2598,6 +2598,14 @@ pa_expect "record a symlink -> unreadable" -- \
   "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
   ! "complete (archive:" "last complete automatic backup"
 rm -f "$pa_record" "$fixture_home/pa-record-target.json"
+# PA-5g) a line break at the end of the last field (a started run's
+#        pending_archive), which $(...) would strip -> unreadable.
+pa_healthy
+pa_write_record started null "" 9 3 "$pa_archive"
+yq -i -p=json -o=json '.pending_archive = .pending_archive + "\n"' "$pa_record"
+pa_expect "line break at the end of the last field -> unreadable" -- \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
+  ! "did not finish" "last complete automatic backup"
 # PA-6) a managed file missing -> action naming the apply, nothing probed.
 pa_healthy
 rm -f "$pa_plist"

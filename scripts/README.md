@@ -1346,7 +1346,7 @@ wrapper は、偽の chezmoi(`source-path` と `data`)と偽の osascript を前
 `private-backup.sh` で、不完全・marker が別の archive を指す・捕捉の状態が無い・捕捉の状態が文字列の `"false"`・失敗(archive の
 有無の両方)・exit 0 で archive が無い run を完全と数えず通知すること、置き場の file の形・置き場の directory・main の有無・
 `.chezmoidata/` の無い main・main の symlink で `private-backup.sh` の前に止まること(symlink の先は走らない)、読めない記録
-(JSON でない、数が文字列、結果が決まった語でない、日時が epoch と食い違う、field に改行がある、`complete` なのに exit が 1 か
+(JSON でない、数が文字列、結果が決まった語でない、日時が epoch と食い違う、field に改行がある(最後の field の末尾を含む)、`complete` なのに exit が 1 か
 pending がある)を上書きせずに退避して数え直すこと、未来の日時の
 記録で取ること、同じ日の 2 回目に通知しないことを見る。記録を backup の前に書けなければ取らないこと、結果を書けなければ
 exit 1 で通知し記録が `started` のまま残ること、backup の途中の TERM で `started` のまま残り同じ日に取り直さないこと、
