@@ -246,12 +246,16 @@ w_field() { yq -p=json -o=tsv "$1" "$w_state"; }
 w_logged() { grep -Fq "$1" "$w_log"; }
 w_notes_count() { if [[ -f "$w_notes" ]]; then wc -l < "$w_notes" | tr -d ' '; else echo 0; fi; }
 # w_set_state LAST_COMPLETE_EPOCH LAST_ATTEMPT_DAY ARCHIVES — a record as the
-# wrapper writes it.
+# wrapper writes it (ARCHIVES is written as given, so a case can make it a
+# string). The count runs since 2026-11-01.
+w_since="2026-11-01T00:00:00Z"
 w_set_state() {
   mkdir -p "${w_state%/*}"
-  printf '{"schema_version": 1, "last_attempt": "", "last_attempt_epoch": 0, "last_attempt_day": "%s", "last_result": "complete", "last_exit": 0, "last_archive": "", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s}\n' \
-    "$2" "$( [[ "$1" -gt 0 ]] && date -u +%Y-%m-%dT%H:%M:%SZ || true)" "$1" "$3" > "$w_state"
+  printf '{"schema_version": 1, "last_attempt": "2026-11-01T00:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "%s", "last_result": "complete", "last_exit": 0, "last_archive": "", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "%s"}\n' \
+    "$2" "$( [[ "$1" -gt 0 ]] && date -u +%Y-%m-%dT%H:%M:%SZ || true)" "$1" "$3" "$w_since" > "$w_state"
 }
+# w_asides — the records the wrapper moved aside, one per line.
+w_asides() { find "${w_state%/*}" -name "${w_state##*/}.unreadable-*" | LC_ALL=C sort; }
 name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
 
 # 6a) Not configured: no destination file -> exit 0, nothing run or recorded.
@@ -300,8 +304,9 @@ if [[ "$age_gate" == run ]]; then
     && [[ "$(w_field .last_result)" == complete && "$(w_field .archives)" == 1 \
       && "$(w_field .last_archive)" == "$first" && "$(w_field .last_exit)" == 0 \
       && "$(w_field .last_complete_epoch)" =~ ^[1-9][0-9]*$ \
-      && "$(w_field .last_attempt_day)" == "$(date +%Y-%m-%d)" ]] \
-    && [[ "$(yq -p=json -o=tsv '.archive' "$w_marker")" == "$first" ]] \
+      && "$(w_field .last_attempt_day)" == "$(date +%Y-%m-%d)" \
+      && "$(w_field .count_since)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    && [[ -z "$(w_asides)" && "$(yq -p=json -o=tsv '.archive' "$w_marker")" == "$first" ]] \
     && w_logged "backing up from main ($main_commit) as $first" && w_logged "complete: $first" \
     && [[ "$(w_notes_count)" -eq 0 ]]; then
     pass "a due run writes one archive of the fixed name form from main, records it complete and notifies nothing"
@@ -373,6 +378,9 @@ case "\$(cat $(shell_single_quote "$w_root/fake-mode"))" in
   fail-written) : > "\$out"; exit 3 ;;
   fail) exit 4 ;;
   zero-nofile) printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker" ;;
+  strfalse) : > "\$out"; printf '{"archive":"%s","capture_incomplete":"false"}\n' "\$name" > "\$marker" ;;
+  lock-state) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker"; chmod 500 "\${marker%/*}" ;;
+  term) : > "\$out"; printf '{"archive":"%s","capture_incomplete":false}\n' "\$name" > "\$marker"; kill -TERM "\$PPID" ;;
 esac
 exit 0
 SH
@@ -416,7 +424,7 @@ else
 fi
 # 6g) The marker names another archive (a manual run in between), or has no
 #     capture_incomplete: unknown, not counted, notified.
-for mode in other nofield; do
+for mode in other nofield strfalse; do
   w_fake_case "$mode"
   if w_outcome unknown 0 6 "Automatic backup could not be confirmed. See ~/Library/Logs/dotfiles-private-backup.log"; then
     pass "a marker that does not speak for this run ($mode) is not counted complete and is notified"
@@ -510,16 +518,29 @@ else
 fi
 run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 
-# 6k) A record that cannot be read starts again (a backup is due), and a
-#     last complete backup in the future (the clock was set back) is due.
-printf 'not json\n' > "$w_state"
-printf 'other\n' > "$w_root/fake-mode"
-w_run
-if w_logged "could not be read; starting a new one" && [[ "$(w_field .archives)" == 1 && "$(w_field .last_result)" == unknown ]]; then
-  pass "an unreadable record starts a new one and the run goes ahead"
-else
-  miss "an unreadable record must start a new one (rc $w_rc)"
-fi
+# 6k) A record that cannot be read (not JSON, or a count that is a string
+#     such as "08", which bash arithmetic would read as octal) is moved aside,
+#     never overwritten, and a new count starts from now; the run goes ahead.
+for bad in json string; do
+  rm -f "$w_state" "$w_state".unreadable-*
+  if [[ "$bad" == json ]]; then
+    printf 'not json\n' > "$w_state"
+  else
+    w_set_state 0 "" '"08"'
+  fi
+  cp "$w_state" "$w_root/bad-record"
+  printf 'other\n' > "$w_root/fake-mode"
+  w_run
+  aside="$(w_asides)"
+  if [[ "$w_rc" -eq 1 && -n "$aside" ]] && cmp -s "$w_root/bad-record" "$aside" \
+    && w_logged "could not be read; moved it to $aside and started a new count" \
+    && [[ "$(w_field .archives)" == 1 && "$(w_field .last_result)" == unknown && "$(w_field .count_since)" != "$w_since" ]]; then
+    pass "an unreadable record ($bad) is moved aside unchanged and a new count starts"
+  else
+    miss "an unreadable record ($bad) must be moved aside and a new count started (rc $w_rc)"
+  fi
+done
+rm -f "$w_state".unreadable-*
 w_set_state "$(($(date +%s) + 86400))" "" 7
 w_run
 if [[ "$(w_field .archives)" == 8 && "$(w_field .last_attempt_day)" == "$(date +%Y-%m-%d)" ]]; then
@@ -527,6 +548,72 @@ if [[ "$(w_field .archives)" == 8 && "$(w_field .last_attempt_day)" == "$(date +
 else
   miss "a last complete backup dated in the future must be due (rc $w_rc)"
 fi
+
+# 6l) The record cannot be written: before the backup -> nothing backed up;
+#     after it -> exit 1, notified, the record still says the run started
+#     (so the next start today waits for tomorrow).
+#     Skipped as root, whom a 0500 directory does not stop.
+if [[ "$(id -u)" != "0" ]]; then
+  w_state_dir="${w_state%/*}"
+  : > "$w_root/fake-argv"
+  w_set_state 0 "" 5
+  chmod 500 "$w_state_dir"
+  before_notes="$(w_notes_count)"
+  w_run
+  chmod 700 "$w_state_dir"
+  if [[ "$w_rc" -eq 1 && ! -s "$w_root/fake-argv" && "$(w_field .archives)" == 5 ]] \
+    && w_logged "not backing up: the record $w_state could not be written" \
+    && [[ "$(w_notes_count)" -eq $((before_notes + 1)) ]]; then
+    pass "a record that cannot be written before the backup stops the run before private-backup.sh"
+  else
+    miss "a record that cannot be written before the backup must stop the run (rc $w_rc)"
+  fi
+  printf 'lock-state\n' > "$w_root/fake-mode"
+  w_set_state 0 "" 5
+  before_notes="$(w_notes_count)"
+  w_run
+  chmod 700 "$w_state_dir"
+  if [[ "$w_rc" -eq 1 && "$(w_field .last_result)" == started && "$(w_field .last_attempt_day)" == "$(date +%Y-%m-%d)" ]] \
+    && w_logged "could not be recorded in $w_state; the record still says this run started" \
+    && tail -n 1 "$w_notes" | grep -Fxq "Automatic backup result could not be recorded. See ~/Library/Logs/dotfiles-private-backup.log" \
+    && [[ "$(w_notes_count)" -eq $((before_notes + 1)) ]]; then
+    pass "a result that cannot be recorded exits 1, is notified, and leaves the run recorded as started"
+  else
+    miss "a result that cannot be recorded must exit 1 and leave the run recorded as started (rc $w_rc)"
+  fi
+fi
+
+# 6m) Stopped by TERM during the backup: the record says started, and the
+#     next start the same day waits for tomorrow.
+printf 'term\n' > "$w_root/fake-mode"
+w_set_state 0 "" 5
+w_run
+term_rc="$w_rc"
+w_run
+if [[ "$term_rc" -eq 143 && "$(w_field .last_result)" == started && "$w_rc" -eq 0 ]] \
+  && tail -n 1 "$w_log" | grep -Fq "due, but already tried today" \
+  && [[ -z "$(find "$w_root/tmp" -mindepth 1 -maxdepth 1 -name 'dotfiles-private-backup-auto.*')" ]]; then
+  pass "a run stopped by TERM stays recorded as started, removes its tree, and is not retried the same day"
+else
+  miss "a run stopped by TERM must stay recorded as started and not be retried the same day (rc $term_rc, then $w_rc)"
+fi
+
+# 6n) A symbolic link in main's scripts/ (here private-backup.sh pointing at
+#     a script outside the archive) stops the run; the target never runs.
+printf '#!/bin/sh\n: > %s\n' "$(shell_single_quote "$w_root/poisoned-link")" > "$w_root/outside.sh"
+chmod 755 "$w_root/outside.sh"
+run_git "$fake_repo" rm --quiet scripts/private-backup.sh
+mkdir -p "$fake_repo/scripts"
+ln -s "$w_root/outside.sh" "$fake_repo/scripts/private-backup.sh"
+run_git "$fake_repo" add scripts/private-backup.sh
+run_git "$fake_repo" commit --quiet -m link
+if w_stop_case "main ($(run_git "$fake_repo" rev-parse HEAD)) has a symbolic link under scripts/ or .chezmoidata/" \
+  && [[ ! -e "$w_root/poisoned-link" ]]; then
+  pass "a symbolic link in main's scripts/ stops the run and its target never runs"
+else
+  miss "a symbolic link in main's scripts/ must stop the run before anything runs (rc $w_rc)"
+fi
+run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 
 if [[ "$status" -eq 0 ]]; then
   ok "private-backup-auto tests passed"

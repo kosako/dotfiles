@@ -1205,7 +1205,8 @@ section "private-backup auto (report-only)"
 # an agent's shell can raise a permission prompt, #662), the record and the
 # job's state from `launchctl print` through bounded_probe. The record is
 # repo-external and could be hand-edited, so every field is checked for its
-# form and anything odd is shown as unknown. It starts and stops nothing.
+# type and form, and a record with anything odd is reported as such, never
+# as a result. It starts and stops nothing.
 pba_label="local.dotfiles.private-backup"
 pba_plist="$HOME/Library/LaunchAgents/$pba_label.plist"
 pba_wrapper="$HOME/.config/dotfiles/private-backup-auto"
@@ -1214,11 +1215,17 @@ pba_record="$HOME/.local/state/dotfiles/private-backup-auto.json"
 pba_log="$HOME/Library/Logs/dotfiles-private-backup.log"
 pba_stale_days=14
 pba_time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+pba_day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+pba_int_re='^(0|[1-9][0-9]{0,14})$'
 pba_name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
 # report_pba_record CONFIGURED — the wrapper's record. With CONFIGURED 0 (no
 # destination file: the job is stopped) nothing is warned about its age.
+# Every field must have the JSON type and the form the wrapper writes, and
+# the fields must agree; a record that does not is reported as such, and
+# none of its values is shown as a result (the wrapper moves it aside and
+# starts a new count at its next run).
 report_pba_record() {
-  local configured="$1" fields attempt result code archive complete epoch archives age days
+  local configured="$1" fields pipes schema attempt attempt_epoch day result code archive complete epoch archives since bad="" age days
   if [[ ! -e "$pba_record" && ! -L "$pba_record" ]]; then
     if [[ "$configured" -eq 1 ]]; then
       item "private-backup auto: no automatic run recorded yet (launchd starts the wrapper at the next login and daily at 12:00)"
@@ -1226,22 +1233,63 @@ report_pba_record() {
     return 0
   fi
   # Joined by "|": read splits a run of tabs as one, so an empty field would
-  # shift the ones after it. last_exit is read without a default: the
-  # wrapper writes null for a run that stopped before private-backup.sh.
-  if [[ ! -f "$pba_record" ]] || ! fields="$(yq -p=json -o=tsv \
-    '[(.last_attempt // "") | tostring, (.last_result // "") | tostring, .last_exit | tostring, (.last_archive // "") | tostring, (.last_complete // "") | tostring, (.last_complete_epoch // "") | tostring, (.archives // "") | tostring] | join("|")' \
-    "$pba_record" 2>/dev/null)"; then
-    warn "private-backup auto: record $pba_record unreadable (the wrapper starts a new one at its next run)"
+  # shift the ones after it. A wrong type becomes "x", which no form accepts.
+  if [[ ! -f "$pba_record" ]] || ! fields="$(yq -p=json -o=tsv '[
+      (if (.schema_version | tag) == "!!int" then (.schema_version | tostring) else "x" end),
+      (if (.last_attempt | tag) == "!!str" then .last_attempt else "x" end),
+      (if (.last_attempt_epoch | tag) == "!!int" then (.last_attempt_epoch | tostring) else "x" end),
+      (if (.last_attempt_day | tag) == "!!str" then .last_attempt_day else "x" end),
+      (if (.last_result | tag) == "!!str" then .last_result else "x" end),
+      (if (.last_exit | tag) == "!!int" or (.last_exit | tag) == "!!null" then (.last_exit | tostring) else "x" end),
+      (if (.last_archive | tag) == "!!str" then .last_archive else "x" end),
+      (if (.last_complete | tag) == "!!str" then .last_complete else "x" end),
+      (if (.last_complete_epoch | tag) == "!!int" then (.last_complete_epoch | tostring) else "x" end),
+      (if (.archives | tag) == "!!int" then (.archives | tostring) else "x" end),
+      (if (.count_since | tag) == "!!str" then .count_since else "x" end)
+    ] | join("|")' "$pba_record" 2>/dev/null)"; then
+    warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
-  IFS='|' read -r attempt result code archive complete epoch archives <<< "$fields"
-  [[ "$attempt" =~ $pba_time_re ]] || attempt="unknown"
-  [[ "$code" =~ ^([0-9]+|null)$ ]] || code="unknown"
-  [[ -z "$archive" || "$archive" =~ $pba_name_re ]] || archive="unknown"
-  [[ "$archives" =~ ^[0-9]+$ ]] || archives="unknown"
+  pipes="${fields//[!|]/}"
+  if [[ ${#pipes} -ne 10 ]]; then
+    warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
+    return 0
+  fi
+  IFS='|' read -r schema attempt attempt_epoch day result code archive complete epoch archives since <<< "$fields"
+  [[ "$schema" == 1 ]] || bad="$bad schema_version"
+  [[ "$attempt" =~ $pba_time_re ]] || bad="$bad last_attempt"
+  [[ "$attempt_epoch" =~ $pba_int_re ]] || bad="$bad last_attempt_epoch"
+  [[ "$day" =~ $pba_day_re ]] || bad="$bad last_attempt_day"
+  case "$result" in
+    started | complete | incomplete | unknown | failed) ;;
+    *) bad="$bad last_result" ;;
+  esac
+  [[ "$code" =~ ^(0|[1-9][0-9]{0,2}|null)$ ]] || bad="$bad last_exit"
+  [[ -z "$archive" || "$archive" =~ $pba_name_re ]] || bad="$bad last_archive"
+  [[ -z "$complete" || "$complete" =~ $pba_time_re ]] || bad="$bad last_complete"
+  [[ "$epoch" =~ $pba_int_re ]] || bad="$bad last_complete_epoch"
+  [[ "$archives" =~ $pba_int_re ]] || bad="$bad archives"
+  [[ "$since" =~ $pba_time_re ]] || bad="$bad count_since"
+  # The fields must agree: a time of the last complete backup goes with its
+  # epoch, and a complete run names its archive and that time.
+  if [[ -z "$bad" ]]; then
+    if [[ -z "$complete" && "$epoch" != 0 ]] || [[ -n "$complete" && "$epoch" == 0 ]]; then
+      bad="$bad last_complete"
+    fi
+    if [[ "$result" == complete ]] && [[ -z "$archive" || -z "$complete" ]]; then
+      bad="$bad last_result"
+    fi
+  fi
+  if [[ -n "$bad" ]]; then
+    warn "private-backup auto: record $pba_record has values of an unexpected form or that disagree (${bad# }); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run"
+    return 0
+  fi
   case "$result" in
     complete)
-      ok "private-backup auto: last run $attempt complete (archive: ${archive:-none})"
+      ok "private-backup auto: last run $attempt complete (archive: $archive)"
+      ;;
+    started)
+      warn "private-backup auto: last run $attempt did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day; see $pba_log"
       ;;
     incomplete)
       warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files that could not be read are missing from it; the wrapper tries again the next day, and $pba_log says which"
@@ -1256,12 +1304,8 @@ report_pba_record() {
         warn "private-backup auto: last run $attempt failed (exit $code); the wrapper tries again the next day; see $pba_log"
       fi
       ;;
-    *)
-      warn "private-backup auto: record $pba_record has no recognized last result"
-      ;;
   esac
-  if [[ "$epoch" =~ ^[1-9][0-9]*$ ]]; then
-    [[ "$complete" =~ $pba_time_re ]] || complete="unknown"
+  if [[ "$epoch" != 0 ]]; then
     age=$(($(date +%s) - epoch))
     days=$((age / 86400))
     if [[ "$age" -lt 0 ]]; then
@@ -1271,12 +1315,10 @@ report_pba_record() {
     else
       ok "private-backup auto: last complete automatic backup $complete ($days days ago)"
     fi
-  elif [[ "$epoch" == 0 && "$configured" -eq 1 ]]; then
+  elif [[ "$configured" -eq 1 ]]; then
     warn "private-backup auto: no complete automatic backup recorded yet; see $pba_log"
-  elif [[ "$epoch" != 0 ]]; then
-    warn "private-backup auto: record $pba_record has no readable time of the last complete backup"
   fi
-  item "private-backup auto: archives written by the job: $archives (its own count: the destination is never listed, and nothing deletes old archives)"
+  item "private-backup auto: archives written by the job since $since: $archives (its own count: the destination is never listed, and nothing deletes old archives)"
 }
 # report_pba_job — the job's state in the login session's domain. Loaded
 # and not running is the healthy state between runs. `launchctl print`

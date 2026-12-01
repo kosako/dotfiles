@@ -211,15 +211,22 @@ secret ではないが repo にはコミットしない)。
   sleep の間に過ぎた回は起きたときに 1 回にまとめて起動するとある。電源が切れていた日は、login のときの起動で拾う。
 - 置き場の file が無ければ、wrapper は log に 1 行書いて exit 0 で終わる。
 - 前回の完全な自動の backup から 7 日を過ぎていなければ、何もしない。過ぎていても、今日すでに試していれば翌日まで待つ
-  (失敗の通知が 1 日に何度も出ないため)。記録が読めないとき、前回の日時が未来のとき(時計を戻したとき)は、取る。
+  (失敗の通知が 1 日に何度も出ないため)。前回の日時が未来のとき(時計を戻したとき)は、取る。
+- 取る前に、試したこと(結果は `started`)を記録に書く。書けなければ backup をせずに止める(1 日 1 回の制限を守れない
+  ため)。途中で止められた run や、結果を書けなかった run は `started` のまま残り、翌日まで取り直さない。結果の書き込みに
+  失敗したときも、通知して exit 1 で終わる。
+- 記録の値は、JSON の型と wrapper が書く形(数は 15 桁までの先頭 0 の無い整数、日時と日付は決まった形)を確かめる。
+  合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で数え直す。新しい記録の `count_since` が
+  数え始めの日時で、doctor は「いつからの数か」を添えて出す。
 - 取るときは、chezmoi の source の repo(`chezmoi source-path`)の手元の `main` の commit から、`scripts/` と `.chezmoidata/` を
   `git archive` で一時 directory に取り出し、そこの `private-backup.sh backup --out <置き場>/<名前> --yes` を走らせる。checkout が
-  別の branch にあっても、commit していない変更があっても、それは走らない。手元の `main` が古ければ、その commit の対象の一覧で
-  取る(pull すれば追いつく)。recipient は手動と同じ `~/.config/dotfiles/private-backup.recipient`。
+  別の branch にあっても、commit していない変更があっても、それは走らない。取り出した tree に symlink があれば、走らせずに
+  止める(link の先は main の外でありうるため)。手元の `main` が古ければ、その commit の対象の一覧で取る(pull すれば
+  追いつく)。recipient は手動と同じ `~/.config/dotfiles/private-backup.recipient`。
 - archive の名前は毎回違う(`private-backup-auto-<UTC の日時>-<乱数 8 桁>.age`)。手で取る backup と `--out` が重ならないので、
   lock は要らない。古い archive は消さない(1 回は 300 KB ほど)。
 - 完全と数えるのは、exit 0 で、archive が `--out` にあり、共通の marker(`~/.local/state/dotfiles/private-backup.json`)の
-  `archive` がその名前で、`capture_incomplete` が false の run だけ。marker は手で取る backup と共有なので、名前が違えば
+  `archive` がその名前で、`capture_incomplete` が JSON の真偽値の false の run だけ。marker は手で取る backup と共有なので、名前が違えば
   その run の結果としては読まない(不明)。不完全・不明・失敗の run は数えず、macOS の通知を出し、翌日に取り直す。
   `private-backup.sh` の前で止まったとき(置き場の file の形、置き場の directory、main の有無など)も同じ。
 - 置き場の中は一覧しない。launchd から起動した job は、iCloud Drive のもとからある folder の一覧を読めない(2026-12-01 に
@@ -250,7 +257,8 @@ secret ではないが repo にはコミットしない)。
 - doctor の「private-backup auto」節: 2 つの file、置き場の file の有無と形、wrapper の記録(前回の run の結果、前回の完全な
   自動の backup からの日数、job が数えた archive の数)、`launchctl print` での job の状態。置き場の path は出さず、置き場にも
   触れない(agent の shell から iCloud Drive の path を確かめると、許可の画面が出うるため。#662)。置き場の file がある間、
-  前回の完全な backup が 14 日より古ければ warn。前回の run が失敗・不完全・不明なら warn。run の合間の not running は正常。
+  前回の完全な backup が 14 日より古ければ warn。前回の run が失敗・不完全・不明・途中(`started`)なら warn。記録の値は
+  型と形と食い違いを確かめ、合わない記録は 1 行の warn にして、その値を結果としては出さない。run の合間の not running は正常。
   module の無い profile に plist が残っていれば action。
 - preflight: 2 つの file の置換の warn。
 

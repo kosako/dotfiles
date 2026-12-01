@@ -2453,7 +2453,7 @@ pa_write_record() {
     epoch=$(($(date +%s) - $4 * 86400 - 600))
     complete="2026-11-29T03:00:00Z"
   fi
-  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "%s", "last_exit": %s, "last_archive": "%s", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s}\n' \
+  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "%s", "last_exit": %s, "last_archive": "%s", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "2026-11-01T00:00:00Z"}\n' \
     "$1" "$2" "$3" "$complete" "$epoch" "$5" > "$pa_record"
 }
 # pa_healthy — both managed files, a destination file, a complete run two
@@ -2481,7 +2481,7 @@ pa_plist_ok="[ok] private-backup auto: managed $pa_plist present"
 pa_wrapper_ok="[ok] private-backup auto: managed wrapper $pa_wrapper present and executable"
 pa_dest_ok="[ok] private-backup auto: destination file $pa_dest_file present (one absolute path; the destination itself is not checked here)"
 pa_run_ok="[ok] private-backup auto: last run 2026-11-30T03:00:00Z complete (archive: $pa_archive)"
-pa_count="[info] - private-backup auto: archives written by the job: 3 (its own count: the destination is never listed, and nothing deletes old archives)"
+pa_count="[info] - private-backup auto: archives written by the job since 2026-11-01T00:00:00Z: 3 (its own count: the destination is never listed, and nothing deletes old archives)"
 pa_loaded="[ok] private-backup auto: job $pa_label is loaded (not running)"
 pa_not_configured="[info] - private-backup auto: not configured: the job does nothing until a person writes the destination directory's absolute path to $pa_dest_file (docs/private-backup.md)"
 # PA-1) everything in place -> ok for each, the count as an item, exactly
@@ -2524,7 +2524,7 @@ pa_write_record failed null "" "" 0
 pa_expect "stopped run and no complete backup -> warns" -- \
   "[warn] private-backup auto: last run 2026-11-30T03:00:00Z stopped before private-backup.sh; the wrapper tries again the next day, and $pa_log says why" \
   "[warn] private-backup auto: no complete automatic backup recorded yet; see $pa_log" \
-  "[info] - private-backup auto: archives written by the job: 0 (its own count: the destination is never listed, and nothing deletes old archives)" \
+  "[info] - private-backup auto: archives written by the job since 2026-11-01T00:00:00Z: 0 (its own count: the destination is never listed, and nothing deletes old archives)" \
   ! "$pa_run_ok" "last complete automatic backup 2"
 pa_healthy
 pa_write_record incomplete 0 "$pa_archive" 2 4
@@ -2537,9 +2537,27 @@ pa_healthy
 printf 'not json\n' > "$pa_record"
 printf 'relative/%s\n' "${pa_dest##*/}" > "$pa_dest_file"
 pa_expect "unreadable record and a relative destination -> warns" -- \
-  "[warn] private-backup auto: record $pa_record unreadable (the wrapper starts a new one at its next run)" \
+  "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
   "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
   ! "$pa_dest_ok" "${pa_dest##*/}"
+# PA-5b) a record of the right JSON but values of the wrong type or form
+#        (schema 2, an archive name not of the wrapper's form, a count that is
+#        a string) -> one warn naming the fields, and none of its values is
+#        reported as a result.
+pa_healthy
+printf '{"schema_version": 2, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1, "last_attempt_day": "2026-11-30", "last_result": "complete", "last_exit": 0, "last_archive": "other.age", "last_complete": "2026-11-29T03:00:00Z", "last_complete_epoch": %s, "archives": "3", "count_since": "2026-11-01T00:00:00Z"}\n' \
+  "$(($(date +%s) - 2 * 86400))" > "$pa_record"
+pa_expect "record of the wrong form -> one warn, no result reported" -- \
+  "[warn] private-backup auto: record $pa_record has values of an unexpected form or that disagree (schema_version last_archive archives); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run" \
+  ! "last run 2026" "last complete automatic backup" "archives written by the job"
+# PA-5c) a run recorded as started (stopped, or its result not recorded) ->
+#        warn.
+pa_healthy
+pa_write_record started null "" 9 3
+pa_expect "run recorded as started -> warn" -- \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day; see $pa_log" \
+  "[ok] private-backup auto: last complete automatic backup 2026-11-29T03:00:00Z (9 days ago)" \
+  ! "$pa_run_ok"
 # PA-6) a managed file missing -> action naming the apply, nothing probed.
 pa_healthy
 rm -f "$pa_plist"
