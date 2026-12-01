@@ -2618,6 +2618,13 @@ pa_expect "NUL in the record and in the destination file -> unreadable and wrong
   "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
   "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
   ! "$pa_dest_ok" "did not finish"
+# PA-5i) a blank line after the destination path ($(...) would strip it)
+#        -> of the wrong form.
+pa_healthy
+printf '%s\n\n' "$pa_dest" > "$pa_dest_file"
+pa_expect "destination file with a blank line after the path -> wrong form" -- \
+  "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
+  ! "$pa_dest_ok"
 # PA-6) a managed file missing -> action naming the apply, nothing probed.
 pa_healthy
 rm -f "$pa_plist"

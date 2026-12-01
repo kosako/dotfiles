@@ -219,7 +219,7 @@ secret ではないが repo にはコミットしない)。
 - 記録の値は、JSON の型と wrapper が書く形(数は 15 桁までの先頭 0 の無い整数、日時と日付は決まった形、結果は決まった語)
   と、値どうしの一致(日時の文字列が隣の epoch の UTC の日時と同じ、結果ごとに wrapper が書く組み合わせ。例えば
   `complete` は exit 0 で archive を持ち、`pending_archive` は空で、完全な backup の日時が試行の日時と同じ)を、全 field で
-  確かめる。制御文字(改行と NUL を含む)のある文字列も受け付けない(NUL は `$(...)` が黙って落とすので、yq の中で数える)。置き場の file に NUL があれば止め、marker の archive の名前に制御文字があれば不明として数えない。symlink の記録も読めない記録として扱う。doctor も同じ規則で
+  確かめる。制御文字(改行と NUL を含む)のある文字列も受け付けない(NUL は `$(...)` が黙って落とすので、yq の中で数える)。置き場の file は 1 行だけを受け付け(NUL や、path の後の空行があれば止める)、marker の archive の名前に制御文字があれば不明として数えない。symlink の記録も読めない記録として扱う。doctor も同じ規則で
   確かめる。合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で
   数え直す。新しい記録の `count_since` が数え始めの日時で、doctor は「いつからの数か」を添えて出す。
 - 取るときは、chezmoi の source の repo(`chezmoi source-path`)の手元の `main` の commit から、`scripts/` と `.chezmoidata/` を

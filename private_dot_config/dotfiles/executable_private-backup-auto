@@ -246,11 +246,18 @@ give_up() {
 dest=""
 if [[ -f "$dest_file" && ! -L "$dest_file" ]]; then
   # $(...) drops a NUL byte without a trace, so a file holding one is
-  # refused before it is read.
+  # refused before it is read. It also strips every trailing line break:
+  # the "x" after the file keeps them, and only one is allowed (the line's
+  # own end); the check below refuses any other.
   if ! LC_ALL=C tr -d '\000' <"$dest_file" 2>/dev/null | cmp -s - "$dest_file"; then
     give_up "$dest_file must hold one absolute directory path on one line"
   fi
-  dest="$(cat "$dest_file" 2>/dev/null)" || dest=""
+  if dest="$(cat "$dest_file" 2>/dev/null && printf x)"; then
+    dest="${dest%x}"
+    dest="${dest%$'\n'}"
+  else
+    dest=""
+  fi
 else
   give_up "$dest_file is not a regular file"
 fi

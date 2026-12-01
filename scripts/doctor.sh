@@ -1416,10 +1416,16 @@ if module_active_for_profile "$profile" private-backup-auto; then
   pba_configured=0
   if [[ -f "$pba_dest_file" && ! -L "$pba_dest_file" ]]; then
     # $(...) drops a NUL byte without a trace: a file holding one is of the
-    # wrong form before it is read, as to the wrapper.
+    # wrong form before it is read, as to the wrapper. It also strips every
+    # trailing line break: the "x" after the file keeps them, and only one
+    # (the line's own end) is taken off.
     pba_dest=""
-    if LC_ALL=C tr -d '\000' < "$pba_dest_file" 2>/dev/null | cmp -s - "$pba_dest_file"; then
-      pba_dest="$(cat "$pba_dest_file" 2>/dev/null)" || pba_dest=""
+    if LC_ALL=C tr -d '\000' < "$pba_dest_file" 2>/dev/null | cmp -s - "$pba_dest_file" \
+      && pba_dest="$(cat "$pba_dest_file" 2>/dev/null && printf x)"; then
+      pba_dest="${pba_dest%x}"
+      pba_dest="${pba_dest%$'\n'}"
+    else
+      pba_dest=""
     fi
     if [[ -n "$pba_dest" && "$pba_dest" != *[[:cntrl:]]* && "$pba_dest" == /* ]]; then
       pba_configured=1

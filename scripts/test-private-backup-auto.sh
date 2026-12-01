@@ -501,6 +501,21 @@ if w_stop_case "$w_dest_file must hold one absolute directory path on one line";
 else
   miss "a destination file of two lines must stop the run (rc $w_rc)"
 fi
+printf '%s\n\n' "$w_dest" > "$w_dest_file"
+if w_stop_case "$w_dest_file must hold one absolute directory path on one line"; then
+  pass "a destination file with a blank line after the path stops the run"
+else
+  miss "a destination file with a blank line after the path must stop the run (rc $w_rc)"
+fi
+printf '%s' "$w_dest" > "$w_dest_file"
+printf 'complete\n' > "$w_root/fake-mode"
+w_set_state 0 "" 5
+w_run
+if [[ "$w_rc" -eq 0 && "$(w_field .last_result)" == complete ]]; then
+  pass "a destination file without a final line break is read as its one line"
+else
+  miss "a destination file without a final line break must be read as its one line (rc $w_rc)"
+fi
 printf '%s\0\n' "$w_dest" > "$w_dest_file"
 if w_stop_case "$w_dest_file must hold one absolute directory path on one line"; then
   pass "a destination file holding a NUL byte stops the run"
