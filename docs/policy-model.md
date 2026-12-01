@@ -208,7 +208,9 @@ hook 活用計画 Phase 2(agent-tools#203)の品質ループ 2 本を **登録**
   `qa_checks` を宣言)。宣言した check は、宣言した repo でだけ動く。宣言が無い repo では、changed-scope-qa は
   **無言 no-op**。fast-edit-check は、git の repo の中で編集した file に一致する宣言が無ければ、file を実行しない
   既定の構文チェック(`.rb` と `.sh`)だけを走らせる(agent-tools#814。中身は agent-tools の
-  `docs/quality-loop-hooks.md` の「既定の check」)。既定は、設定の top-level か repo の entry の
+  `docs/quality-loop-hooks.md` の「既定の check」)。`.sh` は shebang が bash なら `bash -n`、それ以外は `/bin/sh -n`
+  で読む(agent-tools#821)。この repo の `scripts/*.sh` は、source 専用の library も含めて 1 行目を
+  `#!/usr/bin/env bash` にそろえる(`scripts/README.md` の「実行環境の契約」。#663)。既定は、設定の top-level か repo の entry の
   `"default_edit_checks": false` で止まる。設定の file が在るのに読めないときは、既定を含めて check を走らせない。
   既定は block せず、file の中身を実行せず、repo の中の file で command が変わらないので、登録だけ先行
   しても安全(fail-open)。repo 内の宣言 file は読まない(第三者 repo が任意 command を
