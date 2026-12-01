@@ -198,7 +198,7 @@ jobs:
               test-render.sh test-claude-settings.sh test-codex-settings.sh
               test-opencode-settings.sh test-git-signing.sh test-git-ignore.sh
               test-herdr-config.sh test-otel-backend.sh test-ci-runner-vm.sh
-              test-ci-runner-autostart.sh
+              test-ci-runner-autostart.sh test-private-backup-auto.sh
               test-agent-tools-usage-reader.sh
               test-git-hook-gates.sh test-starship.sh test-ssh.sh test-npmrc.sh
     steps:
@@ -323,6 +323,20 @@ jobs:
           install -m 0755 yq "$HOME/.local/bin/yq"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # test-private-backup-auto runs the real private-backup.sh through the
+      # wrapper, which needs age + age-keygen (the same pin as the validate
+      # job).
+      - name: install age (pinned, checksum verified)
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 -o age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  age.tar.gz" | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 age/age "$HOME/.local/bin/age"
+          install -m 0755 age/age-keygen "$HOME/.local/bin/age-keygen"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       # test-codex-settings evaluates the rendered Codex rules with Codex's own
       # `codex execpolicy check` (it only evaluates the rules file it is
       # given: no login, no network, no command run), and fails on CI without
@@ -367,6 +381,9 @@ jobs:
 
       - name: CI runner autostart (launchd agent and wrapper) gating, content and wrapper tests
         run: ./scripts/test-ci-runner-autostart.sh
+
+      - name: private-backup auto (launchd agent and wrapper) gating, content and wrapper tests
+        run: ./scripts/test-private-backup-auto.sh
 
       - name: agent-tools usage reader config gating and content tests
         run: ./scripts/test-agent-tools-usage-reader.sh

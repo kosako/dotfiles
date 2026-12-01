@@ -172,6 +172,27 @@ for ci_autostart_target in \
   fi
 done
 
+section "private-backup auto (apply impact)"
+# When private-backup-auto is active (#671), apply places the launchd user
+# agent and its wrapper. launchd reads ~/Library/LaunchAgents at the next
+# login, so placing the plist installs the job; it backs up nothing until a
+# person writes the destination file. An existing file at either path is
+# replaced. Existence only; neither file is read here, and nothing asks
+# launchd. See docs/private-backup.md.
+for pba_target in \
+  "$HOME/Library/LaunchAgents/local.dotfiles.private-backup.plist" \
+  "$HOME/.config/dotfiles/private-backup-auto"; do
+  if module_active_for_profile "$profile" private-backup-auto; then
+    if [[ -e "$pba_target" || -L "$pba_target" ]]; then
+      warn "exists: $pba_target — apply (private-backup-auto) replaces it, so diff first (see docs/private-backup.md)"
+    else
+      ok "absent: $pba_target (apply creates it; launchd starts the job from the next login, and it backs up once the destination file is written)"
+    fi
+  elif [[ -e "$pba_target" || -L "$pba_target" ]]; then
+    item "exists: $pba_target — not managed for profile $profile (left as-is)"
+  fi
+done
+
 section "agent-tools usage reader (apply impact)"
 # When agent-tools-usage-reader is active (#301), apply replaces
 # ~/.config/agent-tools/usage-reader.json with the managed version. agent-tools'

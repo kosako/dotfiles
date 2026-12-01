@@ -50,6 +50,7 @@ personal project として段階的に作っている。現時点の実装状況
 | AI agent の telemetry の dashboard と、再収集のための生データの保管(Grafana の provisioning、Collector の file の出力、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#517) |
 | CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぐ、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行う) |
 | CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りを確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み(personal のみ、#656) |
+| private backup の自動の取得(launchd の user agent が login と毎日起動し、前回の完全な自動の backup から 7 日を過ぎたら取る、[docs/private-backup.md](docs/private-backup.md)) | 実装済み(personal のみ、#671。置き場の file は人が書く) |
 
 「実機適用済み」は、現時点でこの author の Mac 上で managed file が実際に稼働しているという意味(実機の状態は repo からは検証できないので、この列は運用記録。repo 側で機械検証されるのは managed template と render / test の整合まで)。VS Code は未使用のため管理しない(#16。dormant 配線も #145 で削除)。SSH の移行手順は [docs/ssh.md](docs/ssh.md)。
 
@@ -233,7 +234,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [ssh.md](docs/ssh.md) — `~/.ssh/config` と 1Password SSH agent。
     - [shell.md](docs/shell.md) — zsh と starship(shell-extra)。
     - [runtime.md](docs/runtime.md) — mise による runtime 管理。
-    - [private-backup.md](docs/private-backup.md) — private な設定の age 暗号化 backup / restore。
+    - [private-backup.md](docs/private-backup.md) — private な設定の age 暗号化 backup / restore と、自動の backup(#671)。
     - [supply-chain-git.md](docs/supply-chain-git.md) — Git 経由の credential 漏洩の予防と検出。
     - [supply-chain-npm.md](docs/supply-chain-npm.md) — npm hardening(`npmHardeningMode`)。
     - [supply-chain-corepack.md](docs/supply-chain-corepack.md) — Corepack と `packageManager` field の扱い(`corepackMode`)。

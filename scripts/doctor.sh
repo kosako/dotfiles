@@ -1193,6 +1193,175 @@ else
   item "no backup recorded (backup requires allowSecretsAccess=true; refused for profile $profile by design)"
 fi
 
+section "private-backup auto (report-only)"
+# private-backup-auto module (#671): a launchd user agent
+# (~/Library/LaunchAgents/local.dotfiles.private-backup.plist) starts the
+# managed wrapper (~/.config/dotfiles/private-backup-auto) at login and daily
+# at 12:00; the wrapper backs up to the directory a person named in
+# ~/.config/dotfiles/private-backup-auto.local when its last complete backup
+# is 7 days old, and keeps a record of its own. This section reports the two
+# files, the destination file (its form only: the path is never printed and
+# the destination is never touched, since a stat of an iCloud Drive path from
+# an agent's shell can raise a permission prompt, #662), the record and the
+# job's state from `launchctl print` through bounded_probe. The record is
+# repo-external and could be hand-edited, so every field is checked for its
+# form and anything odd is shown as unknown. It starts and stops nothing.
+pba_label="local.dotfiles.private-backup"
+pba_plist="$HOME/Library/LaunchAgents/$pba_label.plist"
+pba_wrapper="$HOME/.config/dotfiles/private-backup-auto"
+pba_dest_file="$HOME/.config/dotfiles/private-backup-auto.local"
+pba_record="$HOME/.local/state/dotfiles/private-backup-auto.json"
+pba_log="$HOME/Library/Logs/dotfiles-private-backup.log"
+pba_stale_days=14
+pba_time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+pba_name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
+# report_pba_record CONFIGURED — the wrapper's record. With CONFIGURED 0 (no
+# destination file: the job is stopped) nothing is warned about its age.
+report_pba_record() {
+  local configured="$1" fields attempt result code archive complete epoch archives age days
+  if [[ ! -e "$pba_record" && ! -L "$pba_record" ]]; then
+    if [[ "$configured" -eq 1 ]]; then
+      item "private-backup auto: no automatic run recorded yet (launchd starts the wrapper at the next login and daily at 12:00)"
+    fi
+    return 0
+  fi
+  # Joined by "|": read splits a run of tabs as one, so an empty field would
+  # shift the ones after it. last_exit is read without a default: the
+  # wrapper writes null for a run that stopped before private-backup.sh.
+  if [[ ! -f "$pba_record" ]] || ! fields="$(yq -p=json -o=tsv \
+    '[(.last_attempt // "") | tostring, (.last_result // "") | tostring, .last_exit | tostring, (.last_archive // "") | tostring, (.last_complete // "") | tostring, (.last_complete_epoch // "") | tostring, (.archives // "") | tostring] | join("|")' \
+    "$pba_record" 2>/dev/null)"; then
+    warn "private-backup auto: record $pba_record unreadable (the wrapper starts a new one at its next run)"
+    return 0
+  fi
+  IFS='|' read -r attempt result code archive complete epoch archives <<< "$fields"
+  [[ "$attempt" =~ $pba_time_re ]] || attempt="unknown"
+  [[ "$code" =~ ^([0-9]+|null)$ ]] || code="unknown"
+  [[ -z "$archive" || "$archive" =~ $pba_name_re ]] || archive="unknown"
+  [[ "$archives" =~ ^[0-9]+$ ]] || archives="unknown"
+  case "$result" in
+    complete)
+      ok "private-backup auto: last run $attempt complete (archive: ${archive:-none})"
+      ;;
+    incomplete)
+      warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files that could not be read are missing from it; the wrapper tries again the next day, and $pba_log says which"
+      ;;
+    unknown)
+      warn "private-backup auto: last run $attempt could not be confirmed (the shared marker did not name its archive with a capture state); the wrapper tries again the next day; see $pba_log"
+      ;;
+    failed)
+      if [[ "$code" == null ]]; then
+        warn "private-backup auto: last run $attempt stopped before private-backup.sh; the wrapper tries again the next day, and $pba_log says why"
+      else
+        warn "private-backup auto: last run $attempt failed (exit $code); the wrapper tries again the next day; see $pba_log"
+      fi
+      ;;
+    *)
+      warn "private-backup auto: record $pba_record has no recognized last result"
+      ;;
+  esac
+  if [[ "$epoch" =~ ^[1-9][0-9]*$ ]]; then
+    [[ "$complete" =~ $pba_time_re ]] || complete="unknown"
+    age=$(($(date +%s) - epoch))
+    days=$((age / 86400))
+    if [[ "$age" -lt 0 ]]; then
+      warn "private-backup auto: the last complete automatic backup ($complete) is dated in the future (was the clock set back?); the wrapper backs up again at its next run"
+    elif [[ "$configured" -eq 1 && "$age" -gt $((pba_stale_days * 86400)) ]]; then
+      warn "private-backup auto: the last complete automatic backup ($complete) is $days days old, over $pba_stale_days; see $pba_log"
+    else
+      ok "private-backup auto: last complete automatic backup $complete ($days days ago)"
+    fi
+  elif [[ "$epoch" == 0 && "$configured" -eq 1 ]]; then
+    warn "private-backup auto: no complete automatic backup recorded yet; see $pba_log"
+  elif [[ "$epoch" != 0 ]]; then
+    warn "private-backup auto: record $pba_record has no readable time of the last complete backup"
+  fi
+  item "private-backup auto: archives written by the job: $archives (its own count: the destination is never listed, and nothing deletes old archives)"
+}
+# report_pba_job — the job's state in the login session's domain. Loaded
+# and not running is the healthy state between runs. `launchctl print`
+# exits 113 for a service it does not know; any other failure, or no answer,
+# is "not checked", never "not loaded".
+report_pba_job() {
+  local domain state="" line
+  if ! command -v launchctl >/dev/null 2>&1; then
+    item "private-backup auto job not checked: launchctl not on PATH (not macOS?)"
+    return 0
+  fi
+  domain="gui/$(id -u)"
+  bounded_probe launchctl print "$domain/$pba_label"
+  case "$probe_rc" in
+    0) ;;
+    113)
+      item "private-backup auto not loaded: launchd loads it at the next login; to load it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$pba_plist")"
+      return 0
+      ;;
+    "")
+      warn "private-backup auto job not checked: launchctl print gave no answer within ${probe_deadline}s"
+      return 0
+      ;;
+    *)
+      warn "private-backup auto job not checked: launchctl print failed (exit $probe_rc)"
+      return 0
+      ;;
+  esac
+  while IFS= read -r line; do
+    case "$line" in
+      $'\tstate = '*) [[ -z "$state" ]] && state="${line#$'\tstate = '}" ;;
+    esac
+  done <<< "$probe_lines"
+  if [[ -n "$state" ]]; then
+    ok "private-backup auto: job $pba_label is loaded ($(display_safe "$state"))"
+  else
+    warn "private-backup auto job not checked: launchctl print showed no state line"
+  fi
+}
+if module_active_for_profile "$profile" private-backup-auto; then
+  pba_missing=0
+  if [[ -f "$pba_plist" ]]; then
+    ok "private-backup auto: managed $pba_plist present"
+  else
+    pba_missing=1
+    action "private-backup auto plist missing: $pba_plist (private-backup-auto module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$pba_plist")"
+  fi
+  if [[ -f "$pba_wrapper" && -x "$pba_wrapper" ]]; then
+    ok "private-backup auto: managed wrapper $pba_wrapper present and executable"
+  else
+    pba_missing=1
+    action "private-backup auto wrapper missing or not executable: $pba_wrapper (private-backup-auto module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$pba_wrapper")"
+  fi
+  # The destination file: its form only, the same check as the wrapper's.
+  pba_configured=0
+  if [[ -f "$pba_dest_file" && ! -L "$pba_dest_file" ]]; then
+    pba_dest="$(cat "$pba_dest_file" 2>/dev/null)" || pba_dest=""
+    if [[ -n "$pba_dest" && "$pba_dest" != *[[:cntrl:]]* && "$pba_dest" == /* ]]; then
+      pba_configured=1
+      ok "private-backup auto: destination file $pba_dest_file present (one absolute path; the destination itself is not checked here)"
+    else
+      pba_configured=1
+      warn "private-backup auto: destination file $pba_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does"
+    fi
+    unset pba_dest
+  elif [[ -e "$pba_dest_file" || -L "$pba_dest_file" ]]; then
+    pba_configured=1
+    warn "private-backup auto: destination file $pba_dest_file is not a regular file; the wrapper stops and notifies until it is"
+  else
+    item "private-backup auto: not configured: the job does nothing until a person writes the destination directory's absolute path to $pba_dest_file (docs/private-backup.md)"
+  fi
+  report_pba_record "$pba_configured"
+  if [[ "$pba_missing" -eq 0 ]]; then
+    report_pba_job
+  fi
+elif [[ -e "$pba_plist" || -L "$pba_plist" ]]; then
+  action "private-backup auto plist left in place: $pba_plist (private-backup-auto module inactive for profile $profile) — launchd still loads it at every login" \
+    "\$ launchctl bootout gui/$(id -u)/$pba_label   # if it is loaded" \
+    "\$ rm -i $(shell_quote_safe "$pba_plist")"
+else
+  ok "private-backup auto not managed (private-backup-auto module inactive for profile $profile)"
+fi
+
 section "managed-path orphans"
 # A file that carries the managed-by header but whose path is not
 # managed for this profile is likely left over from another profile

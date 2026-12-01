@@ -1,0 +1,246 @@
+#!/bin/bash
+# Managed by chezmoi from kosako/dotfiles (private-backup-auto module, #671).
+#
+# The automatic private-backup. launchd runs this from
+# ~/Library/LaunchAgents/local.dotfiles.private-backup.plist at login and
+# daily at 12:00 (on wake, when the Mac slept through it). It backs up only
+# when the last complete automatic backup is 7 days old or older, and tries
+# at most once a day, so a failure is tried again the next day.
+#
+# - Nothing happens until a person writes the destination directory's path
+#   to ~/.config/dotfiles/private-backup-auto.local; deleting it stops the
+#   job again.
+# - private-backup.sh runs from the local main branch: scripts/ and
+#   .chezmoidata/ are taken out of that commit with git archive, so a
+#   feature branch or uncommitted edit in the checkout never runs unattended.
+# - Each archive gets a name of its own, and a run counts as complete only
+#   when it exits 0 and the shared marker names this run's archive with
+#   capture_incomplete false. Anything else is not counted and is notified.
+# - The destination is never listed: launchd jobs are refused a listing of an
+#   existing iCloud Drive folder (measured 2026-12-01). The number of
+#   archives is this job's own count.
+# See docs/private-backup.md ("自動の backup").
+set -u
+
+dest_file="$HOME/.config/dotfiles/private-backup-auto.local"
+state="$HOME/.local/state/dotfiles/private-backup-auto.json"
+marker="$HOME/.local/state/dotfiles/private-backup.json"
+log="$HOME/Library/Logs/dotfiles-private-backup.log"
+interval=$((7 * 86400))
+
+# Append this script's lines and private-backup.sh's output to one log. When
+# the log cannot be opened, the output stays where launchd sends it (nowhere).
+if : >>"$log" 2>/dev/null; then
+  exec >>"$log" 2>&1
+fi
+
+say() {
+  printf '%s private-backup-auto: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"
+}
+
+# notify TEXT — a macOS notification. TEXT is fixed ASCII from this script
+# (an exit code at most): launchd gives the job no locale, and the text goes
+# to osascript as an argument, never into the AppleScript source.
+notify() {
+  if ! osascript -e 'on run argv' \
+    -e 'display notification (item 1 of argv) with title "dotfiles private-backup"' \
+    -e 'end run' "$1" </dev/null >/dev/null 2>&1; then
+    say "the notification could not be shown"
+  fi
+}
+
+tmp=""
+cleanup() {
+  [[ -n "$tmp" ]] && rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ ! -e "$dest_file" && ! -L "$dest_file" ]]; then
+  say "not configured: $dest_file is absent (write the destination directory's path there to start)"
+  exit 0
+fi
+
+now="$(date +%s)"
+today="$(date +%Y-%m-%d)"
+
+# The previous record, read with yq. Without yq nothing is recorded either,
+# so the record is kept as it is. Every field is checked for its form; a
+# record that cannot be read, or a field of the wrong form, starts again
+# from nothing (a backup is then due), and the log says so.
+if ! command -v yq >/dev/null 2>&1; then
+  say "not backing up: yq is not on PATH"
+  notify "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"
+  exit 1
+fi
+last_complete="" last_complete_epoch=0 last_attempt_day="" archives=0
+if [[ -e "$state" || -L "$state" ]]; then
+  # Joined by "|", not a tab: read splits on a run of tabs as on one, so an
+  # empty field would shift the ones after it.
+  if [[ -f "$state" ]] && fields="$(yq -p=json -o=tsv \
+    '[(.last_complete // "") | tostring, (.last_complete_epoch // 0) | tostring, (.last_attempt_day // "") | tostring, (.archives // 0) | tostring] | join("|")' \
+    "$state" 2>/dev/null)"; then
+    IFS='|' read -r f_complete f_epoch f_day f_archives <<<"$fields"
+  else
+    f_complete="" f_epoch="" f_day="" f_archives=""
+  fi
+  if [[ "${f_epoch:-}" =~ ^[0-9]+$ && "${f_archives:-}" =~ ^[0-9]+$ \
+    && "${f_day:-}" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})?$ \
+    && "${f_complete:-}" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$ ]]; then
+    last_complete="$f_complete"
+    last_complete_epoch="$f_epoch"
+    last_attempt_day="$f_day"
+    archives="$f_archives"
+  else
+    say "the record $state could not be read; starting a new one"
+  fi
+fi
+
+# Due when there is no complete backup, when it is 7 days old or older, or
+# when it lies in the future (the clock was set back).
+if [[ "$last_complete_epoch" -gt 0 ]]; then
+  age=$((now - last_complete_epoch))
+  if [[ "$age" -ge 0 && "$age" -lt "$interval" ]]; then
+    say "not due: the last complete backup is from $last_complete"
+    exit 0
+  fi
+fi
+if [[ "$last_attempt_day" == "$today" ]]; then
+  say "due, but already tried today; trying again tomorrow"
+  exit 0
+fi
+
+# write_state RESULT EXIT ARCHIVE — record this attempt. RESULT is one of
+# complete / incomplete / unknown / failed; EXIT is private-backup.sh's exit
+# code, or null when it did not run; ARCHIVE is the name this run wrote, or
+# empty. The values are built here (digits, times, a fixed set of
+# words, a name of the fixed form), so printf writes the JSON.
+write_state() {
+  local result="$1" code="$2" name="$3" stamp temp
+  stamp="$(date -u -r "$now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ "$result" == complete ]]; then
+    last_complete="$stamp"
+    last_complete_epoch="$now"
+  fi
+  # A record path that is a directory is refused: mv would move the record
+  # into it.
+  if [[ -d "$state" ]] || ! mkdir -p "${state%/*}" || ! temp="$(mktemp "$state.XXXXXX")"; then
+    say "the record $state could not be written"
+    return 1
+  fi
+  printf '{\n  "schema_version": 1,\n  "last_attempt": "%s",\n  "last_attempt_epoch": %s,\n  "last_attempt_day": "%s",\n  "last_result": "%s",\n  "last_exit": %s,\n  "last_archive": "%s",\n  "last_complete": "%s",\n  "last_complete_epoch": %s,\n  "archives": %s\n}\n' \
+    "$stamp" "$now" "$today" "$result" "$code" "$name" "$last_complete" "$last_complete_epoch" "$archives" >"$temp"
+  if ! mv -f "$temp" "$state"; then
+    rm -f "$temp"
+    say "the record $state could not be written"
+    return 1
+  fi
+}
+
+# give_up TEXT — a run that stopped before private-backup.sh: log, record,
+# notify, exit 1.
+give_up() {
+  say "not backing up: $1"
+  write_state failed null ""
+  notify "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"
+  exit 1
+}
+
+dest=""
+if [[ -f "$dest_file" && ! -L "$dest_file" ]]; then
+  dest="$(cat "$dest_file" 2>/dev/null)" || dest=""
+else
+  give_up "$dest_file is not a regular file"
+fi
+if [[ -z "$dest" || "$dest" == *[[:cntrl:]]* || "$dest" != /* ]]; then
+  give_up "$dest_file must hold one absolute directory path on one line"
+fi
+while [[ "$dest" == */ && "$dest" != / ]]; do
+  dest="${dest%/}"
+done
+if [[ ! -d "$dest" ]]; then
+  give_up "the destination directory named in $dest_file does not exist"
+fi
+for tool in git tar chezmoi; do
+  command -v "$tool" >/dev/null 2>&1 || give_up "$tool is not on PATH"
+done
+
+# The repository chezmoi applies from, and its local main.
+src="$(chezmoi source-path 2>/dev/null)" || src=""
+[[ -n "$src" ]] || give_up "chezmoi source-path gave no directory"
+top="$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)" || top=""
+[[ -n "$top" ]] || give_up "the chezmoi source is not in a git repository"
+commit="$(git -C "$top" rev-parse --verify --quiet 'refs/heads/main^{commit}')" || commit=""
+[[ -n "$commit" ]] || give_up "the repository has no local main branch"
+
+if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-private-backup-auto.XXXXXX")"; then
+  tmp=""
+  give_up "no temporary directory"
+fi
+mkdir "$tmp/src"
+if ! git -C "$top" archive --format=tar "$commit" scripts .chezmoidata >"$tmp/src.tar" 2>"$tmp/archive.err"; then
+  say "git archive: $(head -n 1 "$tmp/archive.err")"
+  give_up "scripts/ and .chezmoidata/ could not be taken out of main ($commit)"
+fi
+if ! tar -xf "$tmp/src.tar" -C "$tmp/src"; then
+  give_up "the taken-out tree of main ($commit) could not be unpacked"
+fi
+script="$tmp/src/scripts/private-backup.sh"
+[[ -f "$script" ]] || give_up "main ($commit) has no scripts/private-backup.sh"
+
+rand="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+[[ "$rand" =~ ^[0-9a-f]{8}$ ]] || give_up "no random part for the archive name"
+name="private-backup-auto-$(date -u -r "$now" +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d "@$now" +%Y%m%dT%H%M%SZ)-$rand.age"
+out="$dest/$name"
+if [[ -e "$out" || -L "$out" ]]; then
+  give_up "the archive name $name is taken"
+fi
+
+say "backing up from main ($commit) as $name"
+rc=0
+bash "$script" backup --out "$out" --yes </dev/null || rc=$?
+
+written=""
+if [[ -f "$out" ]]; then
+  written="$name"
+  archives=$((archives + 1))
+fi
+result=failed
+if [[ "$rc" -eq 0 && -n "$written" ]]; then
+  # The marker is shared with manual runs: it speaks for this run only when
+  # it names this run's archive.
+  m_archive="$(yq -p=json -o=tsv '.archive // ""' "$marker" 2>/dev/null)" || m_archive=""
+  m_incomplete="$(yq -p=json -o=tsv '.capture_incomplete | tostring' "$marker" 2>/dev/null)" || m_incomplete=""
+  if [[ "$m_archive" != "$name" ]]; then
+    result=unknown
+  elif [[ "$m_incomplete" == false ]]; then
+    result=complete
+  elif [[ "$m_incomplete" == true ]]; then
+    result=incomplete
+  else
+    result=unknown
+  fi
+fi
+write_state "$result" "$rc" "$written"
+
+case "$result" in
+  complete)
+    say "complete: $name"
+    exit 0
+    ;;
+  incomplete)
+    say "INCOMPLETE: $name is missing files that could not be read (see the lines above); trying again tomorrow"
+    notify "Automatic backup was incomplete. See ~/Library/Logs/dotfiles-private-backup.log"
+    ;;
+  unknown)
+    say "not counted: the marker does not speak for $name; trying again tomorrow"
+    notify "Automatic backup could not be confirmed. See ~/Library/Logs/dotfiles-private-backup.log"
+    ;;
+  *)
+    say "failed (exit $rc); trying again tomorrow"
+    notify "Automatic backup failed (exit $rc). See ~/Library/Logs/dotfiles-private-backup.log"
+    ;;
+esac
+exit 1

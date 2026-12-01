@@ -12,8 +12,10 @@ set -euo pipefail
 # secret never touches disk. The whole tar is encrypted, so the archive
 # may safely contain secrets that leak into config files.
 #
-# Manual invocation only — never wired into `chezmoi apply`. Refuses to
-# run unless the host's real profile grants allowSecretsAccess.
+# Never wired into `chezmoi apply`. backup runs by hand or from the
+# private-backup-auto module's launchd job (#671); verify and restore run
+# by hand only. Refuses to run unless the host's real profile grants
+# allowSecretsAccess.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh

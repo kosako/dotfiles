@@ -47,6 +47,11 @@ modules:
     paths:
       - Library/LaunchAgents/local.dotfiles.ci-runner.plist
       - .config/dotfiles/ci-runner-autostart
+  private-backup-auto:
+    description: private-backup の自動の取得(#671)。managed な launchd の user agent ~/Library/LaunchAgents/local.dotfiles.private-backup.plist が、login のときと毎日 12:00(sleep の間に過ぎた回は起きたとき)に、managed な wrapper ~/.config/dotfiles/private-backup-auto を起動する。wrapper は、人が置き場の directory の path を書いた非コミットの file ~/.config/dotfiles/private-backup-auto.local が無ければ何もしない。前回の完全な自動の backup から 7 日を過ぎていて、今日まだ試していなければ、手元の main の commit から git archive で取り出した scripts/private-backup.sh で、毎回違う名前の archive を置き場に書く。exit 0 で、共通の marker がその archive を指し capture_incomplete が false のときだけ完全と数え、それ以外は macOS の通知を出して次の日に取り直す。置き場は一覧しない(launchd の job は iCloud Drive の既存の folder を一覧できない)。apply は file を置くだけで launchctl を呼ばないが、~/Library/LaunchAgents に置いた plist は次の login から launchd が読む。doctor は 2 つの file、置き場の file の有無、wrapper の記録、launchd の job の状態を確かめる。
+    paths:
+      - Library/LaunchAgents/local.dotfiles.private-backup.plist
+      - .config/dotfiles/private-backup-auto
   supply-chain-git:
     description: Git credential 漏洩防止と remote URL 検査。
   supply-chain-npm:
