@@ -513,7 +513,8 @@ agent-tools の `personal-ci-runner`(agent-tools#803)が private の repo の CI
 
 - **module 列挙だけで gate**(capability 無し)。personal のみ列挙する。
 - **apply は file を置くだけ**。VM の作成と起動は人が `colima start --profile ci --save-config=false` で行う(flag を付けない
-  start は file を Colima の書式に書き直す)。VM の中身と Colima の状態は管理しない。自動起動は #656 の後半で足す。
+  start は file を Colima の書式に書き直す)。VM の中身と Colima の状態は管理しない。自動起動は
+  `ci-runner-autostart` module が持つ(下の「CI の runner の自動起動」)。
 - file が守る性質: host の directory を共有しない(`mounts: null`。`[]` は `$HOME` を書き込み可で共有する)、docker の context を
   切り替えない、VM の port を host に転送しない、`~/.ssh/config` を書き換えない。provision の script が、起動のたびに専用の
   nftables の table で、container から host の gateway(lima が host の loopback につなぐ address)への転送と、IPv6 の転送を落とす。

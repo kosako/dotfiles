@@ -131,8 +131,10 @@ preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply 
   container から届きうる(測っていない)。届く先を internet だけにするなら、private の address の範囲も塞ぐ(別に決める)。
 - 規則は VM の中にある。VM の中で root になれる process は外せる。job は container の中で、capability を持たずに動く
   (runner が `--cap-drop ALL` と `no-new-privileges` で起動する)ので、container の中からは VM の規則を変えられない。
-- 規則の script が失敗しても VM は起動する。doctor が見るのは doctor を走らせた時点だけで、runner は起動の前に規則を
-  確かめない。
+- 規則の script が失敗しても VM は起動する。doctor が見るのは doctor を走らせた時点だけ。
+  手で `personal-ci-runner serve` や `once` を起動するときは、起動前に守りを確かめない。
+  自動起動では wrapper が `serve` の起動前に VM の守りを確かめる。合わなければ `serve` を起動しない
+  ([ci-runner-autostart](ci-runner-autostart.md) の「wrapper の動き」)。
 - Colima や VM の image を上げると、nft の表示の形が変わりうる。そのときは doctor が action を出す。上の「初回の手順」の 4 で
   確かめ直し、doctor の期待を直す。
 - `--save-config=false` を付け忘れた start は、file を書き直す(値は同じ)。doctor の managed drift の節で分かる。
