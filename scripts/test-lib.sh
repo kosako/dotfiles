@@ -2,8 +2,9 @@
 # Shared helpers for the scripts/test-*.sh suite. Source this AFTER
 # lib-policy.sh (it uses the ok/fail reporters). Source-only, not executable.
 # The shebang is not for running it: the agent-tools quality-loop hook picks
-# `bash -n` over `/bin/sh -n` by the shebang alone (agent-tools#821), and sh
-# cannot parse the process substitution below (#663).
+# `/bin/bash -O extglob -n` over `/bin/sh -n` by the shebang alone
+# (agent-tools#821), and sh cannot parse the process substitution below
+# (#663).
 #
 # Why these exist (#149): capability flips previously used raw
 # `awk '$0 == "      cap: false" ...'` full-line matching copied into each

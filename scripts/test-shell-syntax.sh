@@ -201,10 +201,10 @@ fi
 
 # Every scripts/*.sh (the glob of the CI bash syntax step) starts with
 # `#!/usr/bin/env bash`, the source-only libraries included. The agent-tools
-# quality-loop hook picks `bash -n` over `/bin/sh -n` by the shebang alone
-# (agent-tools#821): a script without one is parsed by sh, which cannot read
-# process substitution, so every edit to it reports a false syntax error
-# (#663). `|| true` keeps a last line with no newline.
+# quality-loop hook picks `/bin/bash -O extglob -n` over `/bin/sh -n` by the
+# shebang alone (agent-tools#821): a script without one is parsed by sh,
+# which cannot read process substitution, so every edit to it reports a
+# false syntax error (#663). `|| true` keeps a last line with no newline.
 shebang_bad=()
 for script in "$DOTFILES_ROOT"/scripts/*.sh; do
   first_line=""

@@ -35,9 +35,9 @@ bash が入る前に preflight が走り、最小の PATH で起動された age
 - macOS の userland(BSD の `mktemp` / `sed` / `stat` / `date`)で動かす。GNU だけの option を使わない。BSD の `mktemp` は
   template が無いと `TMPDIR` を見ないので、template を付ける(#372)。
 - 1 行目は `#!/usr/bin/env bash` にする。source して使うだけの library(`lib-policy.sh`・`test-lib.sh`)も同じ。
-  agent-tools の品質ループの hook は、編集した `.sh` を shebang だけで見分け、bash なら `bash -n`、それ以外は `/bin/sh -n`
-  で読む(agent-tools#821)。sh は process substitution を読めないので、shebang の無い script は編集のたびに構文エラーと
-  誤って知らされる(#663)。`test-shell-syntax.sh` が全 file の 1 行目を確かめる。
+  agent-tools の品質ループの hook は、編集した `.sh` を shebang だけで見分け、bash なら `/bin/bash -O extglob -n`、それ以外は
+  `/bin/sh -n` で読む(agent-tools#821)。sh は process substitution を読めないので、shebang の無い script は編集のたびに
+  構文エラーと誤って知らされる(#663)。`test-shell-syntax.sh` が `scripts/*.sh` の 1 行目を確かめる。
 
 CI の `bash32` job(macOS の runner)が、`/bin/bash` を PATH の先頭に置いて validate job の test と render job の test
 (render group。macOS 用の chezmoi と codex を固定して入れる。#382)を回す。手元で同じことを
