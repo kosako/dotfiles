@@ -217,8 +217,10 @@ secret ではないが repo にはコミットしない)。
   まま残り、翌日まで取り直さない。結果の書き込みに失敗したときも、通知して exit 1 で終わる。次の run は、`pending_archive`
   の名前の file が置き場にあれば数に足す(名前を指定した有無の確認で、一覧はしない)。
 - 記録の値は、JSON の型と wrapper が書く形(数は 15 桁までの先頭 0 の無い整数、日時と日付は決まった形、結果は決まった語)
-  と、値どうしの一致(日時の文字列が隣の epoch の UTC の日時と同じ、完全な run は archive と日時を持つ)を、全 field で
-  確かめる。doctor も同じ規則で確かめる。合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で
+  と、値どうしの一致(日時の文字列が隣の epoch の UTC の日時と同じ、結果ごとに wrapper が書く組み合わせ。例えば
+  `complete` は exit 0 で archive を持ち、`pending_archive` は空で、完全な backup の日時が試行の日時と同じ)を、全 field で
+  確かめる。制御文字(改行を含む)のある field も受け付けない。symlink の記録も読めない記録として扱う。doctor も同じ規則で
+  確かめる。合わない記録は上書きせず、`<記録>.unreadable-<epoch>` に退避して新しい記録で
   数え直す。新しい記録の `count_since` が数え始めの日時で、doctor は「いつからの数か」を添えて出す。
 - 取るときは、chezmoi の source の repo(`chezmoi source-path`)の手元の `main` の commit から、`scripts/` と `.chezmoidata/` を
   `git archive` で一時 directory に取り出し、そこの `private-backup.sh backup --out <置き場>/<名前> --yes` を走らせる。checkout が

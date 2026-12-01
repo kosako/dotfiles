@@ -1241,7 +1241,8 @@ report_pba_record() {
   fi
   # Joined by "|": read splits a run of tabs as one, so an empty field would
   # shift the ones after it. A wrong type becomes "x", which no form accepts.
-  if [[ ! -f "$pba_record" ]] || ! fields="$(yq -p=json -o=tsv '[
+  # A symlink is unreadable, as to the wrapper, which moves it aside.
+  if [[ ! -f "$pba_record" || -L "$pba_record" ]] || ! fields="$(yq -p=json -o=tsv '[
       (if (.schema_version | tag) == "!!int" then (.schema_version | tostring) else "x" end),
       (if (.last_attempt | tag) == "!!str" then .last_attempt else "x" end),
       (if (.last_attempt_epoch | tag) == "!!int" then (.last_attempt_epoch | tostring) else "x" end),
@@ -1258,8 +1259,10 @@ report_pba_record() {
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
+  # No control character (a line break would end read early and drop the
+  # fields after it) and exactly twelve fields.
   pipes="${fields//[!|]/}"
-  if [[ ${#pipes} -ne 11 ]]; then
+  if [[ "$fields" == *[[:cntrl:]]* || ${#pipes} -ne 11 ]]; then
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
@@ -1289,9 +1292,19 @@ report_pba_record() {
     elif [[ "$(pba_utc_of "$epoch")" != "$complete" ]]; then
       bad="$bad last_complete"
     fi
-    if [[ "$result" == complete ]] && [[ -z "$archive" || -z "$complete" ]]; then
-      bad="$bad last_result"
-    fi
+    # Each result with the fields the wrapper writes with it.
+    case "$result" in
+      started) [[ "$code" == null && -z "$archive" && -n "$pending" ]] || bad="$bad last_result" ;;
+      complete) [[ "$code" == 0 && -n "$archive" && -z "$pending" && "$complete" == "$attempt" ]] || bad="$bad last_result" ;;
+      incomplete | unknown) [[ "$code" == 0 && -n "$archive" && -z "$pending" ]] || bad="$bad last_result" ;;
+      failed)
+        if [[ "$code" == null ]]; then
+          [[ -z "$archive" ]] || bad="$bad last_result"
+        else
+          [[ -z "$pending" ]] || bad="$bad last_result"
+        fi
+        ;;
+    esac
   fi
   if [[ -n "$bad" ]]; then
     warn "private-backup auto: record $pba_record has values of an unexpected form or that disagree (${bad# }); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run"

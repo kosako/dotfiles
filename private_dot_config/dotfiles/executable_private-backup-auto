@@ -95,21 +95,19 @@ name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
 # writes, and agree with each other; sets r_* to them. A number is an integer
 # of at most 15 digits without a leading zero (bash arithmetic reads it as
 # decimal and cannot overflow); a time is the UTC time of the epoch next to
-# it; a complete run names its archive and its time. doctor's "private-backup
+# it; each result comes with the fields this script writes with it (below).
+# No field may hold a control character: a line break would end read early
+# and drop the fields after it. doctor's "private-backup
 # auto" section applies the same rules: keep the two equal
 # (test-private-backup-auto.sh and test-doctor.sh feed both such records).
 record_fields_ok() {
   local pipes="${1//[!|]/}"
-  [[ ${#pipes} -eq 11 ]] || return 1
+  [[ "$1" != *[[:cntrl:]]* && ${#pipes} -eq 11 ]] || return 1
   IFS='|' read -r r_schema r_attempt r_attempt_epoch r_day r_result r_exit r_archive \
     r_complete r_complete_epoch r_archives r_since r_pending <<<"$1"
   [[ "$r_schema" == 1 && "$r_attempt" =~ $time_re && "$r_attempt_epoch" =~ $int_re \
     && "$r_day" =~ $day_re && "$r_exit" =~ $exit_re && "$r_complete_epoch" =~ $int_re \
     && "$r_archives" =~ $int_re && "$r_since" =~ $time_re ]] || return 1
-  case "$r_result" in
-    started | complete | incomplete | unknown | failed) ;;
-    *) return 1 ;;
-  esac
   [[ -z "$r_archive" || "$r_archive" =~ $name_re ]] || return 1
   [[ -z "$r_pending" || "$r_pending" =~ $name_re ]] || return 1
   [[ "$(utc_of "$r_attempt_epoch" %Y-%m-%dT%H:%M:%SZ)" == "$r_attempt" ]] || return 1
@@ -118,9 +116,24 @@ record_fields_ok() {
   else
     [[ "$(utc_of "$r_complete_epoch" %Y-%m-%dT%H:%M:%SZ)" == "$r_complete" ]] || return 1
   fi
-  if [[ "$r_result" == complete ]]; then
-    [[ -n "$r_archive" && -n "$r_complete" ]] || return 1
-  fi
+  # started: before private-backup.sh, naming the archive it is to write.
+  # complete / incomplete / unknown: after an exit 0 that wrote the archive
+  # (complete also sets the last complete time to the attempt's). failed:
+  # stopped before private-backup.sh (exit null, no archive; an archive still
+  # to be counted is kept), or after it (an exit code, nothing pending).
+  case "$r_result" in
+    started) [[ "$r_exit" == null && -z "$r_archive" && -n "$r_pending" ]] || return 1 ;;
+    complete) [[ "$r_exit" == 0 && -n "$r_archive" && -z "$r_pending" && "$r_complete" == "$r_attempt" ]] || return 1 ;;
+    incomplete | unknown) [[ "$r_exit" == 0 && -n "$r_archive" && -z "$r_pending" ]] || return 1 ;;
+    failed)
+      if [[ "$r_exit" == null ]]; then
+        [[ -z "$r_archive" ]] || return 1
+      else
+        [[ -z "$r_pending" ]] || return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
   return 0
 }
 

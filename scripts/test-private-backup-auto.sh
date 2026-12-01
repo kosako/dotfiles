@@ -251,16 +251,18 @@ w_utc() {
 }
 # w_set_state LAST_COMPLETE_EPOCH LAST_ATTEMPT_DAY ARCHIVES [PENDING] — a
 # record as the wrapper writes it, after a failed attempt on
-# LAST_ATTEMPT_DAY (empty: 2026-11-30, not today), with the last complete
-# backup at LAST_COMPLETE_EPOCH (0: none). ARCHIVES is written as given, so a
-# case can make it a string. The count runs since 2026-11-01.
+# LAST_ATTEMPT_DAY (empty: 2026-11-30, not today), or with PENDING after an
+# attempt that was stopped, with the last complete backup at
+# LAST_COMPLETE_EPOCH (0: none). ARCHIVES is written as given, so a case can
+# make it a string. The count runs since 2026-11-01.
 w_since="2026-11-01T00:00:00Z"
 w_set_state() {
-  local complete=""
+  local complete="" result=failed code=4
   [[ "$1" -gt 0 ]] && complete="$(w_utc "$1")"
+  [[ -n "${4:-}" ]] && result=started code=null
   mkdir -p "${w_state%/*}"
-  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1796007600, "last_attempt_day": "%s", "last_result": "failed", "last_exit": 4, "last_archive": "", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "%s", "pending_archive": "%s"}\n' \
-    "${2:-2026-11-30}" "$complete" "$1" "$3" "$w_since" "${4:-}" > "$w_state"
+  printf '{"schema_version": 1, "last_attempt": "2026-11-30T03:00:00Z", "last_attempt_epoch": 1796007600, "last_attempt_day": "%s", "last_result": "%s", "last_exit": %s, "last_archive": "", "last_complete": "%s", "last_complete_epoch": %s, "archives": %s, "count_since": "%s", "pending_archive": "%s"}\n' \
+    "${2:-2026-11-30}" "$result" "$code" "$complete" "$1" "$3" "$w_since" "${4:-}" > "$w_state"
 }
 # w_edit EXPR — change the record in place with a yq expression.
 w_edit() { yq -i -p=json -o=json "$1" "$w_state"; }
@@ -535,7 +537,10 @@ run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 # Also a record whose result is not one of the wrapper's words, and one
 #     whose last complete time disagrees with its epoch (an epoch of
 #     yesterday, which would read as not due, with a time of January).
-for bad in json string result mismatch; do
+# A line break inside a field (count_since here), a complete result with
+#     exit 1, and a complete result that still names a pending archive (it
+#     would be counted twice) are refused the same way.
+for bad in json string result mismatch newline exit pending; do
   rm -f "$w_state" "$w_state".unreadable-*
   case "$bad" in
     json) printf 'not json\n' > "$w_state" ;;
@@ -547,6 +552,22 @@ for bad in json string result mismatch; do
     mismatch)
       w_set_state "$(($(date +%s) - 86400))" "" 5
       w_edit '.last_complete = "2026-01-01T00:00:00Z"'
+      ;;
+    newline)
+      # A run that stopped before private-backup.sh keeps a pending name;
+      # read would stop at the line break and drop it, leaving a record
+      # that passes every other rule.
+      w_set_state 0 "" 5
+      w_edit '.last_exit = null | .pending_archive = "private-backup-auto-20261130T030000Z-0123abcd.age" | .count_since = "2026-11-01T00:00:00Z\nx"'
+      ;;
+    exit | pending)
+      w_set_state "$(($(date +%s) - 86400))" "" 5
+      w_edit '.last_result = "complete" | .last_exit = 0 | .last_archive = "private-backup-auto-20261130T030000Z-0123abcd.age" | .last_attempt = .last_complete | .last_attempt_epoch = .last_complete_epoch'
+      if [[ "$bad" == exit ]]; then
+        w_edit '.last_exit = 1'
+      else
+        w_edit '.pending_archive = "private-backup-auto-20261130T030000Z-0123abcd.age"'
+      fi
       ;;
   esac
   cp "$w_state" "$w_root/bad-record"
