@@ -64,7 +64,11 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
 - secret の読取 deny: Claude Code は managed の `permissions.deny`(claude-settings module が active な
   personal)、OpenCode は `permission` の床(opencode-settings module が active な personal。project / local
   設定で上書きできる)で実装する。Codex は承認 rules の baseline に、同じ種類の command の forbidden / prompt を
-  prefix で持つ(#334)。file の読み取りを止める rule は書けないので、Codex の床は command 側だけ。
+  prefix で持つ(#334)。rules は command の文字列にしか効かず、file の読み取りを止める rule は書けない。
+  personal の Mac で人が `/etc/codex/requirements.toml` を置くと、managed requirements の
+  `[permissions.filesystem] deny_read` が効く。Codex が sandbox の中で走らせる command から、
+  `~/.ssh` と `~/.aws` の読み取りを止める(#641)。置き方と射程は
+  [ai-environment-boundary](ai-environment-boundary.md) を参照。
 - 外向き操作・昇格の都度承認: OpenCode は bash の既定を ask にし、local で完結する読み取りと git の操作だけを allow に
   戻す(#381。それまでは床に列挙した command だけが ask で、`ssh` / `scp` / `npm publish` などは allow all の既定に
   落ちていた)。allow に戻した command は、その後ろに置いた ask / deny(`git push`、作業を捨てる git、hook の skip
