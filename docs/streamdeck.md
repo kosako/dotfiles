@@ -116,6 +116,7 @@ app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作って�
     && src="$tmp/Library/Application Support/com.elgato.StreamDeck/ProfilesV3" \
     && [ -d "$src" ] \
     && cp -Rp "$src" "$SD/ProfilesV3.incoming" \
+    && diff -r "$src" "$SD/ProfilesV3.incoming" \
     && { [ ! -e "$SD/ProfilesV3" ] || mv "$SD/ProfilesV3" "$SD/ProfilesV3.replaced-$(date +%Y%m%d-%H%M%S)"; } \
     && mv "$SD/ProfilesV3.incoming" "$SD/ProfilesV3" \
     && echo restored
