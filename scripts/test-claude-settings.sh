@@ -233,17 +233,19 @@ else
 fi
 
 # 3b) Third-party plugin marketplaces (#317): every extraKnownMarketplaces entry
-#     pins its source to a ref (a tag — Claude Code's marketplace source takes
-#     no commit sha, and a default-branch name would not pin anything) and sets
-#     autoUpdate false explicitly (the settings value wins over the /plugin
-#     toggle), so a plugin changes only through a PR that moves the ref
+#     pins its source to a version tag (Claude Code's marketplace source takes
+#     no commit sha) and sets autoUpdate false explicitly (the settings value
+#     wins over the /plugin toggle). If upstream uses another tag format,
+#     update this check in the PR that moves the ref. The name cannot distinguish a
+#     tag from a branch; a human verifies the tag exists when updating it
 #     (docs/update-policy.md).
 mkt_count="$(yq -p json -o yaml '.extraKnownMarketplaces // {} | length' "$off_file")"
-mkt_unpinned="$(yq -p json -o yaml '.extraKnownMarketplaces // {} | to_entries | .[] | select((.value.source.ref // "") == "" or (.value.source.ref // "" | test("^(main|master|HEAD)$")) or .value.autoUpdate != false) | .key' "$off_file")"
-if [[ "$mkt_count" -ge 1 && -z "$mkt_unpinned" ]]; then
+mkt_bad_refs="$(yq -p json -o json -r '.extraKnownMarketplaces // {} | to_entries | .[] | select(.value.source.ref // "" | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$") | not) | .key + " (ref=" + (.value.source.ref // "" | tostring) + ")"' "$off_file")"
+mkt_auto_updating="$(yq -p json -o json -r '.extraKnownMarketplaces // {} | to_entries | .[] | select(.value.autoUpdate != false) | .key' "$off_file")"
+if [[ "$mkt_count" -ge 1 && -z "$mkt_bad_refs" && -z "$mkt_auto_updating" ]]; then
   ok "test passed: every third-party plugin marketplace ($mkt_count) pins source.ref and sets autoUpdate=false"
 else
-  fail "test failed: plugin marketplace not pinned or auto-updating (count=$mkt_count): ${mkt_unpinned:-<none declared>}"
+  fail "test failed: plugin marketplace invalid (count=$mkt_count): refs=${mkt_bad_refs:-<none>}; autoUpdate=${mkt_auto_updating:-<none>}"
   status=1
 fi
 

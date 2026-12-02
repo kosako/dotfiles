@@ -45,9 +45,11 @@ install と update を分けても、install の時点で「どの版が入る�
   settings の `autoUpdate` は toggle より優先され、toggle を操作すると managed な `settings.json` にも書かれる
   (drift として見える)。
 - 更新は template の `ref` を新しい tag に変える PR で行う。apply 後、Claude Code が新しい ref から取り直す。
+  `scripts/test-claude-settings.sh` は `v数字.数字.数字` の形を確認する。名前だけでは branch と区別できないため、
+  更新時に人が tag の実在を確かめる。upstream が別の形の tag を使うなら、同じ PR で検査の形も直す。
 - 公式の marketplace(`claude-plugins-official`)は Claude Code の既定で auto-update が on。Anthropic 由来で、
   claude-code 本体の自己更新(上記の例外)と同じ扱いとし、固定しない。
-- 固定と `autoUpdate: false` は `scripts/test-claude-settings.sh` が全 entry について確認する。
+- `ref` の版番号の形と `autoUpdate: false` は `scripts/test-claude-settings.sh` が全 entry について確認する。
 - 自分の repo の plugin (terminal-artifact-viewer。#652) も同じく tag に固定する。新しい版は、その repo で tag を打ってから
   `ref` を上げる。
 
