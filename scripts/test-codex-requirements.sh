@@ -3,8 +3,9 @@ set -euo pipefail
 
 # #641: the codex-requirements module. Codex's managed requirements file
 # (system/codex/requirements.toml, installed by a person with sudo at
-# /etc/codex/requirements.toml) and doctor's judgment of the installed file,
-# on fixed inputs and on fixture paths (no doctor run, no /etc). Contract:
+# /etc/codex/requirements.toml) and doctor's judgment and report, on fixed
+# inputs and fixture paths (doctor integration is in test-doctor.sh; this
+# test does not read /etc). Contract:
 #   - the repo's file holds exactly the deny_read list for ~/.ssh and ~/.aws
 #     (each directory and everything under it), nothing else, and starts
 #     with the managed-by header;
@@ -18,7 +19,9 @@ set -euo pipefail
 #     unwritable directory with the repo's bytes as ok;
 #   - path_facts reports a fixture file, directory and link with their kind,
 #     owner and mode, a confirmed missing path as absent, and a path under a
-#     directory it cannot enter as unknown.
+#     directory it cannot enter as unknown;
+#   - every state reports the right level and message, and action states
+#     carry the install or repair command.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
@@ -98,6 +101,46 @@ check_state "an other-writable file is writable" writable "file 0 646" "dir 0 75
 check_state "an other-writable directory is writable" writable "file 0 644" "dir 0 757" 1
 check_state "a sticky other-writable directory is writable" writable "file 0 644" "dir 0 1777" 1
 check_state "root-owned and unwritable but different bytes" differs "file 0 644" "dir 0 755" 0
+
+section "unit: codex requirements report (#677)"
+report_file="/fixture/codex/requirements.toml"
+report_dir="/fixture/codex"
+report_src="$requirements"
+install_step="\$ sudo mkdir -p $report_dir && sudo install -m 0644 -o root -g wheel $(shell_quote_safe "$report_src") $report_file"
+repair_step="\$ sudo chown root:wheel $report_dir $report_file && sudo chmod 0755 $report_dir && sudo chmod 0644 $report_file"
+# check_report NAME FILE_FACTS DIR_FACTS SAME WANT_LINE WANT_STEP
+check_report() {
+  local name="$1" state out want_step="$6"
+  state="$(codex_requirements_state "$2" "$3" "$4")"
+  out="$( { report_codex_requirements_state "$state" "$report_file" "$report_dir" "$report_src"; report_actions; } 2>&1)"
+  if [[ -n "$want_step" ]]; then
+    if expect_report "$out" "$5" "[info] == next actions (1) ==" "        $want_step"; then
+      ok "test passed: $name"
+    else
+      fail "test failed: $name"
+      status=1
+    fi
+  elif expect_report "$out" "$5" "[info] == next actions (0) ==" "[ok] next actions: none"; then
+    ok "test passed: $name"
+  else
+    fail "test failed: $name"
+    status=1
+  fi
+}
+check_report "ok reports the installed file" "file 0 644" "dir 0 755" 1 \
+  "[ok] Codex managed requirements: $report_file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh and ~/.aws from Codex's sandboxed commands)" ""
+check_report "missing reports an install action" absent "dir 0 755" unknown \
+  "[warn] Codex managed requirements not installed: $report_file is absent, so Codex's sandboxed commands can read ~/.ssh and ~/.aws (docs/ai-environment-boundary.md)" "$install_step"
+check_report "different bytes report an install action" "file 0 644" "dir 0 755" 0 \
+  "[warn] Codex managed requirements differ from the repo: $report_file is not the repo's system/codex/requirements.toml (contents not shown; diff them, then reinstall)" "$install_step"
+check_report "a non-root owner reports a repair action" "file 501 644" "dir 0 755" 1 \
+  "[warn] Codex managed requirements can be weakened: $report_file or $report_dir is not owned by root, so someone other than root can change what Codex enforces" "$repair_step"
+check_report "a writable file reports a repair action" "file 0 664" "dir 0 755" 1 \
+  "[warn] Codex managed requirements can be weakened: $report_file or $report_dir is writable by group or others" "$repair_step"
+check_report "a link reports not-regular" "link 0 755" "dir 0 755" 1 \
+  "[warn] Codex managed requirements not checked as installed: $report_file is not a regular file in a directory (a link or anything else). Look at what is there, remove it, then install (docs/ai-environment-boundary.md)" ""
+check_report "an unreadable path reports unchecked" unknown "dir 0 755" unknown \
+  "[warn] Codex managed requirements not checked: $report_file or its directory could not be looked at, or its bytes could not be compared with the repo's file" ""
 
 section "unit: path_facts on fixtures (#641)"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-codex-requirements.XXXXXX")"

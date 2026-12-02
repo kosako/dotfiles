@@ -1267,7 +1267,8 @@ test は umask 022 に固定して確かめる。#332 F38)、隣に置いた `se
 
 ## test-codex-requirements.sh
 
-codex-requirements module(#641)を、doctor を走らせず、`/etc` に触れずに検証する。repo の `system/codex/requirements.toml` が
+codex-requirements module(#641)を、doctor を走らせず、`/etc` に触れずに検証する。doctor の実行経路は
+`test-doctor.sh` の part 1 で active と inactive の profile を確かめる。repo の `system/codex/requirements.toml` が
 `~/.ssh` と `~/.aws`(directory とその下の `/**`)の `deny_read` だけを持ち(key を sort した JSON で比べる)、1 行目に
 managed-by の header があること。module が paths を持たず、personal の profile だけが並べること。`codex_requirements_state` の
 判定を決まった入力で(無い・確かめられない・link や file でない・root の持ち物でない・group か other が書ける・byte が違う・ok。
@@ -1275,7 +1276,8 @@ managed-by の header があること。module が paths を持たず、personal
 directory の下の path で確かめる(root では最後を skip)。`requirements_bytes_same` を、同じ・違う byte、link(辿らない)、
 FIFO(読まない)、無い file、読めない file(`cmp` の 2 は未確認)、link の repo の file で確かめる。判定の変異(root の判定・
 書き込みの判定を外す、比べられないときを ok にする、link を file と読む、`cmp` の 2 を「違う」と読む、repo の file の link を
-比べる)で落ちることを確かめてある。
+比べる)で落ちることを確かめてある。各状態から doctor の報告への対応は `report_codex_requirements_state` を通し、
+報告の段と文言、action に添える install / repair の command を確かめる。
 
 ## test-otel-backend.sh
 

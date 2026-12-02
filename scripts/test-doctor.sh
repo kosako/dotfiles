@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify the doctor orphan detection with a fixture HOME. doctor stays
-# report-only: both runs must exit 0; only the warnings differ.
+# Verify doctor reports with a fixture HOME. The codex-requirements case
+# checks either valid host state without changing doctor's fixed /etc path.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
@@ -202,6 +202,12 @@ if ! output="$(HOME="$fixture_home" "$SCRIPT_DIR/doctor.sh" work 2>&1)"; then
   fail "test failed: doctor must stay exit 0 for work"
   status=1
 fi
+if grep -Eq '^\[info\] - Codex managed requirements(: .*left as-is| not managed for profile work)' <<< "$output"; then
+  ok "test passed: inactive codex-requirements reports not managed or left as-is"
+else
+  fail "test failed: inactive codex-requirements report missing"
+  status=1
+fi
 if grep -F "$orphan_marker" <<< "$output" | grep -Fq ".npmrc"; then
   ok "test passed: orphan .npmrc reported for work"
 else
@@ -214,6 +220,13 @@ fi
 if ! output="$(HOME="$fixture_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
   printf '%s\n' "$output" >&2
   fail "test failed: doctor must stay exit 0 for personal"
+  status=1
+fi
+if grep -Fq '[info] == Codex managed requirements (report-only) ==' <<< "$output" \
+  && grep -Eq '^\[(ok|warn)\] Codex managed requirements(:| not installed:| differ from the repo:| not checked as installed:| can be weakened:| not checked:)' <<< "$output"; then
+  ok "test passed: active codex-requirements reports a checked state"
+else
+  fail "test failed: active codex-requirements heading or state report missing"
   status=1
 fi
 if grep -Fq "$orphan_marker" <<< "$output"; then
