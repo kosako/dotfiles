@@ -482,6 +482,36 @@ codex_requirements_state() {
   esac
 }
 
+# report_codex_requirements_state STATE FILE DIR SRC — turn the judgment into
+# doctor's report. The paths are supplied by doctor; this function never
+# chooses an installed path or reads the file. Keep the install and repair
+# steps with their corresponding messages so both are tested together.
+report_codex_requirements_state() {
+  local state="$1" file="$2" dir="$3" src="$4" install repair
+  install="sudo mkdir -p $dir && sudo install -m 0644 -o root -g wheel $(shell_quote_safe "$src") $file"
+  repair="sudo chown root:wheel $dir $file && sudo chmod 0755 $dir && sudo chmod 0644 $file"
+  case "$state" in
+    ok)
+      ok "Codex managed requirements: $file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh and ~/.aws from Codex's sandboxed commands)" ;;
+    missing)
+      action "Codex managed requirements not installed: $file is absent, so Codex's sandboxed commands can read ~/.ssh and ~/.aws (docs/ai-environment-boundary.md)" \
+        "\$ $install" ;;
+    differs)
+      action "Codex managed requirements differ from the repo: $file is not the repo's system/codex/requirements.toml (contents not shown; diff them, then reinstall)" \
+        "\$ $install" ;;
+    not-regular)
+      warn "Codex managed requirements not checked as installed: $file is not a regular file in a directory (a link or anything else). Look at what is there, remove it, then install (docs/ai-environment-boundary.md)" ;;
+    not-root)
+      action "Codex managed requirements can be weakened: $file or $dir is not owned by root, so someone other than root can change what Codex enforces" \
+        "\$ $repair" ;;
+    writable)
+      action "Codex managed requirements can be weakened: $file or $dir is writable by group or others" \
+        "\$ $repair" ;;
+    *)
+      warn "Codex managed requirements not checked: $file or its directory could not be looked at, or its bytes could not be compared with the repo's file" ;;
+  esac
+}
+
 # absence_confirmed PATH — whether PATH is absent for certain, for a caller
 # that saw nothing there. [[ -e ]] / [[ -L ]] are false for a path under a
 # directory without search permission too, and that file may exist (#414).
