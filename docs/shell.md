@@ -151,6 +151,8 @@ Herdr の中では、Claude Code が端末を「画像を描ける」と判定�
 - `~/.zshrc` で export しないので、Herdr の pane で動くほかの command や、script が中で起動する `claude -p` には渡らない。
 - iTerm2 の直下 (Herdr の外) では付けない。関数を通らない `command claude` にも付かない。
 - plugin の側からは設定できない (起動の後にも、起動時の hook からも、変えて効かないことを確かめた。#652)。
+- 関数は `~/.zshrc` を読んだ shell にだけ入る。apply の前から開いている pane の shell は古い関数のままなので、
+  新しい pane を開き、そこで Claude Code を起動する。すでに動いている session には後から渡らない (#692)。
 
 ### Herdr のペインの名前(#657)
 
