@@ -13,11 +13,13 @@ set -euo pipefail
 #     only end in 53 do not count), and anything else as unchecked: no
 #     answer, a non-zero exit (lsof's 1 is both "nothing" and "failed"),
 #     nothing listed, a line that is no lsof field, a field before any
-#     process, a pid that is not a number, and a record with a field
-#     missing or out of place (a process without its command line, an empty
-#     command line, a second one or one inside a socket's record, a name
-#     without its descriptor line, a descriptor without its name; Codex
-#     review, PR #689);
+#     process, a pid that is not a number, and anything that is not the
+#     exact shape of a listing (Codex review, PR #689): a process without
+#     its command line or without any socket, an empty command line, a
+#     second one or one inside a socket's record, a name without its
+#     descriptor line, a descriptor without its name, an empty or non-numeric
+#     descriptor, a name that is empty, has no port, is no address, has a
+#     space or names a peer ("->");
 #   - lima_instance_presence finds an instance directory, reads an absent
 #     Lima directory or one without an instance as none, and a directory it
 #     cannot list, a file in its place or an absence it cannot confirm as
@@ -103,6 +105,18 @@ check_state "a command line inside a socket's record is unchecked, not clear" 0 
   "$rapportd"$'\np4242\nclimactl\nf12\ncother\nn*:53' unchecked
 check_state "a second command line after a socket is unchecked" 0 \
   $'p4242\nclimactl\nf11\nn*:5000\ncother\nf12\nn*:53\n'"$rapportd" unchecked
+check_state "a last process with no socket is unchecked, not clear" 0 "$rapportd"$'\np4242\nclimactl' unchecked
+check_state "a process with no socket before the next is unchecked" 0 $'p4242\nclimactl\n'"$rapportd" unchecked
+check_state "an empty name is unchecked, not clear" 0 $'p4242\nclimactl\nf12\nn\n'"$rapportd" unchecked
+check_state "an empty descriptor before a port-53 name is unchecked, not forwarded" 0 \
+  "$rapportd"$'\np4242\nclimactl\nf\nn*:53' unchecked
+check_state "a descriptor that is not a number is unchecked" 0 "$rapportd"$'\np4242\nclimactl\nfcwd\nn*:53' unchecked
+check_state "a name without a port is unchecked" 0 "$rapportd"$'\np4242\nclimactl\nf12\nn*:' unchecked
+check_state "a name that is no address is unchecked" 0 "$rapportd"$'\np4242\nclimactl\nf12\nn/tmp/sock' unchecked
+check_state "a connected socket's name is unchecked" 0 \
+  "$rapportd"$'\np4242\nclimactl\nf12\nn127.0.0.1:53->127.0.0.1:50000' unchecked
+check_state "a name with a space is unchecked" 0 "$rapportd"$'\np4242\nclimactl\nf12\nn* :53' unchecked
+check_state "port 053 and 530 are not 53" 0 "$rapportd"$'\np4242\nclimactl\nf12\nn*:053\nf13\nn*:530' clear
 
 section "unit: lima_instance_presence"
 # check_presence NAME HOME WANT

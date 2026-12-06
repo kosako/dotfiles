@@ -529,89 +529,62 @@ report_codex_requirements_state() {
 #               printed them, port included)
 #   clear       lsof listed this host's listening sockets, and none on port
 #               53 is a limactl process's
-#   unchecked   no answer in time, a non-zero exit, no process listed, a
-#               line that is none of the four fields, or a record with a
-#               field missing or out of place (Codex review, PR #689: a
-#               process without a readable command would pass a port-53
-#               socket for clear)
-# Every process must bring exactly one command line, not empty, before any
-# socket, and every socket is a descriptor line followed by exactly one name
-# line; lsof prints them in that order.
+#   unchecked   no answer in time, a non-zero exit, or a listing that is
+#               not exactly the shape below (Codex review, PR #689: each
+#               part missing, empty or out of place had let a socket on
+#               port 53 pass for clear, or an unreadable one for forwarded)
+# The listing must be one or more processes, each a pid line (p and
+# digits), one command line (c and a command, not empty), then one or more
+# sockets, each a descriptor line (f and digits) followed by a name line (n
+# and <address>:<port>, a listening socket's: no "->" to a peer). That is
+# the order lsof prints them in; anything else is unchecked, never read as
+# far as it goes.
 lima_dns_forward_state() {
-  local rc="$1" lines="$2" line pid="" cmd="" has_cmd=0 in_file=0 procs=0 i at
-  local pids=() addrs=()
+  local rc="$1" lines="$2" line field val want=p pid="" cmd="" i at
+  local pids=() addrs=() num_re='^[0-9]+$' name_re='^[^[:space:]]+:[0-9]+$'
   if [[ "$rc" != 0 ]]; then
     printf 'unchecked\n'
     return 0
   fi
+  # want: what may come next — p (a process; only at the start), c (its
+  # command), f (its first socket), n (a socket's name), or fp (after a
+  # whole socket: another socket, another process or the end).
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
-    case "$line" in
-      p*)
-        # The process before it must have been whole.
-        if [[ -n "$pid" && ( "$has_cmd" -eq 0 || "$in_file" -eq 1 ) ]]; then
-          printf 'unchecked\n'
-          return 0
-        fi
-        pid="${line#p}"
-        cmd=""
-        has_cmd=0
-        in_file=0
-        if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
-          printf 'unchecked\n'
-          return 0
-        fi
-        procs=$((procs + 1))
+    field="${line:0:1}"
+    val="${line:1}"
+    case "$want:$field" in
+      p:p | fp:p)
+        [[ "$val" =~ $num_re ]] || { printf 'unchecked\n'; return 0; }
+        pid="$val"
+        want=c
         ;;
-      [cfn]*)
-        # A command, descriptor or name belongs to the process line before it.
-        if [[ -z "$pid" ]]; then
+      c:c)
+        [[ -n "$val" ]] || { printf 'unchecked\n'; return 0; }
+        cmd="$val"
+        want=f
+        ;;
+      f:f | fp:f)
+        [[ "$val" =~ $num_re ]] || { printf 'unchecked\n'; return 0; }
+        want=n
+        ;;
+      n:n)
+        if [[ ! "$val" =~ $name_re || "$val" == *'->'* ]]; then
           printf 'unchecked\n'
           return 0
         fi
-        case "$line" in
-          c*)
-            # Once per process, not empty, and before any descriptor (a
-            # second command line, one inside a socket's record or an empty
-            # one leaves the command unknown; Codex review, PR #689).
-            cmd="${line#c}"
-            if [[ "$has_cmd" -eq 1 || -z "$cmd" ]]; then
-              printf 'unchecked\n'
-              return 0
-            fi
-            has_cmd=1
-            continue
-            ;;
-          f*)
-            if [[ "$has_cmd" -eq 0 || "$in_file" -eq 1 ]]; then
-              printf 'unchecked\n'
-              return 0
-            fi
-            in_file=1
-            continue
-            ;;
-        esac
-        # A name line: it closes the descriptor line before it.
-        if [[ "$in_file" -eq 0 ]]; then
-          printf 'unchecked\n'
-          return 0
+        want=fp
+        [[ "$cmd" == limactl && "$val" == *:53 ]] || continue
+        at=""
+        for ((i = 0; i < ${#pids[@]}; i++)); do
+          [[ "${pids[$i]}" == "$pid" ]] && at="$i"
+        done
+        if [[ -z "$at" ]]; then
+          pids+=("$pid")
+          addrs+=("$val")
+        else
+          addrs[at]="${addrs[$at]} $val"
         fi
-        in_file=0
-        case "$line" in
-          n*:53)
-            [[ "$cmd" == limactl ]] || continue
-            at=""
-            for ((i = 0; i < ${#pids[@]}; i++)); do
-              [[ "${pids[$i]}" == "$pid" ]] && at="$i"
-            done
-            if [[ -z "$at" ]]; then
-              pids+=("$pid")
-              addrs+=("${line#n}")
-            else
-              addrs[at]="${addrs[$at]} ${line#n}"
-            fi
-            ;;
-        esac
         ;;
       *)
         printf 'unchecked\n'
@@ -619,8 +592,9 @@ lima_dns_forward_state() {
         ;;
     esac
   done <<< "$lines"
-  # No process, or the last one not whole.
-  if [[ "$procs" -eq 0 || "$has_cmd" -eq 0 || "$in_file" -eq 1 ]]; then
+  # Only a whole last socket ends a listing (no process at all, or one cut
+  # short, is unchecked).
+  if [[ "$want" != fp ]]; then
     printf 'unchecked\n'
   elif [[ "${#pids[@]}" -eq 0 ]]; then
     printf 'clear\n'
