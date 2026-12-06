@@ -887,12 +887,15 @@ report_streamdeck_heal_tool() {
 # detail). A stop file is an action (look at the history, then remove it);
 # the last history line is shown as is (it holds the time, the result and
 # registry ids, never the device's serial number). The wrapper counts the
-# attempts only in a history whose every line is one it writes, and does
-# nothing otherwise (Codex review, PR #691), so a line of another shape is
+# attempts only in a history whose every line is exactly one it writes (each
+# kind has its own shape), and does nothing otherwise (Codex review, PR
+# #691), so a line of another shape is
 # an action (look at it, then move the history aside). A history that
 # cannot be read is "not checked".
 report_streamdeck_heal_history() {
-  local stop="$1" history="$2" last="" line bad=0 kind_re='^[0-9]+ [0-9TZ:-]+ [a-z-]+ [^ ]'
+  local stop="$1" history="$2" last="" line bad=0 kind_re
+  # Each kind's own shape, as the wrapper checks it (its history_count).
+  kind_re='^[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z (reenumerate before=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|result rc=[0-9]+ after=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|no-device -|list-failed rc=[0-9]+|several-devices count=[0-9]+|stopped after [0-9]+ re-enumerations in [0-9]+ minutes|notify-failed -)$'
   if [[ -e "$stop" || -L "$stop" ]]; then
     action "Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $history first)" \
       "\$ rm $(shell_quote_safe "$stop")"

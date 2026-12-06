@@ -180,7 +180,7 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
   item。判定は `lib-policy.sh` の `streamdeck_heal_tool_state` と `report_streamdeck_heal_tool`。続けて、managed な plist と wrapper の
   有無(無ければ `chezmoi apply` の action)、job の読み込み(`launchctl print` を `bounded_probe` で。読み込まれていれば状態と最後の
   exit の値の ok、0 以外の exit → warn、state の行が無い → 未確認、113 → 次の login で読む旨と bootstrap の手順の item、それ以外 → 未確認)、wrapper の止めの
-  file(あれば、記録を見てから消す `rm` の action)と記録(全部の行がこの job の形なら、最後の行を epoch を外して item。形の外れた
+  file(あれば、記録を見てから消す `rm` の action)と記録(全部の行がこの job の形なら、最後の行を epoch を外して item。種類ごとの形から外れた
   行が 1 つでもあれば、wrapper は何もしないので、退避する `mv` の action。読めない記録 → 未確認)を見る(`report_streamdeck_heal_history`)。
 - Codex review / worker profiles(report-only): `codexReviewEffort` / `codexWorkerEffort` が配る
   `~/.codex/agent-tools-{review,worker}.config.toml` の **presence のみ**(中身は config 値なので出さない)。
@@ -1358,9 +1358,11 @@ plist と wrapper(#653 の 2 つ目の PR): managed-by の header、plist が決
 かけない、状態を保存できない → かけず、保存できるようになってから 1 回だけかける、NUL を含む書き途中の行・書き終わった行 →
 読む位置が行の途中に入らない、記録にこの job の形でない行 → かけず、読む位置も進めない(記録を直すと 1 回だけかける)、
 記録を読めない間の失敗の行 → 読めるようになってから 1 回だけかける、読む途中で入れ替わったログ(fake の `tail`)→ 何もせず位置も
-進めず、次の起動から新しいログの失敗の行に 1 回だけかける(PR #691 の Codex の review)。`report_streamdeck_heal_history` の各状態。wrapper と報告の検査を 1 つずつ
-外す 20 通りの変異で落ちることを確かめてある(試みの記録と、記録の file の検査は互いに守り合うので、片方だけを外す変異は落ちず、
-両方を外すと落ちる)。
+進めず、次の起動から新しいログの失敗の行に 1 回だけかける、種類が 1 文字壊れた記録の行・id の形でない試みの行 → かけない、
+どの file にもアプリのログ(シリアル番号)を書かない、同じ inode のまま短くされ元の位置より先まで書き直されたログ → 先頭の
+cksum の違いで先頭から読む(PR #691 の Codex の review)。`report_streamdeck_heal_history` の各状態。wrapper と報告の検査を 1 つずつ
+外す 25 通りの変異で落ちることを確かめてある。互いに守り合う組(試みの記録と記録の file の検査、ログの範囲と先頭の cksum を読んだ後の
+2 つの inode の確かめ、先頭の cksum と inode・大きさの比べ)は、片方だけを外す変異では落ちず、両方を外すと落ちる。
 
 ## test-otel-backend.sh
 

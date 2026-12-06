@@ -17,10 +17,13 @@
 #   is read once it is finished.
 # - A log that was replaced (another inode: the app starts a new one when it
 #   restarts) or cut shorter is read from its start. Only whole lines are
-#   read; a line still being written waits for the next run. The log is
-#   read once, into a scratch copy, and used only when its inode is the
-#   same before and after the read (a log replaced while it was read waits
-#   for the next run; Codex review, PR #691).
+#   read; a line still being written waits for the next run. A log cut and
+#   written again past the offset in place (the same inode) is told by the
+#   checksum of its first bytes, kept with the offset. The log is read once,
+#   into memory (never into a file: its lines carry the device's serial
+#   number), and used only when its inode is the same before and after the
+#   read (a log replaced while it was read waits for the next run; Codex
+#   review, PR #691).
 # - At most 3 re-enumerations in 30 minutes: at the 4th, this stops (a stop
 #   file) and posts a notification, and does nothing more until a person
 #   removes the stop file (doctor's "Stream Deck heal" section says how).
@@ -46,7 +49,6 @@ state_dir="$HOME/.local/state/dotfiles"
 state="$state_dir/streamdeck-heal.state"
 history="$state_dir/streamdeck-heal.log"
 stop="$state_dir/streamdeck-heal.stopped"
-chunk="$state_dir/streamdeck-heal.chunk"
 window=1800
 limit=3
 settle=5
@@ -57,7 +59,6 @@ num_re='^[0-9]+$'
 # No app log (the app is not installed here, or has not run yet).
 [[ -f "$app_log" ]] || exit 0
 mkdir -p "$state_dir" 2>/dev/null || exit 0
-trap 'rm -f "$chunk"' EXIT
 
 now="$(date +%s)"
 stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -76,10 +77,11 @@ notify() {
     -e 'end run' "$1" </dev/null >/dev/null 2>&1 || record notify-failed "-"
 }
 
-# save_state INODE OFFSET — where the next run starts, written whole (a
-# temporary file renamed over the state).
+# save_state INODE OFFSET SUM — where the next run starts, and the checksum
+# of the log's first bytes up to it (head_sum), written whole (a temporary
+# file renamed over the state).
 save_state() {
-  printf '%s %s\n' "$1" "$2" >"$state.new" 2>/dev/null && mv -f "$state.new" "$state" 2>/dev/null
+  printf '%s %s %s\n' "$1" "$2" "$3" >"$state.new" 2>/dev/null && mv -f "$state.new" "$state" 2>/dev/null
 }
 
 # ids LISTING — the registry ids in the tool's listing, comma separated
@@ -95,35 +97,46 @@ inode_of() {
   ls -i "$app_log" 2>/dev/null | awk '{print $1}'
 }
 
-# take OFFSET COUNT INODE — copy COUNT bytes from OFFSET (0-based) of the
-# app's log to the scratch copy, and fail unless the log's inode is INODE
-# after the copy (it was INODE before): the bytes are then the file the
-# offset belongs to.
+# head_sum OFFSET — the checksum of the app log's first bytes up to OFFSET
+# (at most 4096): kept with the offset, it tells a log cut and written
+# again in place from the one the offset was taken in.
+head_sum() {
+  local n="$1"
+  [[ "$n" -le 4096 ]] || n=4096
+  head -c "$n" "$app_log" 2>/dev/null | cksum | awk '{print $1}'
+}
+
+# take OFFSET COUNT INODE — read COUNT bytes from OFFSET (0-based) of the
+# app's log into $text, NUL bytes changed to 0x01 (a shell string drops a
+# NUL; this keeps one character per byte, so the counts below are of
+# bytes), and fail unless the log's inode is INODE after the read (it was
+# INODE before): the bytes are then the file the offset belongs to.
+text=""
 take() {
-  tail -c +"$(($1 + 1))" "$app_log" 2>/dev/null | head -c "$2" >"$chunk" 2>/dev/null || return 1
+  text="$(tail -c +"$(($1 + 1))" "$app_log" 2>/dev/null | head -c "$2" | tr '\000' '\001'; printf y)" || return 1
+  text="${text%y}"
   [[ "$(inode_of)" == "$3" ]]
 }
 
-# whole_lines — how many bytes of the scratch copy make whole lines: its
-# size, less the unfinished last line. Every byte but a newline becomes an x
-# first, so the count is of bytes (a shell string drops a NUL, and the log
-# may hold one; Codex review, PR #691).
+# whole_lines — how many bytes of $text make whole lines: its length, less
+# the unfinished last line.
 whole_lines() {
-  local shape partial
-  shape="$(tr -c '\n' x <"$chunk"; printf y)"
-  shape="${shape%y}"
-  if [[ "$shape" != *$'\n'* ]]; then
+  local partial
+  if [[ "$text" != *$'\n'* ]]; then
     printf '0'
     return 0
   fi
-  partial="${shape##*$'\n'}"
-  printf '%s' "$((${#shape} - ${#partial}))"
+  partial="${text##*$'\n'}"
+  printf '%s' "$((${#text} - ${#partial}))"
 }
 
 # history_count — the attempts in the last 30 minutes, or nothing (and a
 # failure) when they cannot be counted: a history that is there but is not
-# a regular file this job can read and append to, or one with a line this
-# job does not write (a corrupt line could hide an attempt).
+# a regular file this job can read and append to, or one with a line that
+# is not exactly one this job writes (each kind has its own shape; a broken
+# or unknown line could hide an attempt; Codex review, PR #691). The shape
+# is the one doctor checks (report_streamdeck_heal_history in
+# scripts/lib-policy.sh).
 history_count() {
   if [[ ! -e "$history" && ! -L "$history" ]]; then
     printf '0'
@@ -131,8 +144,11 @@ history_count() {
   fi
   [[ -f "$history" && ! -L "$history" && -r "$history" && -w "$history" ]] || return 1
   awk -v since="$((now - window))" '
-    !/^[0-9]+ [0-9TZ:-]+ [a-z-]+ [^ ]/ { bad = 1 }
-    $3 == "reenumerate" && $1 >= since { n++ }
+    {
+      ok = $0 ~ /^[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z (reenumerate before=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|result rc=[0-9]+ after=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|no-device -|list-failed rc=[0-9]+|several-devices count=[0-9]+|stopped after [0-9]+ re-enumerations in [0-9]+ minutes|notify-failed -)$/
+      if (!ok) bad = 1
+      if ($3 == "reenumerate" && $1 >= since) n++
+    }
     END { if (bad) exit 1; print n + 0 }' "$history" 2>/dev/null
 }
 
@@ -142,23 +158,30 @@ size="$(wc -c <"$app_log" 2>/dev/null | tr -d ' ')"
 
 s_inode=""
 s_offset=""
+s_sum=""
 if [[ -f "$state" ]]; then
-  read -r s_inode s_offset <"$state" 2>/dev/null || true
+  read -r s_inode s_offset s_sum <"$state" 2>/dev/null || true
 fi
-if [[ ! "$s_inode" =~ $num_re || ! "$s_offset" =~ $num_re ]]; then
+if [[ ! "$s_inode" =~ $num_re || ! "$s_offset" =~ $num_re || ! "$s_sum" =~ $num_re ]]; then
   # First run, or a state that cannot be read: start where the log's whole
   # lines end.
   take 0 "$size" "$inode" || exit 0
   start="$(whole_lines)"
-  [[ "$start" =~ $num_re ]] && save_state "$inode" "$start"
+  [[ "$start" =~ $num_re ]] || exit 0
+  sum="$(head_sum "$start")"
+  [[ "$sum" =~ $num_re && "$(inode_of)" == "$inode" ]] || exit 0
+  save_state "$inode" "$start" "$sum"
   exit 0
 fi
 offset="$s_offset"
 if [[ "$s_inode" != "$inode" || "$size" -lt "$offset" ]]; then
   offset=0
+elif [[ "$(head_sum "$offset")" != "$s_sum" ]]; then
+  # The same file, cut and written again past the offset.
+  offset=0
 fi
 if [[ "$size" -eq "$offset" ]]; then
-  [[ "$s_inode" == "$inode" ]] || save_state "$inode" "$offset"
+  [[ "$offset" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$offset" "$(head_sum "$offset")"
   exit 0
 fi
 
@@ -168,18 +191,22 @@ take "$offset" "$((size - offset))" "$inode" || exit 0
 consumed="$(whole_lines)"
 [[ "$consumed" =~ $num_re ]] || exit 0
 next="$((offset + consumed))"
+next_sum="$(head_sum "$next")"
+# Both reads were of the file the offset belongs to.
+[[ "$next_sum" =~ $num_re && "$(inode_of)" == "$inode" ]] || exit 0
 if [[ "$consumed" -eq 0 ]]; then
-  [[ "$s_inode" == "$inode" ]] || save_state "$inode" "$offset"
+  [[ "$offset" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$offset" "$(head_sum "$offset")"
   exit 0
 fi
-if ! head -c "$consumed" "$chunk" | grep -aFq 'Read FW version: FAILED'; then
-  save_state "$inode" "$next"
+# The whole lines go to grep through a pipe (no file holds them).
+if ! printf '%s' "${text:0:$consumed}" | grep -aFq 'Read FW version: FAILED'; then
+  save_state "$inode" "$next" "$next_sum"
   exit 0
 fi
 
 # A failure line. While stopped, it is passed over.
 if [[ -e "$stop" || -L "$stop" ]]; then
-  save_state "$inode" "$next"
+  save_state "$inode" "$next" "$next_sum"
   exit 0
 fi
 # The count must be known before the lines are passed: without it, nothing
@@ -187,7 +214,7 @@ fi
 recent="$(history_count)" || exit 0
 [[ "$recent" =~ $num_re ]] || exit 0
 if [[ "$recent" -ge "$limit" ]]; then
-  save_state "$inode" "$next" || exit 0
+  save_state "$inode" "$next" "$next_sum" || exit 0
   : >"$stop" 2>/dev/null
   record stopped "after $recent re-enumerations in $((window / 60)) minutes"
   notify "Stream Deck heal stopped: the device failed again after 3 tries in 30 minutes. See doctor."
@@ -199,7 +226,7 @@ fi
 rc=0
 listing="$("$tool" 2>/dev/null)" || rc=$?
 if [[ "$rc" -ne 0 ]]; then
-  save_state "$inode" "$next" || exit 0
+  save_state "$inode" "$next" "$next_sum" || exit 0
   if [[ "$rc" -eq 3 ]]; then
     record no-device "-"
   else
@@ -209,7 +236,7 @@ if [[ "$rc" -ne 0 ]]; then
 fi
 count="$(printf '%s\n' "$listing" | grep -c '^found registry id 0x[0-9a-f]*$')"
 if [[ "$count" -gt 1 ]]; then
-  save_state "$inode" "$next" || exit 0
+  save_state "$inode" "$next" "$next_sum" || exit 0
   record several-devices "count=$count"
   exit 0
 fi
@@ -218,7 +245,7 @@ before="$(ids "$listing")"
 # was read to is saved; when either fails, the tool is not run (an attempt
 # recorded twice only counts toward the limit sooner).
 record reenumerate "before=$before" || exit 0
-save_state "$inode" "$next" || exit 0
+save_state "$inode" "$next" "$next_sum" || exit 0
 rc=0
 "$tool" --reenumerate >/dev/null 2>&1 || rc=$?
 sleep "$settle"

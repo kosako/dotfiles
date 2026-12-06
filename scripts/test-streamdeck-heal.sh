@@ -522,7 +522,7 @@ printf '%s\n' "$fail_line" >> "$wlog"
 wrun
 size="$(wc -c < "$wlog" | tr -d ' ')"
 inode="$(ls -i "$wlog" | awk '{print $1}')"
-if [[ "$(cat "$wsd/streamdeck-heal.state")" == "$inode $size" && -z "$(calls)" && ! -e "$wsd/streamdeck-heal.log" ]]; then
+if [[ "$(cut -d' ' -f1,2 "$wsd/streamdeck-heal.state")" == "$inode $size" && -z "$(calls)" && ! -e "$wsd/streamdeck-heal.log" ]]; then
   pass "the first run only notes where the log ends (a failure from before is not acted on)"
 else
   flunk "the first run must only note where the log ends"
@@ -532,7 +532,7 @@ wrun
 size="$(wc -c < "$wlog" | tr -d ' ')"
 if [[ "$(wc -l < "$wstate/tool-calls" | tr -d ' ')" == 3 && "$(sed -n 2p "$wstate/tool-calls")" == --reenumerate \
   && -z "$(sed -n 1p "$wstate/tool-calls")$(sed -n 3p "$wstate/tool-calls")" \
-  && "$(cat "$wsd/streamdeck-heal.state")" == "$inode $size" ]] \
+  && "$(cut -d' ' -f1,2 "$wsd/streamdeck-heal.state")" == "$inode $size" ]] \
   && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate before=0x100$' "$wsd/streamdeck-heal.log" \
   && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=0 after=0x200$' "$wsd/streamdeck-heal.log" \
   && [[ "$(wc -l < "$wsd/streamdeck-heal.log" | tr -d ' ')" == 2 ]] \
@@ -865,6 +865,63 @@ else
   flunk "the replaced log's failure line must be acted on exactly once"
 fi
 
+# Codex review, PR #691 (round 3): each history line must be exactly one
+# this job writes, the log's lines never go to a file, and a log cut and
+# written again in place past the offset is read from its start.
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumeratf before=-\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a history line whose kind is broken by one letter: the count is unknown, nothing is re-enumerated"
+else
+  flunk "a history line of an unknown kind must stop the re-enumeration"
+fi
+wreset
+wrun
+printf '%s 2026-01-01T00:00:00Z reenumerate before=0x1x\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated; then
+  pass "an attempt line whose ids are not ids: nothing is re-enumerated"
+else
+  flunk "an attempt line of the wrong shape must stop the re-enumeration"
+fi
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if reenumerated && [[ -z "$(find "$wsd" -name '*chunk*' -print)" ]] \
+  && ! grep -rqF "$serial" "$wsd" && ! grep -rqF "$serial" "$wstate/sleep-calls" 2>/dev/null; then
+  pass "no file under the state directory holds the app's log (its serial number)"
+else
+  find "$wsd" -type f -print >&2
+  flunk "the app's log lines must never be written to a file"
+fi
+
+wreset
+printf '%s\n%s\n%s\n%s\n' "$ok_line" "$ok_line" "$ok_line" "$ok_line" >> "$wlog"
+wrun
+old_offset="$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")"
+inode_before="$(ls -i "$wlog" | awk '{print $1}')"
+# Cut in place (the same inode), then written again past the old offset,
+# the failure line near its start.
+: > "$wlog"
+printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$fail_line" "$ok_line" "$ok_line" "$ok_line" "$ok_line" "$ok_line" >> "$wlog"
+size="$(wc -c < "$wlog" | tr -d ' ')"
+if [[ "$(ls -i "$wlog" | awk '{print $1}')" != "$inode_before" || "$size" -le "$old_offset" ]]; then
+  ok "test skipped: the fixture log did not keep its inode or grow past the offset"
+else
+  wrun
+  if reenumerated; then
+    pass "a log cut and written again in place past the offset is read from its start (the head checksum differs)"
+  else
+    flunk "a log cut and written again in place past the offset must be read from its start"
+  fi
+fi
+
 section "unit: report_streamdeck_heal_history"
 hdir="$tmp/history"
 mkdir -p "$hdir"
@@ -893,6 +950,12 @@ check_history "a last line this job does not write is an action to move the hist
   "[info] == next actions (1) ==" "        \$ mv $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" ! "last record"
 printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\ngarbled\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
 check_history "a broken line in the middle is an action too, not the last record" \
+  "[info] == next actions (1) ==" ! "last record"
+printf '1765000000 2026-12-06T03:00:00Z reenumeratf before=0x100\n' > "$hdir/log"
+check_history "a line whose kind is broken by one letter is an action too" \
+  "[info] == next actions (1) ==" ! "last record"
+printf '1765000000 2026-12-06T03:00:00Z result rc=0 after=0x200 extra\n' > "$hdir/log"
+check_history "a result line with more than its shape is an action too" \
   "[info] == next actions (1) ==" ! "last record"
 printf '1765000200 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes\n' > "$hdir/log"
 : > "$hdir/stopped"
