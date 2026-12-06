@@ -512,6 +512,249 @@ report_codex_requirements_state() {
   esac
 }
 
+# lima_dns_forward_state RC LINES — the judgment of doctor's check that no
+# Colima VM forwards its DNS server to this host (#676), on what
+# `lsof -nP -Fpcn -iTCP -sTCP:LISTEN` printed: LINES, one lsof field per
+# line (p<pid>, c<command>, f<fd>, n<address>:<port>), and its exit status
+# RC (empty when it gave no answer in time). Lima reads its global override
+# (the rule that keeps a VM's port 53 in the VM, #658) only when a VM
+# starts, so a VM started before the override still forwards the port, and
+# its host agent, limactl, listens on the host's port 53
+# (docs/otel-backend.md). Every listening TCP socket is asked for, not port
+# 53 alone: lsof exits 1 both when nothing matches and when it fails, so
+# only a full listing (exit 0, at least one process) can show that no
+# limactl is on port 53. Prints the state on the first line:
+#   forwarded   a limactl process listens on TCP port 53; each next line is
+#               "PID ADDRESS..." for one such process (the addresses as lsof
+#               printed them, port included)
+#   clear       lsof listed this host's listening sockets, and none on port
+#               53 is a limactl process's
+#   unchecked   no answer in time, a non-zero exit, or a listing that is
+#               not exactly the shape below (Codex review, PR #689: each
+#               part missing, empty or out of place had let a socket on
+#               port 53 pass for clear, or an unreadable one for forwarded)
+# The listing must be one or more processes, each a pid line (p and
+# digits), one command line (c and a command, not empty), then one or more
+# sockets, each a descriptor line (f and digits) followed by a name line (n
+# and <address>:<port>, a listening socket's: no "->" to a peer). That is
+# the order lsof prints them in; anything else is unchecked, never read as
+# far as it goes.
+lima_dns_forward_state() {
+  local rc="$1" lines="$2" line field val want=p pid="" cmd="" i at
+  local pids=() addrs=() num_re='^[0-9]+$' name_re='^[^[:space:]]+:[0-9]+$'
+  if [[ "$rc" != 0 ]]; then
+    printf 'unchecked\n'
+    return 0
+  fi
+  # want: what may come next — p (a process; only at the start), c (its
+  # command), f (its first socket), n (a socket's name), or fp (after a
+  # whole socket: another socket, another process or the end).
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    field="${line:0:1}"
+    val="${line:1}"
+    case "$want:$field" in
+      p:p | fp:p)
+        [[ "$val" =~ $num_re ]] || { printf 'unchecked\n'; return 0; }
+        pid="$val"
+        want=c
+        ;;
+      c:c)
+        [[ -n "$val" ]] || { printf 'unchecked\n'; return 0; }
+        cmd="$val"
+        want=f
+        ;;
+      f:f | fp:f)
+        [[ "$val" =~ $num_re ]] || { printf 'unchecked\n'; return 0; }
+        want=n
+        ;;
+      n:n)
+        if [[ ! "$val" =~ $name_re || "$val" == *'->'* ]]; then
+          printf 'unchecked\n'
+          return 0
+        fi
+        want=fp
+        [[ "$cmd" == limactl && "$val" == *:53 ]] || continue
+        at=""
+        for ((i = 0; i < ${#pids[@]}; i++)); do
+          [[ "${pids[$i]}" == "$pid" ]] && at="$i"
+        done
+        if [[ -z "$at" ]]; then
+          pids+=("$pid")
+          addrs+=("$val")
+        else
+          addrs[at]="${addrs[$at]} $val"
+        fi
+        ;;
+      *)
+        printf 'unchecked\n'
+        return 0
+        ;;
+    esac
+  done <<< "$lines"
+  # Only a whole last socket ends a listing (no process at all, or one cut
+  # short, is unchecked).
+  if [[ "$want" != fp ]]; then
+    printf 'unchecked\n'
+  elif [[ "${#pids[@]}" -eq 0 ]]; then
+    printf 'clear\n'
+  else
+    printf 'forwarded\n'
+    for ((i = 0; i < ${#pids[@]}; i++)); do
+      printf '%s %s\n' "${pids[$i]}" "${addrs[$i]}"
+    done
+  fi
+}
+
+# lima_instance_presence LIMA_HOME — whether Colima has any VM instance under
+# LIMA_HOME (Colima's is ~/.colima/_lima: an instance directory colima or
+# colima-<profile> for every VM ever created), so that doctor runs lsof only
+# where a VM can exist. Prints one state:
+#   present     an instance directory is there
+#   none        LIMA_HOME is absent for certain, or a directory this user
+#               can list with no instance directory in it
+#   unchecked   LIMA_HOME is there but is no directory this user can list,
+#               or its absence cannot be confirmed (Codex review, PR #689:
+#               a home that cannot be listed is no proof of "no VM")
+lima_instance_presence() {
+  local home="$1" inst
+  if [[ -d "$home" ]]; then
+    if [[ ! -r "$home" || ! -x "$home" ]]; then
+      printf 'unchecked\n'
+      return 0
+    fi
+    for inst in "$home"/colima*; do
+      if [[ -d "$inst" ]]; then
+        printf 'present\n'
+        return 0
+      fi
+    done
+    printf 'none\n'
+  elif [[ ! -e "$home" && ! -L "$home" ]] && absence_confirmed "$home"; then
+    printf 'none\n'
+  else
+    printf 'unchecked\n'
+  fi
+}
+
+# lima_instance_for_pid PID LIMA_HOME — the name of the Colima VM whose Lima
+# host agent has PID: the instance directory under LIMA_HOME (Colima's is
+# ~/.colima/_lima) whose ha.pid holds PID. Colima names the instances
+# colima (the default profile) and colima-<profile>; no other directory is
+# taken, and a link is not followed. Prints nothing when no instance's
+# ha.pid holds PID (a stale or unreadable pid file, or a limactl that is no
+# host agent).
+lima_instance_for_pid() {
+  local pid="$1" home="$2" f name got name_re='^colima(-[A-Za-z0-9._-]+)?$'
+  for f in "$home"/*/ha.pid; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    name="${f%/ha.pid}"
+    [[ ! -L "$name" ]] || continue
+    name="${name##*/}"
+    [[ "$name" =~ $name_re ]] || continue
+    got=""
+    IFS= read -r got < "$f" 2>/dev/null || [[ -n "$got" ]] || continue
+    if [[ "$got" == "$pid" ]]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# lima_vm_restart_steps INSTANCE LOGIN_SERVICE CI_PLIST DOMAIN — the steps
+# that start the Colima VM INSTANCE (a Lima instance name) again, so that it
+# reads Lima's override, one "$ command" per line, in the order
+# docs/otel-backend.md gives ("Colima の動き"). The default VM (instance
+# colima) that brew services keeps running (LOGIN_SERVICE 1) is stopped
+# through the service first: `brew services stop` alone leaves the VM
+# running (measured, 2026-11-30). The CI runner's VM (colima-ci) starts with
+# --save-config=false (docs/ci-runner-vm.md). When its autostart's plist
+# CI_PLIST is there (empty otherwise), the autostart job (DOMAIN is its
+# launchd domain, gui/<uid>) goes down first and comes back last, and its
+# wrapper starts the VM with the managed settings and checks the guard
+# (docs/ci-runner-autostart.md): the VM is not stopped under a running
+# runner (Codex review, PR #689). An empty INSTANCE (no VM doctor could
+# name) gets `colima list`, to see which VMs run.
+lima_vm_restart_steps() {
+  local inst="$1" service="$2" ci_plist="$3" domain="$4" profile
+  case "$inst" in
+    colima)
+      if [[ "$service" == 1 ]]; then
+        printf '%s\n' '$ brew services stop colima' '$ colima stop' '$ brew services start colima'
+      else
+        printf '%s\n' '$ colima stop' '$ colima start'
+      fi
+      ;;
+    colima-ci)
+      if [[ -n "$ci_plist" ]]; then
+        printf '%s\n' "\$ launchctl bootout $domain/local.dotfiles.ci-runner" '$ colima stop --profile ci' \
+          "\$ launchctl bootstrap $domain $(shell_quote_safe "$ci_plist")"
+      else
+        printf '%s\n' '$ colima stop --profile ci' '$ colima start --profile ci --save-config=false'
+      fi
+      ;;
+    colima-?*)
+      profile="$(shell_quote_safe "${inst#colima-}")"
+      printf '%s\n' "\$ colima stop --profile $profile" "\$ colima start --profile $profile"
+      ;;
+    *)
+      printf '%s\n' '$ colima list'
+      ;;
+  esac
+}
+
+# report_lima_dns_forward JUDGMENT RC DEADLINE LIMA_HOME OVERRIDE
+# LOGIN_SERVICE CI_PLIST DOMAIN — turn lima_dns_forward_state's output
+# (JUDGMENT, from an lsof that exited RC; DEADLINE is the probe's limit in
+# seconds) into doctor's report: one action per forwarding process, naming
+# its VM when an instance's ha.pid under LIMA_HOME tells it, with that VM's
+# restart steps (lima_vm_restart_steps: LOGIN_SERVICE, CI_PLIST, DOMAIN).
+# When OVERRIDE (the managed file) is not a file, restarting alone would
+# forward the port again, so its apply comes first. "clear" says only what
+# lsof showed: a stopped VM forwards nothing either way.
+report_lima_dns_forward() {
+  local judgment="$1" rc="$2" deadline="$3" home="$4" override="$5" service="$6" ci_plist="$7" domain="$8"
+  local line pid addrs inst why who note step
+  local lead=() steps=()
+  case "${judgment%%$'\n'*}" in
+    clear)
+      ok "Lima override: no limactl process listens on this host's TCP port 53"
+      ;;
+    forwarded)
+      if [[ -f "$override" ]]; then
+        why="Lima reads the override that keeps the port in the VM ($override) only when a VM starts, so the VM must start again"
+      else
+        why="the Lima override that keeps the port in the VM ($override) is missing; apply it, then start the VM again"
+        lead=("\$ chezmoi apply $(shell_quote_safe "$override")")
+      fi
+      while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        pid="${line%% *}"
+        addrs="${line#* }"
+        inst="$(lima_instance_for_pid "$pid" "$home")"
+        note=""
+        if [[ -n "$inst" ]]; then
+          who="the Colima VM $inst forwards its DNS port 53 to this host (limactl pid $pid listens on ${addrs// /, })"
+          if [[ "$inst" == colima-ci && -n "$ci_plist" ]]; then
+            note=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
+          fi
+        else
+          who="a limactl process (pid $pid) listens on this host's TCP port 53 (${addrs// /, }), and no Colima VM's ha.pid names it (colima list shows which VMs run)"
+        fi
+        steps=()
+        while IFS= read -r step; do
+          steps+=("$step")
+        done < <(lima_vm_restart_steps "$inst" "$service" "$ci_plist" "$domain")
+        action "Lima override not in effect: $who — $why$note" ${lead[@]+"${lead[@]}"} ${steps[@]+"${steps[@]}"}
+      done <<< "${judgment#*$'\n'}"
+      ;;
+    *)
+      warn "Lima override not checked: lsof did not list this host's listening TCP sockets in a form doctor reads (exit ${rc:-none within ${deadline}s}), so a VM forwarding its DNS port 53 cannot be ruled out"
+      ;;
+  esac
+}
+
 # absence_confirmed PATH — whether PATH is absent for certain, for a caller
 # that saw nothing there. [[ -e ]] / [[ -L ]] are false for a path under a
 # directory without search permission too, and that file may exist (#414).

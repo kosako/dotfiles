@@ -1282,11 +1282,15 @@ rm -rf "$hc_home" "$hc_fakebin"
 # action whose steps restart Colima with both), colima absent or failing
 # (not checked), the login service either way (item), and the archive
 # directory on the host (missing / not private -> action, empty or
-# holding files -> item).
-# docker and colima are PATH-front fakes that answer from files and log
-# every call, so the runs are hermetic (`env -i`) and the read-only contract
-# is checked: only `docker ps`, `docker inspect` and `colima ssh -- mount`
-# are ever run.
+# holding files -> item). A Colima VM that still forwards its DNS port 53
+# (#676): no Lima instance -> item and lsof not run; an instance and a
+# limactl listening on port 53 -> action naming the VM with its restart
+# steps; none on port 53 -> ok (the judgment's cases are in
+# test-lima-dns-forward.sh).
+# docker, colima and lsof are PATH-front fakes that answer from files and
+# log every call, so the runs are hermetic (`env -i`) and the read-only
+# contract is checked: only `docker ps`, `docker inspect`, `colima ssh --
+# mount` and `lsof -nP -Fpcn -iTCP -sTCP:LISTEN` are ever run.
 ob_home="$fixture_home/ob"
 ob_managed="$ob_home/.config/otel-lgtm/compose.yaml"
 ob_fakebin="$fixture_home/obfake"
@@ -1327,6 +1331,13 @@ case "\$1" in
 esac
 exit 97
 SH
+cat > "$ob_fakebin/lsof" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$ob_state")
+printf 'lsof %s\n' "\$*" >> "\$d/lsof-calls"
+[ -e "\$d/lsof-out" ] && cat "\$d/lsof-out"
+exit "\$(cat "\$d/lsof-rc")"
+SH
 # du passes through to the real one unless the case asks it to fail.
 ob_real_du="$(command -v du)"
 cat > "$ob_fakebin/du" <<SH
@@ -1334,7 +1345,7 @@ cat > "$ob_fakebin/du" <<SH
 [ -e $(shell_single_quote "$ob_state/du-fail") ] && exit 1
 exec $(shell_single_quote "$ob_real_du") "\$@"
 SH
-chmod +x "$ob_fakebin/docker" "$ob_fakebin/colima" "$ob_fakebin/du"
+chmod +x "$ob_fakebin/docker" "$ob_fakebin/colima" "$ob_fakebin/lsof" "$ob_fakebin/du"
 ob_image="$(yq -r '.services.lgtm.image' "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml")"
 ob_ports_loopback='{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"3000"}],"3200/tcp":null,"4317/tcp":[{"HostIp":"127.0.0.1","HostPort":"4317"}],"4318/tcp":[{"HostIp":"127.0.0.1","HostPort":"4318"}]}'
 ob_config_dir="$ob_home/.config/otel-lgtm"
@@ -1360,7 +1371,10 @@ ob_healthy() {
   printf '0' > "$ob_state/env-rc"
   printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' "$ob_share_config" 'tmpfs on /run type tmpfs (rw,nosuid,nodev)' "$ob_share_archive" > "$ob_state/mount-out"
   printf '0' > "$ob_state/mount-rc"
+  printf '%s\n' p1057 crapportd f13 'n*:5353' > "$ob_state/lsof-out"
+  printf '0' > "$ob_state/lsof-rc"
   : > "$ob_state/calls"
+  : > "$ob_state/lsof-calls"
 }
 # ob_doctor PATH PROFILE — one hermetic doctor run with PATH as given.
 ob_doctor() {
@@ -1413,20 +1427,22 @@ ob_healthy
 ob_expect "healthy -> ok for container, image, environment, ports and VM mounts" -- \
   "$ob_present" "$ob_running" "$ob_image_ok" "$ob_env_ok" "$ob_ports_ok" "$ob_mounts_ok" "$ob_service_off" \
   "~[info] - otel backend archive: 1 file(s), " \
+  "[info] - Lima override: no Colima VM on this host yet (no instance under $ob_home/.colima/_lima), so none forwards its DNS port" \
   ! "otel backend down" "otel backend exposed" "otel backend runtime not checked" \
     "otel backend image" "otel backend ports not checked" "otel backend VM mounts not checked" \
     "otel backend environment not checked" "environment differs" \
     "publishes no port" "host shares are not the two" \
-    "archive directory missing" "not private" "from before #527"
+    "archive directory missing" "not private" "from before #527" "Lima override not"
 if [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "4" ]] \
   && grep -q '^docker ps ' "$ob_state/calls" \
   && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "2" ]] \
   && grep -Fxq 'docker inspect --format {{range .Config.Env}}{{println .}}{{end}} otel-lgtm' "$ob_state/calls" \
-  && grep -Fxq 'colima ssh -- mount' "$ob_state/calls"; then
-  ok "test passed: otel backend runtime check runs only docker ps, docker inspect (twice) and colima ssh -- mount"
+  && grep -Fxq 'colima ssh -- mount' "$ob_state/calls" \
+  && [[ ! -s "$ob_state/lsof-calls" ]]; then
+  ok "test passed: otel backend runtime check runs only docker ps, docker inspect (twice) and colima ssh -- mount (no lsof without a Lima instance)"
 else
-  cat "$ob_state/calls" >&2
-  fail "test failed: otel backend runtime check must run exactly docker ps, docker inspect for the image and ports, docker inspect for the environment, and colima ssh -- mount"
+  cat "$ob_state/calls" "$ob_state/lsof-calls" >&2
+  fail "test failed: otel backend runtime check must run exactly docker ps, docker inspect for the image and ports, docker inspect for the environment, and colima ssh -- mount, and no lsof without a Lima instance"
   status=1
 fi
 # OB-1b) the LaunchAgent under either name Homebrew has used -> registered.
@@ -1862,6 +1878,52 @@ else
     ! "zstd frame magic"
 fi
 chmod 644 "$ob_archive_dir/logs.jsonl.zst"
+# OB-16) a Colima VM that still forwards its DNS port 53 (#676): with the
+#        default VM's instance (ha.pid 4242) and the override in place,
+#        lsof listing limactl pid 4242 on *:53 -> action naming the VM,
+#        whose steps stop and start it; lsof run once with its fixed argv.
+#        Nothing on port 53 -> ok.
+ob_lima="$ob_home/.colima/_lima"
+mkdir -p "$ob_lima/colima" "$ob_lima/_config"
+printf '4242\n' > "$ob_lima/colima/ha.pid"
+: > "$ob_lima/_config/override.yaml"
+ob_healthy
+printf '%s\n' p1057 crapportd f13 'n*:5353' p4242 climactl f12 'n*:53' > "$ob_state/lsof-out"
+ob_rc=0
+ob_out="$(ob_doctor "$ob_path" personal 2>&1)" || ob_rc=$?
+if [[ "$ob_rc" -eq 0 ]] \
+  && grep -Fxq "[warn] Lima override not in effect: the Colima VM colima forwards its DNS port 53 to this host (limactl pid 4242 listens on *:53) — Lima reads the override that keeps the port in the VM ($ob_lima/_config/override.yaml) only when a VM starts, so the VM must start again" <<< "$ob_out" \
+  && steps_consecutive "$ob_out" "        \$ colima stop" "        \$ colima start" \
+  && [[ "$(cat "$ob_state/lsof-calls")" == "lsof -nP -Fpcn -iTCP -sTCP:LISTEN" ]] \
+  && ! grep -Fq "[ok] Lima override" <<< "$ob_out"; then
+  ok "test passed: otel backend Lima VM forwarding port 53 -> action naming the VM with colima stop / colima start, lsof run once with its fixed argv"
+else
+  printf '%s\n' "$ob_out" >&2
+  cat "$ob_state/lsof-calls" >&2
+  fail "test failed: otel backend Lima VM forwarding port 53 -> expected exit 0 (got $ob_rc), the action naming VM colima, consecutive colima stop / colima start steps, and exactly one lsof -nP -Fpcn -iTCP -sTCP:LISTEN"
+  status=1
+fi
+ob_healthy
+ob_expect "Lima instance, nothing on port 53 -> ok" -- \
+  "[ok] Lima override: no limactl process listens on this host's TCP port 53" \
+  ! "Lima override not" "no Colima VM on this host yet"
+# A Lima directory this user cannot list -> not checked (warn), never "no
+# VM", and lsof not run (Codex review, PR #689). Root lists it anyway.
+chmod 000 "$ob_lima"
+if [[ -r "$ob_lima" ]]; then
+  ok "test skipped: otel backend unlistable Lima directory (this user reads a mode-000 directory)"
+else
+  ob_healthy
+  ob_expect "Lima directory that cannot be listed -> not checked" -- \
+    "[warn] Lima override not checked: $ob_lima is not a directory this user can list, so a Colima VM forwarding its DNS port 53 cannot be ruled out" \
+    ! "no Colima VM on this host yet" "[ok] Lima override"
+  if [[ -s "$ob_state/lsof-calls" ]]; then
+    fail "test failed: lsof must not run when the Lima directory cannot be listed"
+    status=1
+  fi
+fi
+chmod 755 "$ob_lima"
+rm -rf "$ob_home/.colima"
 # OB-14) work does not list the module -> not managed, whatever is on disk,
 #        and nothing probed.
 ob_healthy

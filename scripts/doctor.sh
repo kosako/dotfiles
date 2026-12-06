@@ -3455,8 +3455,10 @@ section "otel backend (report-only)"
 # 127.0.0.1, in a VM that mounts exactly the two host
 # directories the binds need (the config directory read-only, the archive
 # writable) — whether Colima is registered as a login service, and the
-# archive directory on the host. It only reads: `docker ps` / `docker
-# inspect` / `colima ssh -- mount`, each through bounded_probe, so an
+# archive directory on the host. Whether a Colima VM still forwards its DNS
+# port 53 to the host (the module's Lima override not yet read, #676) is
+# read with or without the definition. It only reads: `docker ps` / `docker
+# inspect` / `colima ssh -- mount` / `lsof`, each through bounded_probe, so an
 # absent, failing or hung runtime is an action or "not checked", never a
 # pass, and doctor neither starts nor changes anything. Drift of the
 # managed files is the managed drift section's job.
@@ -3485,6 +3487,54 @@ otel_up_step="\$ docker-compose -f $(shell_quote_safe "$otel_compose") up -d"
 # the next-actions list, which keeps the order actions are raised in (Codex
 # review, PR #521).
 otel_up_reasons=()
+# Colima is registered as a login service (brew services) when either
+# LaunchAgent name Homebrew has used over time is there.
+colima_login_service_registered() {
+  [[ -f "$HOME/Library/LaunchAgents/sh.brew.colima.plist" || -f "$HOME/Library/LaunchAgents/homebrew.mxcl.colima.plist" ]]
+}
+# report_otel_backend_dns_forward — Lima's global override (#658, a file of
+# this module) keeps every Colima VM's DNS port 53 off the host, but Lima
+# reads it only when a VM starts: a VM started before the file was placed
+# or changed still forwards the port, and no other check here shows it
+# (#676). The host's listening TCP sockets are read with lsof through
+# bounded_probe (a fixed argv, no value in it) and judged by
+# lima_dns_forward_state in lib-policy.sh; the VM is named from the
+# instances' ha.pid files. Lima's directory has an instance (colima,
+# colima-<profile>) for every VM ever created, so without one no VM can
+# forward and nothing is probed; a directory that cannot be listed is "not
+# checked" (lima_instance_presence). lsof reads the kernel's socket table:
+# it opens no file and raised no privacy prompt (measured, 2026-12-06). The
+# CI runner's VM restarts through its autostart job when that job's plist
+# is there (the plist path the CI runner autostart section reads too).
+otel_lima_home="$HOME/.colima/_lima"
+otel_lima_override="$otel_lima_home/_config/override.yaml"
+otel_ci_autostart_plist="$HOME/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
+report_otel_backend_dns_forward() {
+  local service=0 ci_plist="" domain="" judgment
+  case "$(lima_instance_presence "$otel_lima_home")" in
+    present) ;;
+    none)
+      item "Lima override: no Colima VM on this host yet (no instance under $otel_lima_home), so none forwards its DNS port"
+      return 0
+      ;;
+    *)
+      warn "Lima override not checked: $otel_lima_home is not a directory this user can list, so a Colima VM forwarding its DNS port 53 cannot be ruled out"
+      return 0
+      ;;
+  esac
+  if ! command -v lsof >/dev/null 2>&1; then
+    item "Lima override not checked: lsof not on PATH (macOS ships /usr/sbin/lsof)"
+    return 0
+  fi
+  colima_login_service_registered && service=1
+  if [[ -f "$otel_ci_autostart_plist" ]]; then
+    ci_plist="$otel_ci_autostart_plist"
+    domain="gui/$(id -u)"
+  fi
+  bounded_probe lsof -nP -Fpcn -iTCP -sTCP:LISTEN
+  judgment="$(lima_dns_forward_state "$probe_rc" "$probe_lines")"
+  report_lima_dns_forward "$judgment" "$probe_rc" "$probe_deadline" "$otel_lima_home" "$otel_lima_override" "$service" "$ci_plist" "$domain"
+}
 # report_otel_backend_runtime — the runtime checks, run only when the
 # managed definition is present. Without docker or a daemon nothing else
 # can be read, so it stops there. A missing or stopped container skips only
@@ -3626,7 +3676,7 @@ report_otel_backend_runtime() {
   # The login service is the user's choice (always-on or started by hand),
   # so either state is a neutral item. Homebrew has named the LaunchAgent
   # both ways over time.
-  if [[ -f "$HOME/Library/LaunchAgents/sh.brew.colima.plist" || -f "$HOME/Library/LaunchAgents/homebrew.mxcl.colima.plist" ]]; then
+  if colima_login_service_registered; then
     item "otel backend: Colima is registered as a login service (brew services)"
   else
     item "otel backend: Colima is not registered as a login service — after a login the backend stays down until Colima is started (brew services start colima registers it)"
@@ -3849,12 +3899,18 @@ if module_active_for_profile "$profile" otel-backend; then
   if [[ -f "$otel_compose" ]]; then
     ok "otel backend: managed $otel_compose present"
     report_otel_backend_runtime
+    # Before the archive and the compose-up actions: the VM's restart comes
+    # ahead of `docker-compose up` in the next actions.
+    report_otel_backend_dns_forward
     report_otel_backend_archive
     report_otel_backend_up_actions
   else
     action "otel backend definition missing: $otel_compose (otel-backend module) — the container cannot be created or updated from the pinned definition (a container already running keeps running)" \
       "\$ mkdir -p $(shell_quote_safe "$HOME/.config")" \
       "\$ chezmoi apply $(shell_quote_safe "$HOME/.config/otel-lgtm") $(shell_quote_safe "$otel_compose")"
+    # A VM (the CI runner's among them) can forward the port without the
+    # definition.
+    report_otel_backend_dns_forward
   fi
 else
   ok "otel backend not managed (otel-backend module inactive for profile $profile)"
