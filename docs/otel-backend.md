@@ -184,6 +184,9 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
     VM は、`brew services stop colima` → `colima stop` → `brew services start colima` の順。`brew services stop` だけでは
     VM は動いたまま残る(2026-11-30 に実測)。手で起動した VM は `colima stop` の後に `colima start`(`ci` は
     `--profile ci --save-config=false`)。
+  - doctor の otel backend の節も、host の TCP の待ち受けを `lsof` で読み、`limactl` が 53 番で待ち受けていれば、VM を名指しして
+    起動し直す手順を出す(#676。VM は instance の `ha.pid` で見分ける)。止まっている VM は何も転送しないので、ok の行は
+    「今 `limactl` が 53 番で待ち受けていない」ことだけを示す。
   - 確かめ方: `lsof -nP -iTCP:53 -sTCP:LISTEN` に `limactl` の行が無いこと。VM の起動の log
     (`~/.colima/_lima/<VM>/ha.stderr.log`。default は `colima`)に `Not forwarding TCP 127.0.0.1:53` の行があること。
     otel backend の 3 つの port が `127.0.0.1` で待ち受けていること(上の初回の手順の `lsof` の行)。

@@ -136,6 +136,7 @@ runner 自体が GitHub との通信を失う障害は、この再試行の対�
 ./scripts/test-zshrc-order.sh
 ./scripts/test-herdr-pane-name.sh
 ./scripts/test-codex-requirements.sh
+./scripts/test-lima-dns-forward.sh
 bash -ec 'for file in scripts/*.sh; do bash -n "$file"; done'
 bash -ec 'for file in dot_zshenv dot_zshrc dot_zprofile; do zsh -n "$file"; done'
 shellcheck -S warning scripts/*.sh
