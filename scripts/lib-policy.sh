@@ -1427,11 +1427,12 @@ policy_memo_cap_index() {
 # shapes and listings, and the value of every capability in NAMES. It
 # replaces the profile memo (one profile at a time) when the output parses
 # whole as above, with the records in the order the batch prints them:
-# R fast, S, the L lines when S is true, N, and when N is true Q and the A
-# lines, then a V record (5 fields) for each name, in turn, with its state
-# and bool one of 0 false, 1 true, 1 false or x with none. Each of R, S, N
-# and Q comes once at its place, and an L or A line is never empty. R slow
-# keeps no memo. Never fails.
+# R fast, S, the L lines when S is true, N, Q (yq prints it after N false
+# too), the A lines when N is true, then a V record (5 fields) for each
+# name, in turn, with its state and bool one of 0 false, 1 true, 1 false or
+# x with none, and with bool true only for the value true or false. Each of
+# R, S, N and Q comes once at its place, and an L or A line is never empty.
+# R slow keeps no memo. Never fails.
 policy_memo_load_profile() {
   local profile="$1" out line rest f1 f2 f3 ok=1 end=0 seen_r=0 stage=0 __pn_rest="$2" __pn_name
   local mods_shape="" mods="" caps_shape="" capvals_shape="" capkeys=""
@@ -1473,11 +1474,13 @@ policy_memo_load_profile() {
         stage=2
         ;;
       Q$'\t'true | Q$'\t'false)
-        [[ "$stage" == 2 && "$caps_shape" == 0 && -z "$capvals_shape" ]] || { ok=0; break; }
+        # yq 4.54.1 prints Q after N false too (its select over the
+        # composed check yields it): taken, once, and never read.
+        [[ "$stage" == 2 && -z "$capvals_shape" ]] || { ok=0; break; }
         if [[ "$line" == *true ]]; then capvals_shape=0; else capvals_shape=1; fi
         ;;
       A$'\t'?*)
-        [[ "$stage" == 2 && -n "$capvals_shape" ]] || { ok=0; break; }
+        [[ "$stage" == 2 && "$caps_shape" == 0 && -n "$capvals_shape" ]] || { ok=0; break; }
         policy_record_fields "$line" 2 || { ok=0; break; }
         capkeys+="${line#A$'\t'}"$'\n'
         ;;
@@ -1506,6 +1509,12 @@ policy_memo_load_profile() {
             break
             ;;
         esac
+        # The bool is the value's own boolean check: true only for the
+        # YAML boolean true or false (Codex review, PR #697).
+        if [[ "$f3" == true && "$rest" != true && "$rest" != false ]]; then
+          ok=0
+          break
+        fi
         vn+=("$f1")
         vs+=("$f2")
         vb+=("$f3")

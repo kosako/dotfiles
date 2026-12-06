@@ -1488,7 +1488,7 @@ yq() {
     *)
       printf '%s\n' "$out" | awk -F '\t' -v mode="$memo_mode" -v k="$memo_kind" -v f="$memo_field" -v extra="$memo_extra" '
         function join(a, n,   s, j) { s = a[1]; for (j = 2; j <= n; j++) s = s "\t" a[j]; return s }
-        { line[NR] = $0; split($0, a, "\t"); if (a[1] == k) { last = NR; if (!first) first = NR; else if (!second) second = NR } }
+        { line[NR] = $0; split($0, a, "\t"); if (a[1] == k) { last = NR; if (!first) first = NR; else if (!second) second = NR; if (a[4] == "true" && !firsttrue) firsttrue = NR } }
         END {
           for (i = 1; i <= NR; i++) {
             l = line[i]
@@ -1499,6 +1499,7 @@ yq() {
             if (mode == "swap" && i == first) l = line[second]
             else if (mode == "swap" && i == second) l = line[first]
             if (mode == "set" && i == first) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
+            if (mode == "settrue" && i == firsttrue) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
             if (mode == "dropfield" && i == first) { n = split(l, a, "\t"); l = join(a, n - 1) }
             if (mode == "addfield" && i == first) l = l "\tzz"
             if (mode == "missinglast" && i >= last && l != "END") continue
@@ -1598,7 +1599,8 @@ expect_no_memo profile "Q twice" dup Q
 expect_no_memo profile "a value before R" tofront V
 expect_no_memo profile "an N record before S" tofront N
 expect_no_memo profile "a module after S false" set S 2 false
-expect_no_memo profile "Q after N false" set N 2 false
+expect_no_memo profile "a capability key after N false" set N 2 false
+expect_no_memo profile "a true bool with a value other than true or false" settrue V 5 zz-not-a-bool
 expect_no_memo profile "an empty module name" set L 2 ""
 expect_no_memo profile "an empty capability key" set A 2 ""
 # A child line after END would join the last record.
@@ -1698,6 +1700,18 @@ PROFILES_FILE="$work_dir/other-profiles.yaml"
 [[ "$(capability_value work "$first_cap")" == zz-other ]] || miss "capability_value answered from the memo of another profiles file"
 PROFILES_FILE="$memo_profiles_file"
 policy_memo_profile_is work || miss "the profile memo no longer answers for its own profiles file"
+# yq 4.54.1 prints a Q record after N false too: a profile whose
+# capabilities fail their shape (a list here, which validate-policy rejects
+# per entry all the same) keeps its memo, and the memo answers none of
+# their shapes (Codex review, PR #697).
+cp "$PROFILES_FILE" "$work_dir/list-caps-profiles.yaml"
+command yq -i '.profiles.work.capabilities = ["zz-list"]' "$work_dir/list-caps-profiles.yaml"
+PROFILES_FILE="$work_dir/list-caps-profiles.yaml"
+policy_memo_load_profile work "$real_caps"
+policy_memo_profile_is work || miss "a profile whose capabilities are a list kept no memo"
+[[ "$POLICY_MEMO_P_CAPS_SHAPE" == 1 ]] || miss "the memo of a profile whose capabilities are a list holds their shape as $POLICY_MEMO_P_CAPS_SHAPE"
+PROFILES_FILE="$memo_profiles_file"
+policy_memo_load_profile work "$real_caps"
 
 # module_requires_is_bool walks whole lines only: a memo line without its
 # newline (the loader never stores one) ends the walk and yq answers, where
