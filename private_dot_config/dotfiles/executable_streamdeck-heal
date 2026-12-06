@@ -104,7 +104,33 @@ inode_of() {
 # from the one the offset was taken in. Reading a log of some megabytes
 # every 30 seconds is cheap next to the app writing it.
 head_sum() {
-  head -c "$1" "$app_log" 2>/dev/null | cksum | awk '{print $1}'
+  file_sum "$app_log" "$1"
+}
+# file_sum FILE N — the checksum of FILE's first N bytes.
+file_sum() {
+  head -c "$2" "$1" 2>/dev/null | cksum | awk '{print $1}'
+}
+
+# rotated_failure — whether the log the last run read, since replaced (the
+# app renames StreamDeck.log to StreamDeck.1.log when it starts again, and
+# shifts the older ones), had a failure line after the saved offset: one the
+# last run had not read yet (Codex review, PR #691: a person who restarts
+# the app right after the drop would otherwise hide it). The file is found
+# among StreamDeck.<n>.log by the saved inode, and read only when it is at
+# least as long as the saved offset and its bytes before the offset have
+# the saved checksum; its last line is read even unfinished (nothing writes
+# to a replaced log).
+rotated_failure() {
+  local f
+  for f in "${app_log%.log}".[0-9]*.log; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    [[ "$(ls -i "$f" 2>/dev/null | awk '{print $1}')" == "$s_inode" ]] || continue
+    [[ "$(wc -c <"$f" 2>/dev/null | tr -d ' ')" -ge "$s_offset" ]] 2>/dev/null || return 1
+    [[ "$(file_sum "$f" "$s_offset")" == "$s_sum" ]] || return 1
+    tail -c +"$((s_offset + 1))" "$f" 2>/dev/null | grep -aFq 'Read FW version: FAILED'
+    return
+  done
+  return 1
 }
 
 # take OFFSET COUNT INODE — read COUNT bytes from OFFSET (0-based) of the
@@ -175,7 +201,12 @@ if [[ ! "$s_inode" =~ $num_re || ! "$s_offset" =~ $num_re || ! "$s_sum" =~ $num_
   exit 0
 fi
 offset="$s_offset"
-if [[ "$s_inode" != "$inode" || "$size" -lt "$offset" ]]; then
+old_fail=0
+if [[ "$s_inode" != "$inode" ]]; then
+  # Replaced: the rest of the old log, then the new one from its start.
+  rotated_failure && old_fail=1
+  offset=0
+elif [[ "$size" -lt "$offset" ]]; then
   offset=0
 elif [[ "$(head_sum "$offset")" != "$s_sum" ]]; then
   # The same file, cut and written again past the offset.
@@ -185,30 +216,30 @@ fi
 # every read below, or the file changed under the reads.
 before_sum="$(head_sum "$offset")"
 [[ "$before_sum" =~ $num_re ]] || exit 0
-if [[ "$size" -eq "$offset" ]]; then
-  [[ "$offset" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$offset" "$(head_sum "$offset")"
-  exit 0
-fi
-
 # The whole lines after the offset, up to the size seen above (the app may
 # write more meanwhile; that waits for the next run).
-take "$offset" "$((size - offset))" "$inode" || exit 0
-consumed="$(whole_lines)"
-[[ "$consumed" =~ $num_re ]] || exit 0
-next="$((offset + consumed))"
-next_sum="$(head_sum "$next")"
-# All the reads were of one file, unchanged before the offset: the same
-# inode, and the same bytes before the offset as before the reads (a cut in
-# place while they ran leaves nothing done and the offset where it was;
-# Codex review, PR #691).
-[[ "$next_sum" =~ $num_re && "$(head_sum "$offset")" == "$before_sum" && "$(inode_of)" == "$inode" ]] || exit 0
-if [[ "$consumed" -eq 0 ]]; then
-  [[ "$offset" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$offset" "$(head_sum "$offset")"
-  exit 0
+consumed=0
+next="$offset"
+next_sum="$before_sum"
+if [[ "$size" -gt "$offset" ]]; then
+  take "$offset" "$((size - offset))" "$inode" || exit 0
+  consumed="$(whole_lines)"
+  [[ "$consumed" =~ $num_re ]] || exit 0
+  next="$((offset + consumed))"
+  next_sum="$(head_sum "$next")"
+  # All the reads were of one file, unchanged before the offset: the same
+  # inode, and the same bytes before the offset as before the reads (a cut
+  # in place while they ran leaves nothing done and the offset where it
+  # was; Codex review, PR #691).
+  [[ "$next_sum" =~ $num_re && "$(head_sum "$offset")" == "$before_sum" && "$(inode_of)" == "$inode" ]] || exit 0
 fi
+new_fail=0
 # The whole lines go to grep through a pipe (no file holds them).
-if ! printf '%s' "${text:0:$consumed}" | grep -aFq 'Read FW version: FAILED'; then
-  save_state "$inode" "$next" "$next_sum"
+if [[ "$consumed" -gt 0 ]] && printf '%s' "${text:0:$consumed}" | grep -aFq 'Read FW version: FAILED'; then
+  new_fail=1
+fi
+if [[ "$old_fail" -eq 0 && "$new_fail" -eq 0 ]]; then
+  [[ "$next" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$next" "$next_sum"
   exit 0
 fi
 

@@ -993,6 +993,73 @@ else
   ok "test skipped: no perl to cut a file in place"
 fi
 
+# Codex review, PR #691 (round 5): a failure line written to the log after
+# the last run, the log then replaced (the app renames it to
+# StreamDeck.1.log when it starts again) before the next run, is still
+# acted on, once; a replaced log that is gone or not the one the offset was
+# taken in is not read.
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "a failure line only in the replaced log (StreamDeck.1.log) is acted on, once"
+else
+  flunk "a failure line only in the replaced log must be acted on exactly once"
+fi
+wreset
+wrun
+printf '%s' "$fail_line" >> "$wlog"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if reenumerated; then
+  pass "an unfinished last failure line in the replaced log is read too (nothing writes to it any more)"
+else
+  flunk "the replaced log's unfinished last line must be read"
+fi
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+mv "$wlog" "${wlog%.log}.2.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if reenumerated; then
+  pass "the replaced log is found by its inode among the numbered logs (StreamDeck.2.log)"
+else
+  flunk "the replaced log must be found by its inode"
+fi
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+rm -f "$wlog"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if ! reenumerated && [[ "$(cut -d' ' -f1 "$wsd/streamdeck-heal.state")" == "$(ls -i "$wlog" | awk '{print $1}')" ]]; then
+  pass "a replaced log that is gone is not read, and the new log is followed"
+else
+  flunk "a replaced log that is gone must not be read"
+fi
+wreset
+printf '%s\n%s\n' "$ok_line" "$ok_line" >> "$wlog"
+wrun
+mv "$wlog" "${wlog%.log}.1.log"
+# The replaced log written over before the offset: not the file the offset
+# was taken in.
+printf '%s\n%s\n%s\n' "$fail_line" "$ok_line" "$fail_line" > "${wlog%.log}.1.log.tmp"
+cat "${wlog%.log}.1.log.tmp" > "${wlog%.log}.1.log"
+rm -f "${wlog%.log}.1.log.tmp"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a replaced log whose bytes before the offset changed is not read"
+else
+  flunk "a replaced log whose bytes before the offset changed must not be read"
+fi
+
 section "unit: report_streamdeck_heal_history"
 hdir="$tmp/history"
 mkdir -p "$hdir"
