@@ -1494,6 +1494,8 @@ yq() {
             l = line[i]
             if (mode == "cut" && l == "END") continue
             if (mode == "missing" && i == first) continue
+            if (mode == "tofront" && i == first) continue
+            if (mode == "tofront" && i == 1) print line[first]
             if (mode == "swap" && i == first) l = line[second]
             else if (mode == "swap" && i == second) l = line[first]
             if (mode == "set" && i == first) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
@@ -1584,6 +1586,21 @@ expect_no_memo profile "no N record" missing N
 expect_no_memo profile "no Q record while N is true" missing Q
 expect_no_memo profile "state x with a bool" set V 3 x
 expect_no_memo profile "no R record" missing R
+# The records come in the batch's order, each of R, S, N and Q once, and a
+# listed name or value is never empty (the shape checks refuse an empty
+# one): anything else is not what the batch prints (Codex review, PR #697).
+expect_no_memo modules "an empty path" set P 2 ""
+expect_no_memo modules "a requires line with an empty key" set E 3 ""
+expect_no_memo caps "an empty allowed value" set V 2 ""
+expect_no_memo profile "S twice" dup S
+expect_no_memo profile "N twice" dup N
+expect_no_memo profile "Q twice" dup Q
+expect_no_memo profile "a value before R" tofront V
+expect_no_memo profile "an N record before S" tofront N
+expect_no_memo profile "a module after S false" set S 2 false
+expect_no_memo profile "Q after N false" set N 2 false
+expect_no_memo profile "an empty module name" set L 2 ""
+expect_no_memo profile "an empty capability key" set A 2 ""
 # A child line after END would join the last record.
 expect_no_memo modules "a path after END" after "" 0 $'P\t.zz-after'
 expect_no_memo caps "a value after END" after "" 0 $'V\tzz-after'

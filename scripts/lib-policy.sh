@@ -1277,7 +1277,7 @@ policy_memo_load_modules() {
             ;;
         esac
         ;;
-      P$'\t'*)
+      P$'\t'?*)
         ((cur >= 0)) || { ok=0; break; }
         policy_record_fields "$line" 2 || { ok=0; break; }
         mod_paths[cur]+="${line#P$'\t'}"$'\n'
@@ -1287,7 +1287,7 @@ policy_memo_load_modules() {
         policy_record_fields "$line" 3 || { ok=0; break; }
         rest="${line#E$'\t'}"
         case "$rest" in
-          true$'\t'* | false$'\t'*) ;;
+          true$'\t'[!\ ]* | false$'\t'[!\ ]*) ;;
           *)
             ok=0
             break
@@ -1387,7 +1387,7 @@ policy_memo_load_caps() {
             ;;
         esac
         ;;
-      V$'\t'*)
+      V$'\t'?*)
         ((cur >= 0)) || { ok=0; break; }
         policy_record_fields "$line" 2 || { ok=0; break; }
         cap_values[cur]+="${line#V$'\t'}"$'\n'
@@ -1426,12 +1426,14 @@ policy_memo_cap_index() {
 # policy_memo_load_profile PROFILE NAMES — one yq process for PROFILE's
 # shapes and listings, and the value of every capability in NAMES. It
 # replaces the profile memo (one profile at a time) when the output parses
-# whole as above, with R fast exactly once, both S and N, Q whenever N is
-# true, each V record (5 fields) naming the next name, and its state and
-# bool one of 0 false, 1 true, 1 false or x with none. R slow keeps no
-# memo. Never fails.
+# whole as above, with the records in the order the batch prints them:
+# R fast, S, the L lines when S is true, N, and when N is true Q and the A
+# lines, then a V record (5 fields) for each name, in turn, with its state
+# and bool one of 0 false, 1 true, 1 false or x with none. Each of R, S, N
+# and Q comes once at its place, and an L or A line is never empty. R slow
+# keeps no memo. Never fails.
 policy_memo_load_profile() {
-  local profile="$1" out line rest f1 f2 f3 ok=1 end=0 seen_r=0 __pn_rest="$2" __pn_name
+  local profile="$1" out line rest f1 f2 f3 ok=1 end=0 seen_r=0 stage=0 __pn_rest="$2" __pn_name
   local mods_shape="" mods="" caps_shape="" capvals_shape="" capkeys=""
   local -a vn=() vs=() vb=() vv=()
   POLICY_MEMO_PROFILE_SET=0
@@ -1444,27 +1446,47 @@ policy_memo_load_profile() {
       break
     fi
     case "$line" in
-      END) end=1 ;;
+      END)
+        # END follows the V records (stage 3), or N false, Q and the A
+        # lines when no name was asked (the leftover check below).
+        [[ "$stage" == 3 || ("$stage" == 2 && ("$caps_shape" == 1 || -n "$capvals_shape")) ]] || { ok=0; break; }
+        end=1
+        ;;
       R$'\t'fast)
-        ((seen_r == 0)) || { ok=0; break; }
+        ((seen_r == 0 && stage == 0)) || { ok=0; break; }
         seen_r=1
+        stage=1
         ;;
       R$'\t'slow) return 0 ;;
-      S$'\t'true) mods_shape=0 ;;
-      S$'\t'false) mods_shape=1 ;;
-      L$'\t'*)
+      S$'\t'true | S$'\t'false)
+        [[ "$stage" == 1 && -z "$mods_shape" ]] || { ok=0; break; }
+        if [[ "$line" == *true ]]; then mods_shape=0; else mods_shape=1; fi
+        ;;
+      L$'\t'?*)
+        [[ "$stage" == 1 && "$mods_shape" == 0 ]] || { ok=0; break; }
         policy_record_fields "$line" 2 || { ok=0; break; }
         mods+="${line#L$'\t'}"$'\n'
         ;;
-      N$'\t'true) caps_shape=0 ;;
-      N$'\t'false) caps_shape=1 ;;
-      Q$'\t'true) capvals_shape=0 ;;
-      Q$'\t'false) capvals_shape=1 ;;
-      A$'\t'*)
+      N$'\t'true | N$'\t'false)
+        [[ "$stage" == 1 && -n "$mods_shape" ]] || { ok=0; break; }
+        if [[ "$line" == *true ]]; then caps_shape=0; else caps_shape=1; fi
+        stage=2
+        ;;
+      Q$'\t'true | Q$'\t'false)
+        [[ "$stage" == 2 && "$caps_shape" == 0 && -z "$capvals_shape" ]] || { ok=0; break; }
+        if [[ "$line" == *true ]]; then capvals_shape=0; else capvals_shape=1; fi
+        ;;
+      A$'\t'?*)
+        [[ "$stage" == 2 && -n "$capvals_shape" ]] || { ok=0; break; }
         policy_record_fields "$line" 2 || { ok=0; break; }
         capkeys+="${line#A$'\t'}"$'\n'
         ;;
       V$'\t'*)
+        if [[ "$stage" == 2 ]]; then
+          [[ "$caps_shape" == 1 || -n "$capvals_shape" ]] || { ok=0; break; }
+          stage=3
+        fi
+        [[ "$stage" == 3 ]] || { ok=0; break; }
         policy_record_fields "$line" 5 || { ok=0; break; }
         rest="${line#V$'\t'}"
         f1="${rest%%$'\t'*}"
