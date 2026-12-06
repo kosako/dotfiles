@@ -78,7 +78,9 @@ profiles:
       # #653: bring a Stream Deck MK.2 back when the app drops it after a wake
       # (its control channel out of step), by a software re-enumeration. The
       # tool is built by a person (scripts/streamdeck-heal-build.sh), never by
-      # apply; the module has no paths yet. Personal only.
+      # apply. Apply places a launchd user agent and its wrapper and calls no
+      # launchctl; the wrapper does nothing until the tool is built. Personal
+      # only.
       - streamdeck-heal
     capabilities:
       installPackages: true

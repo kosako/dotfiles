@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Managed by chezmoi from kosako/dotfiles (streamdeck-heal module, #653).
+     Bring a Stream Deck MK.2 back when its app drops it after a wake:
+     launchd starts the wrapper at load and every 30 seconds, and the
+     wrapper re-enumerates the device once when the app's log has a new
+     "Read FW version: FAILED" line. It does nothing until a person builds
+     the tool (scripts/streamdeck-heal-build.sh). See docs/streamdeck.md
+     before changing a value. No home path is written here: launchd gives
+     the agent its HOME. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.dotfiles.streamdeck-heal</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec "$HOME/.config/dotfiles/streamdeck-heal"</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>30</integer>
+</dict>
+</plist>

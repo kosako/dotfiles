@@ -176,13 +176,43 @@ Stream Deck MK.2(USB の vendor 4057、product 165)は、使っている途中�
 | --- | --- | --- |
 | 道具の元のコード `system/streamdeck-heal/reenum.c` | dotfiles(`streamdeck-heal` module、personal だけ) | repo に置くだけ(chezmoi は置かない) |
 | 組み立てた道具 `~/.local/libexec/dotfiles/streamdeck-reenum` と、元のコードの sha256 の記録(`streamdeck-reenum.source-sha256`) | 手元(repo に入れない) | 人が `scripts/streamdeck-heal-build.sh` を走らせる |
+| launchd の user agent `~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist` と wrapper `~/.config/dotfiles/streamdeck-heal` | dotfiles(`streamdeck-heal` module) | `chezmoi apply`(launchctl は呼ばない。launchd は次の login から読む) |
+| wrapper の記録 `~/.local/state/dotfiles/streamdeck-heal.{state,log,stopped}` | 手元(wrapper が書く) | なし |
 
 - 組み立て: `./scripts/streamdeck-heal-build.sh`。Command Line Tools の clang を `xcrun` 経由で使い、警告をすべて error に
   する。root は要らず、何も download しない。`--check` は組み立てるだけで、何も置かない。chezmoi apply は組み立てない。
   元のコードを変えたら組み立て直す(doctor が「別の元のコードから組み立てた」と知らせる)。
 - 道具の使い方: 引数なしは、機器を探して registry id を出すだけ(機器を開かない)。`--reenumerate` は機器を開いて再認識を
   かける。出すのは registry id(IORegistry の識別子)と IOKit の戻り値だけで、機器のシリアル番号は出さない。
-- 引き金(アプリのログに新しい失敗の行が出たら、1 回かける)と launchd の user agent は、次の PR で足す。それまでは、
-  道具は人が手で走らせるときだけ動く。
-- doctor の「Stream Deck heal」の節が、道具の有無と、記録が repo の元のコードの sha256 と一致するかを見る(道具は
-  走らせない)。組み立てていなければ、組み立ての手順を item で出す。
+- 引き金: launchd が wrapper を 30 秒ごと(と読み込んだとき)に起こす。wrapper はアプリのログ
+  (`~/Library/Logs/ElgatoStreamDeck/StreamDeck.log`)のうち、前回読んだ位置より後の、書き終わった行だけを読む。新しい
+  `Read FW version: FAILED` の行があり、機器が USB にあれば(一覧のモードで確かめる)、再認識を 1 回かける。ほかの
+  `FAILED`(`Ignore error: FAILED` など。ずれの印だが、外れてはいない)では、かけない。
+- 動かし始める手順は、道具の組み立て。道具が無ければ wrapper は何もしない。初めて動いたときは、書き終わった行の終わりの
+  位置を控えるだけで、それより前の失敗には手を出さない。読む位置は byte で数える(ログに NUL があっても行の途中に入らない)。
+- アプリが再起動してログが入れ替わったら(inode が変わる、短くなる)、新しいログを先頭から読む。入れ替わる前のログ
+  (`StreamDeck.<n>.log` に移る)の、前の回に読み残した部分も、保存した inode と位置までの cksum で同じ file と確かめてから
+  読む。その間にもう 1 回以上入れ替わっていたら、それより新しい番号のログ(`StreamDeck.<n-1>.log` から `.1.log`)も全部読む
+  (外れた直後にアプリを 1 回か 2 回起動し直しても、失敗の行を見落とさない)。読む前と後で番号付きのログの一覧(名前と inode)が
+  変わったら、読む途中で入れ替わったので、その回は何もせず、次の回に前に読んだログからやり直す。
+- かけすぎの防ぎ: 30 分に 3 回かけた後に 4 回目の失敗が来たら、止めの file(`streamdeck-heal.stopped`)を置き、macOS の
+  通知で知らせ、それからは何もしない。記録を見てから、人が止めの file を消すと再開する(doctor が手順を出す)。回数は記録の
+  試みの行で数えるので、試みは道具を走らせる前に記録し、記録を読めない・書けないとき、読んだ位置を保存できないときは、
+  かけない。記録にこの job の形でない行が 1 つでもあるとき(種類ごとに決まった形で照らす。壊れた行が試みを隠しうる)も、
+  かけない。記録を使えない間は、
+  読んだ位置も進めないので、記録を直した後の起動で 1 回だけかける(doctor が退避の手順を出す)。
+- ログは 1 回だけ読み、読む前と後で inode が同じときだけ使う。読む途中でログが入れ替わったら、その回は
+  何もせず、次の起動で新しいログを先頭から読む(同じ失敗の行に 2 回かけないため)。写しは file に書かず、memory にだけ持つ
+  (ログの行にはシリアル番号が入っているため)。読んだ位置と一緒に、その位置までのログの cksum を持ち、同じ inode のまま
+  短くされて書き直されたログも先頭から読む。読んだ後にも、その位置までの cksum と inode が読む前と同じかを確かめ、違えば
+  その回は何もしない(実際のアプリは名前を変えてログを入れ替えるので、その場の書き直しは念のための守り)。
+- 道具は同じ型の機器をすべて再認識するので、一覧に 2 台以上あればかけずに記録する(正常な方にもかかるため)。
+- 記録(`streamdeck-heal.log`)は 1 行ずつで、epoch、時刻、種類(`reenumerate` の試みと前の id、`result` の結果と後の id、
+  `no-device`、`several-devices`、`stopped` など)を書く。アプリのログの行は写さない(機器のシリアル番号が入っているため)。
+- doctor の「Stream Deck heal」の節が、道具の有無と元のコードとの一致、plist と wrapper、job の読み込み
+  (`launchctl print`)、止めの file、最後の記録を見る(道具は走らせず、job も起こさない)。組み立てていなければ、
+  組み立ての手順を item で出す。
+- 入れ方(個人の Mac): `chezmoi apply` で plist と wrapper を置き、`./scripts/streamdeck-heal-build.sh` で道具を組み立てる。
+  launchd は次の login から読む。すぐ動かすなら `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist`。
+  止めるなら `launchctl bootout gui/$(id -u)/local.dotfiles.streamdeck-heal`(この login の間だけ。道具を消せば次の login の後も
+  何もしない)。

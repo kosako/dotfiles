@@ -177,7 +177,11 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
   添えた item(組み立ては人の明示の手順なので、warn にしない)、記録が repo の `system/streamdeck-heal/reenum.c` の sha256 と一致する
   通常の実行 file → ok、違う → 組み立て直す action、link・directory・実行の bit の無い file・記録が無い・読めない・sha256 の形でない
   → 組み立て直す action、repo の元のコードを読めない・道具の有無を確かめられない → 未確認。非 active profile では「not managed」の
-  item。判定は `lib-policy.sh` の `streamdeck_heal_tool_state` と `report_streamdeck_heal_tool`。
+  item。判定は `lib-policy.sh` の `streamdeck_heal_tool_state` と `report_streamdeck_heal_tool`。続けて、managed な plist と wrapper の
+  有無(無ければ `chezmoi apply` の action)、job の読み込み(`launchctl print` を `bounded_probe` で。読み込まれていれば状態と最後の
+  exit の値の ok、0 以外の exit → warn、state の行が無い → 未確認、113 → 次の login で読む旨と bootstrap の手順の item、それ以外 → 未確認)、wrapper の止めの
+  file(あれば、記録を見てから消す `rm` の action)と記録(全部の行がこの job の形なら、最後の行を epoch を外して item。種類ごとの形から外れた
+  行が 1 つでもあれば、wrapper は何もしないので、退避する `mv` の action。読めない記録 → 未確認)を見る(`report_streamdeck_heal_history`)。
 - Codex review / worker profiles(report-only): `codexReviewEffort` / `codexWorkerEffort` が配る
   `~/.codex/agent-tools-{review,worker}.config.toml` の **presence のみ**(中身は config 値なので出さない)。
   codex-settings が active な profile では、値があるのに file が無い / `off` なのに file が残る(agent-tools は読み続ける)を
@@ -600,7 +604,9 @@ bash32 job は、part ごとの group(doctor-1〜3)で並列に回す。`TEST_DO
   profile では orphan にならない / header 無しは対象外 / 宣言した file の祖先の directory の下に再帰しない(#174 / #207)。
 - Stream Deck heal(#653): work → not managed の item / personal で道具の無い fixture の HOME → 組み立ての手順を添えた item /
   repo の元のコードの sha256 の記録を持つ道具を置く → ok で、doctor は道具を走らせない(走ると印の file を残す道具で確かめる)。
-  状態ごとの判定は `test-streamdeck-heal.sh`。
+  状態ごとの判定は `test-streamdeck-heal.sh`。job と記録(SDH、PATH の先頭の fake の launchctl): plist と wrapper があり job が読み込まれて
+  最後の exit が 0 → ok で、launchctl への問いは決まった `print` の 1 回だけ / 読み込まれていない(113)→ bootstrap の手順の item /
+  最後の exit が 0 以外 → warn / state の行の無い答え → 未確認 / wrapper が無い → apply の action で、job は問わない / 止めの file → `rm` の action と最後の記録の item。
 - managed drift: fake chezmoi の status 行ごとに warn、空なら ok、`chezmoi status` の失敗は、chezmoi の config が無ければ
   「not initialized」の item で skip、あれば `chezmoi status` を示す action(#309)、config があり `TMPDIR` が dir でなければ
   `TMPDIR` を挙げる action(#446。いずれも exit 0)/ enforce の `~/.npmrc` は `_authToken` 行を件数だけで warn(値は出さない。
@@ -1328,7 +1334,7 @@ none にする、無いと言い切れない path を none にする、自動起
 ## test-streamdeck-heal.sh
 
 `streamdeck-heal` module(#653)の道具を検証する。実 home には書かない。`system/streamdeck-heal/reenum.c` の 1 行目の managed-by の
-header、module が paths を持たず personal の profile だけが並べること。`streamdeck_heal_tool_state` を fixture の path で確かめる:
+header、module が plist と wrapper の 2 つの path だけを持ち(道具は置かない)、personal の profile だけが並べること。`streamdeck_heal_tool_state` を fixture の path で確かめる:
 道具が無い → missing(無いと言い切れなければ unchecked)、repo の元のコードを読めない → unchecked、link・directory・実行の bit の
 無い file・記録が無い・link・空・読めない・小文字の sha256 1 つと最後の改行だけでない(2 行目、後ろの文字、NUL。sha256 の直後で終わる NUL も)→ broken、別の sha256 → stale、記録が一致する通常の実行
 file(最後の改行が無くても)→ current。読めない記録で stderr に何も出さないこと。`report_streamdeck_heal_tool` の各状態の段と文言、
@@ -1340,6 +1346,27 @@ rename の前の失敗(fake の `chmod`)→ `.new` を残さず、置いてあ�
 記録も残さず doctor の判定が broken、知らない引数 → usage の誤り。macOS で clang があれば、本物の
 compiler で `--check` をかけ、元のコードが警告なしに組み立つことも確かめる(Linux では skip)。判定と script の検査を 1 つずつ
 外す 18 通りの変異で落ちることを確かめてある(記録を 1 行目だけ読む変異と、長さを byte で数える `LC_ALL=C` を外す変異は、ほかの検査が同じ入力を弾くので落ちない)。
+
+plist と wrapper(#653 の 2 つ目の PR): managed-by の header、plist が決まった key と値だけを持つこと(`python3` の plistlib で読み、
+30 秒ごとと読み込んだときに起こす)、home の path を持たないこと、wrapper が `/bin/bash` で両方の shell で parse できること。wrapper の
+動きを、fixture の HOME、fake の道具(一覧と再認識を file から答え、呼ばれた引数を残す)、fake の `osascript` と `sleep` で確かめる:
+道具やアプリのログが無い → 何もしない、初めて → 書き終わった行の終わりを控えるだけ(書き途中の失敗の行は、書き終わってからかける)、
+新しい失敗の行 → 一覧・試みの記録・再認識・一覧で、記録に id が入りシリアル番号が入らない、新しい行が無い・失敗でない行・ほかの `FAILED`(Ignore error)→ 何もしない、書き途中の行 → 待って、
+書き終わってからかける、入れ替わったログ(inode)・短くなったログ → 先頭から読む、読めない状態 → ログの終わりから始め直す、
+機器が無い → かけずに記録、30 分に 3 回の後の 4 回目 → 止めの file・記録・通知でかけない、止めの file がある間 → 何もしない、
+30 分より前の回は数えない、道具の場所の link → 走らせない、機器が 2 台 → かけずに記録、記録が directory・書けない・読めない →
+かけない、状態を保存できない → かけず、保存できるようになってから 1 回だけかける、NUL を含む書き途中の行・書き終わった行 →
+読む位置が行の途中に入らない、記録にこの job の形でない行 → かけず、読む位置も進めない(記録を直すと 1 回だけかける)、
+記録を読めない間の失敗の行 → 読めるようになってから 1 回だけかける、読む途中で入れ替わったログ(fake の `tail`)→ 何もせず位置も
+進めず、次の起動から新しいログの失敗の行に 1 回だけかける、種類が 1 文字壊れた記録の行・id の形でない試みの行 → かけない、
+どの file にもアプリのログ(シリアル番号)を書かない、同じ inode のまま短くされ元の位置より先まで書き直されたログ(先頭の
+4096 byte を残したものも)→ 位置までの cksum の違いで先頭から読む、読む途中でその場で書き直されたログ(fake の `tail`)→ 何もせず位置も
+進めず、次の起動から 1 回だけかける、前の回の後に失敗の行が足されてから入れ替わったログ(`StreamDeck.1.log`・`.2.log`、書き途中の
+最後の行も)→ inode で見つけて 1 回だけかける、2 回入れ替わった間のログ(前に読んだのが `.2.log`、間のが `.1.log`)の失敗の行 → 1 回だけかける、前に読んだより古いログ → 読まない、
+古いログを読む途中の入れ替わり(fake の `tail` が `.2` を `.3` へ、`.1` を `.2` へ移す)→ 何もせず位置も進めず、入れ替わりが済んだ後に
+1 回だけかける、入れ替わった古いログが無い・位置までの中身が違う → 読まない(PR #691 の Codex の review)。`report_streamdeck_heal_history` の各状態。wrapper と報告の検査を 1 つずつ
+外す 34 通りの変異で落ちることを確かめてある。互いに守り合う組(試みの記録と記録の file の検査、ログの範囲と先頭の cksum を読んだ後の
+2 つの inode の確かめ、先頭の cksum と inode・大きさの比べ)は、片方だけを外す変異では落ちず、両方を外すと落ちる。
 
 ## test-otel-backend.sh
 

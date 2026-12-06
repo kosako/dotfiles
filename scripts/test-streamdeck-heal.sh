@@ -67,10 +67,10 @@ fi
 modules="$DOTFILES_ROOT/.chezmoidata/modules.yaml"
 profiles="$DOTFILES_ROOT/.chezmoidata/profiles.yaml"
 if [[ "$(yq '.modules | has("streamdeck-heal")' "$modules")" == true \
-  && "$(yq '.modules["streamdeck-heal"] | has("paths")' "$modules")" == false ]]; then
-  pass "the streamdeck-heal module exists and has no paths (chezmoi never places or builds the tool)"
+  && "$(yq -o json -I0 '.modules["streamdeck-heal"].paths' "$modules")" == '["Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist",".config/dotfiles/streamdeck-heal"]' ]]; then
+  pass "the streamdeck-heal module places only the plist and the wrapper (chezmoi never places or builds the tool)"
 else
-  flunk "the streamdeck-heal module must exist without paths"
+  flunk "the streamdeck-heal module must place exactly the plist and the wrapper"
 fi
 listing="$(yq '.profiles | to_entries | .[] | select(.value.modules[] == "streamdeck-heal") | .key' "$profiles")"
 if [[ "$listing" == personal ]]; then
@@ -402,6 +402,788 @@ if [[ "$build_rc" -eq 2 && ! -e "$bhome/.local" ]]; then
 else
   flunk "an unknown argument must be a usage error (rc $build_rc)"
 fi
+
+section "launchd plist and wrapper (files)"
+plist="$DOTFILES_ROOT/private_Library/private_LaunchAgents/local.dotfiles.streamdeck-heal.plist"
+wrapper="$DOTFILES_ROOT/private_dot_config/dotfiles/executable_streamdeck-heal"
+if sed -n 2p "$plist" | grep -Fq "Managed by chezmoi from kosako/dotfiles (streamdeck-heal module, #653)" \
+  && sed -n 2p "$wrapper" | grep -Fq "Managed by chezmoi from kosako/dotfiles (streamdeck-heal module, #653)"; then
+  pass "the plist and the wrapper carry the managed-by header"
+else
+  flunk "the plist and the wrapper must carry the managed-by header on line 2"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  plist_json="$(python3 -I -c 'import json, plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(json.dumps(plistlib.load(f), sort_keys=True, separators=(",", ":")))' "$plist" 2>&1)" || plist_json=""
+  want_json='{"EnvironmentVariables":{"PATH":"/usr/bin:/bin:/usr/sbin:/sbin"},"Label":"local.dotfiles.streamdeck-heal","ProgramArguments":["/bin/sh","-c","exec \"$HOME/.config/dotfiles/streamdeck-heal\""],"RunAtLoad":true,"StartInterval":30}'
+  if [[ "$plist_json" == "$want_json" ]]; then
+    pass "the plist parses with exactly the pinned keys and values (every 30 seconds and at load)"
+  else
+    printf 'got: %s\n' "$plist_json" >&2
+    flunk "the plist must parse with exactly the pinned keys and values"
+  fi
+else
+  ok "test skipped: no python3 to parse the plist"
+fi
+if ! grep -Eq '/Users/|/home/' "$plist"; then
+  pass "the plist holds no home path"
+else
+  flunk "the plist must hold no home path"
+fi
+if bash -n "$wrapper" && /bin/bash -n "$wrapper" && head -n 1 "$wrapper" | grep -Fxq '#!/bin/bash'; then
+  pass "the wrapper is /bin/bash and parses under both shells"
+else
+  flunk "the wrapper must start with #!/bin/bash and parse"
+fi
+
+section "wrapper (fixture HOME, fake tool, osascript and sleep)"
+whome="$tmp/whome"
+wfake="$tmp/wfake"
+wstate="$tmp/wstate"
+mkdir -p "$wfake" "$wstate"
+cat > "$wfake/osascript" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> $(shell_single_quote "$wstate/osascript-calls")
+SH
+cat > "$wfake/sleep" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> $(shell_single_quote "$wstate/sleep-calls")
+SH
+# tail passes through to the real one; when the case asks, it first
+# replaces the app's log with a new file (a new inode) holding a failure.
+real_tail="$(command -v tail)"
+cat > "$wfake/tail" <<SH
+#!/bin/sh
+if [ -e $(shell_single_quote "$wstate/swap") ]; then
+  rm -f $(shell_single_quote "$wstate/swap")
+  mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.1.log")
+  printf '%s\n%s\n' $(shell_single_quote "2026-12-06T12:00:01.000+09:00  1-2 DeviceManager  inf CORE  waking up") $(shell_single_quote "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err [SERIALX1234567]: Preheat  Read FW version: FAILED") > $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+fi
+if [ -e $(shell_single_quote "$wstate/cut") ]; then
+  rm -f $(shell_single_quote "$wstate/cut")
+  perl -e 'truncate(\$ARGV[0], 0) or die' $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+  i=0
+  printf '%s\n' $(shell_single_quote "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err [SERIALX1234567]: Preheat  Read FW version: FAILED") >> $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+  while [ "\$i" -lt 20 ]; do
+    printf '%s\n' $(shell_single_quote "2026-12-06T12:00:01.000+09:00  1-2 DeviceManager  inf CORE  waking up") >> $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+    i=\$((i + 1))
+  done
+fi
+# rot2: read the file first (the rest of the log read last, at .2), then
+# start a replacement: .2 to .3 and .1 to .2, the current log not moved yet.
+if [ -e $(shell_single_quote "$wstate/rot2") ]; then
+  for last in "\$@"; do :; done
+  case "\$last" in
+    *.2.log)
+      rm -f $(shell_single_quote "$wstate/rot2")
+      $(shell_single_quote "$real_tail") "\$@" > $(shell_single_quote "$wstate/tail-out")
+      mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.2.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.3.log")
+      mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.1.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.2.log")
+      cat $(shell_single_quote "$wstate/tail-out")
+      exit 0
+      ;;
+  esac
+fi
+exec $(shell_single_quote "$real_tail") "\$@"
+SH
+chmod +x "$wfake/osascript" "$wfake/sleep" "$wfake/tail"
+wtool="$whome/.local/libexec/dotfiles/streamdeck-reenum"
+wlog="$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log"
+wsd="$whome/.local/state/dotfiles"
+serial="SERIALX1234567"
+fail_line="2026-12-06T12:00:00.000+09:00  1-2 DeviceComm                    err [$serial]: Preheat                          Read FW version: FAILED"
+ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CORE                                               waking up"
+# wreset — a fresh fixture HOME: the built tool (a fake that answers from
+# files and logs its calls) and an app log with one ordinary line.
+wreset() {
+  rm -rf "${whome:?}"
+  rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" "${wstate:?}/two" \
+    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut" "${wstate:?}/rot2"
+  mkdir -p "${wtool%/*}" "${wlog%/*}"
+  cat > "$wtool" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> $(shell_single_quote "$wstate/tool-calls")
+[ -e $(shell_single_quote "$wstate/no-device") ] && { echo "no device"; exit 3; }
+if [ "\$1" = --reenumerate ]; then
+  : > $(shell_single_quote "$wstate/reenumerated")
+  printf 'open: 0x0\nreenumerate: 0x0\n'
+  exit 0
+fi
+[ -e $(shell_single_quote "$wstate/two") ] && echo "found registry id 0x300"
+if [ -e $(shell_single_quote "$wstate/reenumerated") ]; then echo "found registry id 0x200"; else echo "found registry id 0x100"; fi
+SH
+  chmod 755 "$wtool"
+  printf '%s\n' "$ok_line" > "$wlog"
+}
+# wrun — one run of the wrapper as launchd starts it: an empty environment
+# but HOME and the plist's PATH (the fakes first).
+wrun() {
+  env -i HOME="$whome" PATH="$wfake:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$wrapper" >/dev/null 2>&1
+}
+calls() { cat "$wstate/tool-calls" 2>/dev/null || true; }
+reenumerated() { grep -Fxq -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null; }
+
+wreset
+rm -f "$wtool"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ ! -e "$wsd" && -z "$(calls)" ]]; then
+  pass "without the built tool the wrapper does nothing (no state, no call)"
+else
+  flunk "without the built tool the wrapper must do nothing"
+fi
+wreset
+rm -f "$wlog"
+wrun
+if [[ ! -e "$wsd/streamdeck-heal.state" && -z "$(calls)" ]]; then
+  pass "without the app's log the wrapper does nothing"
+else
+  flunk "without the app's log the wrapper must do nothing"
+fi
+
+wreset
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+size="$(wc -c < "$wlog" | tr -d ' ')"
+inode="$(ls -i "$wlog" | awk '{print $1}')"
+if [[ "$(cut -d' ' -f1,2 "$wsd/streamdeck-heal.state")" == "$inode $size" && -z "$(calls)" && ! -e "$wsd/streamdeck-heal.log" ]]; then
+  pass "the first run only notes where the log ends (a failure from before is not acted on)"
+else
+  flunk "the first run must only note where the log ends"
+fi
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+size="$(wc -c < "$wlog" | tr -d ' ')"
+if [[ "$(wc -l < "$wstate/tool-calls" | tr -d ' ')" == 3 && "$(sed -n 2p "$wstate/tool-calls")" == --reenumerate \
+  && -z "$(sed -n 1p "$wstate/tool-calls")$(sed -n 3p "$wstate/tool-calls")" \
+  && "$(cut -d' ' -f1,2 "$wsd/streamdeck-heal.state")" == "$inode $size" ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate before=0x100$' "$wsd/streamdeck-heal.log" \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=0 after=0x200$' "$wsd/streamdeck-heal.log" \
+  && [[ "$(wc -l < "$wsd/streamdeck-heal.log" | tr -d ' ')" == 2 ]] \
+  && ! grep -Fq "$serial" "$wsd/streamdeck-heal.log" && [[ "$(cat "$wstate/sleep-calls")" == 5 ]]; then
+  pass "a new failure line: list, record the attempt, re-enumerate once, list again; the history has the ids and no serial"
+else
+  calls >&2
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a new failure line must re-enumerate once and record the ids without the serial"
+fi
+rm -f "$wstate/tool-calls"
+wrun
+if [[ -z "$(calls)" ]]; then
+  pass "with nothing new in the log the wrapper calls nothing"
+else
+  flunk "with nothing new in the log the wrapper must call nothing"
+fi
+printf '%s\n' "$ok_line" >> "$wlog"
+wrun
+if [[ -z "$(calls)" ]]; then
+  pass "new lines without a failure call nothing"
+else
+  flunk "new lines without a failure must call nothing"
+fi
+printf '%s\n' "2026-12-06T12:00:02.000+09:00  1-2 DeviceComm                    err [$serial]: SetFullRGB                       Ignore error: FAILED" >> "$wlog"
+wrun
+if [[ -z "$(calls)" ]]; then
+  pass "another FAILED line (Ignore error) calls nothing; only the firmware read counts"
+else
+  flunk "only the firmware read's FAILED line may count"
+fi
+
+wreset
+wrun
+before_partial="$(wc -c < "$wlog" | tr -d ' ')"
+printf '%s' "$fail_line" >> "$wlog"
+wrun
+if [[ -z "$(calls)" && "$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")" == "$before_partial" ]]; then
+  pass "a line still being written waits (the offset stays before it)"
+else
+  flunk "a line still being written must wait for the next run"
+fi
+printf '\n' >> "$wlog"
+wrun
+if reenumerated; then
+  pass "the line, once finished, is acted on"
+else
+  flunk "the finished line must be acted on"
+fi
+wreset
+wrun
+printf '%s\n%s' "$ok_line" "$fail_line" >> "$wlog"
+wrun
+printf '\n' >> "$wlog"
+wrun
+if reenumerated; then
+  pass "after whole lines, an unfinished line waits and is acted on once finished"
+else
+  flunk "an unfinished line after whole lines must wait, then be acted on"
+fi
+
+wreset
+printf '%s\n%s\n' "$ok_line" "$ok_line" >> "$wlog"
+wrun
+mv "$wlog" "$wlog.1"
+printf '%s\n%s\n%s\n%s\n' "$fail_line" "$ok_line" "$ok_line" "$ok_line" > "$wlog"
+wrun
+if reenumerated; then
+  pass "a replaced log (another inode) is read from its start, even past the old offset"
+else
+  flunk "a replaced log must be read from its start"
+fi
+wreset
+printf '%s\n%s\n%s\n' "$ok_line" "$ok_line" "$ok_line" >> "$wlog"
+wrun
+: > "$wlog"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if reenumerated; then
+  pass "a log cut shorter than the offset is read from its start"
+else
+  flunk "a log cut shorter must be read from its start"
+fi
+
+wreset
+mkdir -p "$wsd"
+printf 'garbage\n' > "$wsd/streamdeck-heal.state"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+size="$(wc -c < "$wlog" | tr -d ' ')"
+if [[ -z "$(calls)" && "$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")" == "$size" ]]; then
+  pass "a state that cannot be read starts again from where the log ends, acting on nothing"
+else
+  flunk "a state that cannot be read must start again from where the log ends"
+fi
+
+wreset
+wrun
+: > "$wstate/no-device"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && grep -Eq '^[0-9]+ [0-9TZ:-]+ no-device -$' "$wsd/streamdeck-heal.log"; then
+  pass "no device on the bus: no re-enumeration, a no-device record"
+else
+  flunk "no device on the bus must not re-enumerate and must be recorded"
+fi
+
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n' "$((now - 100))" "$((now - 200))" "$((now - 300))" > "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ -e "$wsd/streamdeck-heal.stopped" ]] && ! reenumerated \
+  && grep -Eq ' stopped after 3 re-enumerations in 30 minutes$' "$wsd/streamdeck-heal.log" \
+  && grep -Fq 'Stream Deck heal stopped' "$wstate/osascript-calls" 2>/dev/null; then
+  pass "a 4th failure within 30 minutes stops, records it and notifies, without re-enumerating"
+else
+  flunk "a 4th failure within 30 minutes must stop, record and notify without re-enumerating"
+fi
+rm -f "$wstate/osascript-calls" "$wstate/tool-calls"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ -z "$(calls)" && ! -e "$wstate/osascript-calls" ]]; then
+  pass "while the stop file is there, a failure does nothing"
+else
+  flunk "while the stop file is there, a failure must do nothing"
+fi
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n' "$((now - 4000))" "$((now - 5000))" "$((now - 6000))" > "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if reenumerated && [[ ! -e "$wsd/streamdeck-heal.stopped" ]]; then
+  pass "re-enumerations older than 30 minutes do not count toward the stop"
+else
+  flunk "re-enumerations older than 30 minutes must not count toward the stop"
+fi
+
+wreset
+mv "$wtool" "$wtool.real"
+ln -s "$wtool.real" "$wtool"
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ -z "$(calls)" ]]; then
+  pass "a link in the tool's place is not run"
+else
+  flunk "a link in the tool's place must not be run"
+fi
+
+# Codex review, PR #691: the limit must hold when the history cannot be read
+# or written, a state that cannot be saved stops the run, more than one
+# device stops it, and a NUL or an unfinished line does not move the offset
+# past a failure line.
+wreset
+wrun
+: > "$wstate/two"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && grep -Eq '^[0-9]+ [0-9TZ:-]+ several-devices count=2$' "$wsd/streamdeck-heal.log"; then
+  pass "two devices on the bus: no re-enumeration (one may be fine), a several-devices record"
+else
+  flunk "with two devices the wrapper must not re-enumerate, and must record it"
+fi
+wreset
+wrun
+mkdir "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a history that is no regular file: the count is unknown, nothing is re-enumerated"
+else
+  flunk "a history that is no regular file must stop the re-enumeration"
+fi
+wreset
+wrun
+: > "$wsd/streamdeck-heal.log"
+chmod 444 "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+if [[ -w "$wsd/streamdeck-heal.log" ]]; then
+  ok "test skipped: unwritable history (this user writes a mode-444 file)"
+else
+  wrun
+  if ! reenumerated; then
+    pass "a history the attempt cannot be appended to: nothing is re-enumerated"
+  else
+    flunk "a history the attempt cannot be appended to must stop the re-enumeration"
+  fi
+fi
+chmod 644 "$wsd/streamdeck-heal.log"
+wreset
+wrun
+: > "$wsd/streamdeck-heal.log"
+chmod 000 "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+if [[ -r "$wsd/streamdeck-heal.log" ]]; then
+  ok "test skipped: unreadable history (this user reads a mode-000 file)"
+else
+  wrun
+  if ! reenumerated; then
+    pass "a history that cannot be read: the count is unknown, nothing is re-enumerated"
+  else
+    flunk "a history that cannot be read must stop the re-enumeration"
+  fi
+fi
+chmod 644 "$wsd/streamdeck-heal.log"
+wreset
+wrun
+saved="$(cat "$wsd/streamdeck-heal.state")"
+mkdir "$wsd/streamdeck-heal.state.new"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && [[ "$(cat "$wsd/streamdeck-heal.state")" == "$saved" ]]; then
+  pass "a state that cannot be saved: nothing is re-enumerated, and the next run reads the lines again"
+else
+  flunk "a state that cannot be saved must stop the run before the tool"
+fi
+rmdir "$wsd/streamdeck-heal.state.new"
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls")" == 1 ]]; then
+  pass "once the state can be saved, the same failure line is acted on once (the attempt cut short still counts toward the limit)"
+else
+  flunk "once the state can be saved, the failure line must be acted on once"
+fi
+
+wreset
+wrun
+printf '%s\n' "$ok_line" >> "$wlog"
+# The NUL bytes come after the mark: a count that dropped them would move the
+# offset past it.
+printf '%s' "$fail_line" >> "$wlog"
+head -c 300 /dev/zero >> "$wlog"
+wrun
+printf '\n' >> "$wlog"
+wrun
+if reenumerated; then
+  pass "an unfinished line holding NUL bytes waits whole, and is acted on once finished"
+else
+  flunk "an unfinished line holding NUL bytes must not move the offset into it"
+fi
+
+wreset
+wrun
+# A whole line with NUL bytes before the mark: a count that dropped them
+# would leave the offset inside the line, and the next run would read the
+# mark again.
+printf '%s' "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err " >> "$wlog"
+head -c 300 /dev/zero >> "$wlog"
+printf '%s\n' ": Preheat  Read FW version: FAILED" >> "$wlog"
+wrun
+printf '%s\n' "$ok_line" >> "$wlog"
+wrun
+if [[ "$(grep -c ' reenumerate ' "$wsd/streamdeck-heal.log" 2>/dev/null)" == 1 ]]; then
+  pass "a whole line holding NUL bytes is acted on once (the offset passes the whole line)"
+else
+  flunk "a whole line holding NUL bytes must be acted on once"
+fi
+wreset
+printf '%s' "$fail_line" >> "$wlog"
+wrun
+printf '\n' >> "$wlog"
+wrun
+if reenumerated; then
+  pass "a failure line still being written at the first run is acted on once finished"
+else
+  flunk "the first run must stop before an unfinished line"
+fi
+
+# Codex review, PR #691 (round 2): a corrupt history line stops the count,
+# the lines wait while the history cannot be used, and a log replaced while
+# it is read waits for the next run (one re-enumeration in all).
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n%s garbled\n' "$((now - 100))" "$((now - 50))" > "$wsd/streamdeck-heal.log"
+saved="$(cat "$wsd/streamdeck-heal.state")"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && [[ "$(cat "$wsd/streamdeck-heal.state")" == "$saved" ]]; then
+  pass "a history line this job does not write: nothing is re-enumerated, and the lines wait"
+else
+  flunk "a corrupt history line must stop the re-enumeration and leave the offset"
+fi
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
+wrun
+if reenumerated; then
+  pass "once the history is whole again, the waiting failure line is acted on"
+else
+  flunk "once the history is whole again, the waiting failure line must be acted on"
+fi
+wreset
+wrun
+: > "$wsd/streamdeck-heal.log"
+chmod 000 "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+if [[ -r "$wsd/streamdeck-heal.log" ]]; then
+  ok "test skipped: unreadable history (this user reads a mode-000 file)"
+else
+  wrun
+  chmod 644 "$wsd/streamdeck-heal.log"
+  wrun
+  if reenumerated; then
+    pass "a failure line seen while the history could not be read is acted on once it can"
+  else
+    flunk "a failure line seen while the history could not be read must wait, then be acted on"
+  fi
+fi
+chmod 644 "$wsd/streamdeck-heal.log" 2>/dev/null || true
+
+wreset
+wrun
+saved="$(cat "$wsd/streamdeck-heal.state")"
+printf '%s\n' "$ok_line" >> "$wlog"
+# The fake tail replaces the log (a new inode holding a failure line) just
+# before it reads it.
+: > "$wstate/swap"
+wrun
+if [[ -z "$(calls)" && "$(cat "$wsd/streamdeck-heal.state")" == "$saved" && ! -e "$wstate/swap" ]]; then
+  pass "a log replaced while it is read: nothing is acted on, and the offset stays"
+else
+  flunk "a log replaced while it is read must leave nothing acted on and the offset as it was"
+fi
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "the replaced log is then read from its start, and its failure line is acted on once"
+else
+  flunk "the replaced log's failure line must be acted on exactly once"
+fi
+
+# Codex review, PR #691 (round 3): each history line must be exactly one
+# this job writes, the log's lines never go to a file, and a log cut and
+# written again in place past the offset is read from its start.
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumeratf before=-\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a history line whose kind is broken by one letter: the count is unknown, nothing is re-enumerated"
+else
+  flunk "a history line of an unknown kind must stop the re-enumeration"
+fi
+wreset
+wrun
+printf '%s 2026-01-01T00:00:00Z reenumerate before=0x1x\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated; then
+  pass "an attempt line whose ids are not ids: nothing is re-enumerated"
+else
+  flunk "an attempt line of the wrong shape must stop the re-enumeration"
+fi
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if reenumerated && [[ -z "$(find "$wsd" -name '*chunk*' -print)" ]] \
+  && ! grep -rqF "$serial" "$wsd" && ! grep -rqF "$serial" "$wstate/sleep-calls" 2>/dev/null; then
+  pass "no file under the state directory holds the app's log (its serial number)"
+else
+  find "$wsd" -type f -print >&2
+  flunk "the app's log lines must never be written to a file"
+fi
+
+wreset
+printf '%s\n%s\n%s\n%s\n' "$ok_line" "$ok_line" "$ok_line" "$ok_line" >> "$wlog"
+wrun
+old_offset="$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")"
+inode_before="$(ls -i "$wlog" | awk '{print $1}')"
+# Cut in place (the same inode), then written again past the old offset,
+# the failure line near its start.
+: > "$wlog"
+printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$fail_line" "$ok_line" "$ok_line" "$ok_line" "$ok_line" "$ok_line" >> "$wlog"
+size="$(wc -c < "$wlog" | tr -d ' ')"
+if [[ "$(ls -i "$wlog" | awk '{print $1}')" != "$inode_before" || "$size" -le "$old_offset" ]]; then
+  ok "test skipped: the fixture log did not keep its inode or grow past the offset"
+else
+  wrun
+  if reenumerated; then
+    pass "a log cut and written again in place past the offset is read from its start (the head checksum differs)"
+  else
+    flunk "a log cut and written again in place past the offset must be read from its start"
+  fi
+fi
+
+# Codex review, PR #691 (round 4): the checksum covers every byte before the
+# offset, and a cut in place while the log is read leaves nothing done.
+if command -v perl >/dev/null 2>&1; then
+  wreset
+  i=0
+  while [[ "$i" -lt 50 ]]; do
+    printf '%s\n' "$ok_line" >> "$wlog"
+    i=$((i + 1))
+  done
+  wrun
+  old_offset="$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")"
+  # Cut in place past the first 4096 bytes, then written again: the failure
+  # line lands before the old offset, and more lines go past it.
+  perl -e 'truncate($ARGV[0], 5000) or die' "$wlog"
+  printf '\n%s\n' "$fail_line" >> "$wlog"
+  i=0
+  while [[ "$i" -lt 20 ]]; do
+    printf '%s\n' "$ok_line" >> "$wlog"
+    i=$((i + 1))
+  done
+  size="$(wc -c < "$wlog" | tr -d ' ')"
+  if [[ "$size" -le "$old_offset" || "$old_offset" -le 5000 ]]; then
+    ok "test skipped: the fixture log did not grow past the offset"
+  else
+    wrun
+    if reenumerated; then
+      pass "a log cut in place past its first 4096 bytes and written again is read from its start"
+    else
+      flunk "a log cut in place past its first 4096 bytes must be read from its start"
+    fi
+  fi
+
+  wreset
+  i=0
+  while [[ "$i" -lt 10 ]]; do
+    printf '%s\n' "$ok_line" >> "$wlog"
+    i=$((i + 1))
+  done
+  wrun
+  saved="$(cat "$wsd/streamdeck-heal.state")"
+  printf '%s\n' "$ok_line" >> "$wlog"
+  # The fake tail cuts the log in place (the same inode) and writes it
+  # again, a failure line first, just before it reads it.
+  : > "$wstate/cut"
+  wrun
+  if [[ -z "$(calls)" && "$(cat "$wsd/streamdeck-heal.state")" == "$saved" && ! -e "$wstate/cut" ]]; then
+    pass "a log cut in place while it is read: nothing is acted on, and the offset stays"
+  else
+    flunk "a log cut in place while it is read must leave nothing acted on and the offset as it was"
+  fi
+  wrun
+  wrun
+  if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+    pass "the log cut in place is then read from its start, and its failure line is acted on once"
+  else
+    flunk "the failure line of the log cut in place must be acted on exactly once"
+  fi
+else
+  ok "test skipped: no perl to cut a file in place"
+fi
+
+# Codex review, PR #691 (round 5): a failure line written to the log after
+# the last run, the log then replaced (the app renames it to
+# StreamDeck.1.log when it starts again) before the next run, is still
+# acted on, once; a replaced log that is gone or not the one the offset was
+# taken in is not read.
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "a failure line only in the replaced log (StreamDeck.1.log) is acted on, once"
+else
+  flunk "a failure line only in the replaced log must be acted on exactly once"
+fi
+wreset
+wrun
+printf '%s' "$fail_line" >> "$wlog"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if reenumerated; then
+  pass "an unfinished last failure line in the replaced log is read too (nothing writes to it any more)"
+else
+  flunk "the replaced log's unfinished last line must be read"
+fi
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+mv "$wlog" "${wlog%.log}.2.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if reenumerated; then
+  pass "the replaced log is found by its inode among the numbered logs (StreamDeck.2.log)"
+else
+  flunk "the replaced log must be found by its inode"
+fi
+wreset
+wrun
+printf '%s\n' "$fail_line" >> "$wlog"
+rm -f "$wlog"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if ! reenumerated && [[ "$(cut -d' ' -f1 "$wsd/streamdeck-heal.state")" == "$(ls -i "$wlog" | awk '{print $1}')" ]]; then
+  pass "a replaced log that is gone is not read, and the new log is followed"
+else
+  flunk "a replaced log that is gone must not be read"
+fi
+wreset
+printf '%s\n%s\n' "$ok_line" "$ok_line" >> "$wlog"
+wrun
+mv "$wlog" "${wlog%.log}.1.log"
+# The replaced log written over before the offset: not the file the offset
+# was taken in.
+printf '%s\n%s\n%s\n' "$fail_line" "$ok_line" "$fail_line" > "${wlog%.log}.1.log.tmp"
+cat "${wlog%.log}.1.log.tmp" > "${wlog%.log}.1.log"
+rm -f "${wlog%.log}.1.log.tmp"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a replaced log whose bytes before the offset changed is not read"
+else
+  flunk "a replaced log whose bytes before the offset changed must not be read"
+fi
+
+# Codex review, PR #691 (round 6): two replacements between runs. The log
+# the last run read (A) ends as StreamDeck.2.log, the one between (B, with
+# the only failure line) as StreamDeck.1.log, and the current one (C) has
+# none: B is read whole, and the failure is acted on once.
+wreset
+wrun
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n%s\n' "$ok_line" "$fail_line" > "$wlog"
+mv "${wlog%.log}.1.log" "${wlog%.log}.2.log"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "a failure only in the log between two replacements (StreamDeck.1.log, the last read one at .2) is acted on, once"
+else
+  flunk "a failure only in the log between two replacements must be acted on exactly once"
+fi
+# A log older than the one the last run read is not read: its failures were
+# seen before (or are from before the first run).
+wreset
+printf '%s\n' "$fail_line" > "${wlog%.log}.1.log"
+wrun
+mv "${wlog%.log}.1.log" "${wlog%.log}.2.log"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a log older than the one the last run read is not read"
+else
+  flunk "a log older than the one the last run read must not be read"
+fi
+
+# Codex review, PR #691 (round 7): a replacement that runs while the old
+# logs are read. A (read last) is at .2, B (the failure) at .1, C current.
+# Right after A's rest is read, the app starts to replace again: A to .3, B
+# to .2, and .1 is empty for a moment (C not moved yet). Nothing is done
+# that run, the offset stays, and once the replacement is over, B is read
+# and the failure acted on once.
+wreset
+wrun
+saved="$(cat "$wsd/streamdeck-heal.state")"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n%s\n' "$ok_line" "$fail_line" > "$wlog"
+mv "${wlog%.log}.1.log" "${wlog%.log}.2.log"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+: > "$wstate/rot2"
+wrun
+if ! reenumerated && [[ "$(cat "$wsd/streamdeck-heal.state")" == "$saved" && ! -e "$wstate/rot2" ]]; then
+  pass "a replacement while the old logs are read: nothing is acted on, and the offset stays"
+else
+  flunk "a replacement while the old logs are read must leave nothing acted on and the offset as it was"
+fi
+# The app finishes the replacement: C to .1, a new current log.
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "after the replacement, the log between (now .2) is read and its failure acted on once"
+else
+  flunk "after the replacement, the failure of the log between must be acted on exactly once"
+fi
+
+section "unit: report_streamdeck_heal_history"
+hdir="$tmp/history"
+mkdir -p "$hdir"
+# check_history NAME EXPECT... — the report for $hdir/stopped and $hdir/log.
+check_history() {
+  local name="$1" out
+  out="$( { report_streamdeck_heal_history "$hdir/stopped" "$hdir/log"; report_actions; } 2>&1)"
+  shift
+  if expect_report "$out" "$@"; then
+    pass "$name"
+  else
+    flunk "$name"
+  fi
+}
+check_history "no history is a neutral item" \
+  "[info] - Stream Deck heal: nothing re-enumerated yet (no $hdir/log)" "[info] == next actions (0) =="
+: > "$hdir/log"
+check_history "an empty history is a neutral item" \
+  "[info] - Stream Deck heal: nothing re-enumerated yet ($hdir/log is empty)"
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n1765000005 2026-12-06T03:00:05Z result rc=0 after=0x200\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
+check_history "the last record is shown without its epoch" \
+  "[info] - Stream Deck heal: last record: 2026-12-06T03:01:40Z no-device -" "[info] == next actions (0) =="
+printf 'something else\n' >> "$hdir/log"
+check_history "a last line this job does not write is an action to move the history aside" \
+  "[warn] Stream Deck heal history has a line this job does not write, so the wrapper re-enumerates nothing (a broken line could hide an attempt): look at $hdir/log, then move it aside" \
+  "[info] == next actions (1) ==" "        \$ mv $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" ! "last record"
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\ngarbled\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
+check_history "a broken line in the middle is an action too, not the last record" \
+  "[info] == next actions (1) ==" ! "last record"
+printf '1765000000 2026-12-06T03:00:00Z reenumeratf before=0x100\n' > "$hdir/log"
+check_history "a line whose kind is broken by one letter is an action too" \
+  "[info] == next actions (1) ==" ! "last record"
+printf '1765000000 2026-12-06T03:00:00Z result rc=0 after=0x200 extra\n' > "$hdir/log"
+check_history "a result line with more than its shape is an action too" \
+  "[info] == next actions (1) ==" ! "last record"
+printf '1765000200 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes\n' > "$hdir/log"
+: > "$hdir/stopped"
+check_history "a stop file is an action whose step removes it" \
+  "[warn] Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $hdir/log first)" \
+  "[info] == next actions (1) ==" "        \$ rm $(shell_quote_safe "$hdir/stopped")"
+rm -f "$hdir/stopped" "$hdir/log"
+mkdir "$hdir/log"
+check_history "a history that is no regular file is not checked" \
+  "[warn] Stream Deck heal history not checked: $hdir/log is not a regular file this user can read"
 
 section "build script (the real compiler)"
 if [[ "$(uname -s)" == Darwin ]] && xcrun --find clang >/dev/null 2>&1; then

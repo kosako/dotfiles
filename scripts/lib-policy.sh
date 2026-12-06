@@ -881,6 +881,47 @@ report_streamdeck_heal_tool() {
   esac
 }
 
+# report_streamdeck_heal_history STOP HISTORY — the wrapper's own record
+# (#653): STOP the stop file it leaves after 3 re-enumerations in 30
+# minutes, HISTORY its history (one line each: epoch, UTC time, kind,
+# detail). A stop file is an action (look at the history, then remove it);
+# the last history line is shown as is (it holds the time, the result and
+# registry ids, never the device's serial number). The wrapper counts the
+# attempts only in a history whose every line is exactly one it writes (each
+# kind has its own shape), and does nothing otherwise (Codex review, PR
+# #691), so a line of another shape is
+# an action (look at it, then move the history aside). A history that
+# cannot be read is "not checked".
+report_streamdeck_heal_history() {
+  local stop="$1" history="$2" last="" line bad=0 kind_re
+  # Each kind's own shape, as the wrapper checks it (its history_count).
+  kind_re='^[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z (reenumerate before=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|result rc=[0-9]+ after=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|no-device -|list-failed rc=[0-9]+|several-devices count=[0-9]+|stopped after [0-9]+ re-enumerations in [0-9]+ minutes|notify-failed -)$'
+  if [[ -e "$stop" || -L "$stop" ]]; then
+    action "Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $history first)" \
+      "\$ rm $(shell_quote_safe "$stop")"
+  fi
+  if [[ ! -e "$history" && ! -L "$history" ]]; then
+    item "Stream Deck heal: nothing re-enumerated yet (no $history)"
+    return 0
+  fi
+  if [[ -L "$history" || ! -f "$history" || ! -r "$history" ]]; then
+    warn "Stream Deck heal history not checked: $history is not a regular file this user can read"
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ $kind_re ]] || bad=1
+    last="$line"
+  done < "$history"
+  if [[ "$bad" -eq 1 ]]; then
+    action "Stream Deck heal history has a line this job does not write, so the wrapper re-enumerates nothing (a broken line could hide an attempt): look at $history, then move it aside" \
+      "\$ mv $(shell_quote_safe "$history") $(shell_quote_safe "$history.bad")"
+  elif [[ -z "$last" ]]; then
+    item "Stream Deck heal: nothing re-enumerated yet ($history is empty)"
+  else
+    item "Stream Deck heal: last record: ${last#* }"
+  fi
+}
+
 # The policy gate shared by doctor and preflight. Callers print their own
 # section header and keep the exit path (`|| exit 1`) at the call site: it
 # is the only non-zero path in those report-only scripts.

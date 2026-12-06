@@ -1,0 +1,329 @@
+#!/bin/bash
+# Managed by chezmoi from kosako/dotfiles (streamdeck-heal module, #653).
+#
+# Bring a Stream Deck MK.2 back when its app drops it after a wake. launchd
+# runs this every 30 seconds (and when it loads the job) from
+# ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist. It reads only
+# what the Stream Deck app added to its log since the last run; when a new
+# "Read FW version: FAILED" line is there and the device is on the USB bus,
+# it asks for a new enumeration once, with the tool a person built
+# (~/.local/libexec/dotfiles/streamdeck-reenum --reenumerate).
+#
+# - Nothing happens until a person builds the tool
+#   (scripts/streamdeck-heal-build.sh): building it is the step that turns
+#   this on.
+# - The first run (no state yet) only notes where the log's whole lines end:
+#   a failure from before is not acted on, and a line still being written
+#   is read once it is finished.
+# - A log that was replaced (another inode: the app starts a new one when it
+#   restarts) or cut shorter is read from its start. Only whole lines are
+#   read; a line still being written waits for the next run. A log cut and
+#   written again past the offset in place (the same inode) is told by the
+#   checksum of its bytes before the offset, kept with the offset, and
+#   checked again after the reads. The log is read once,
+#   into memory (never into a file: its lines carry the device's serial
+#   number), and used only when its inode is the same before and after the
+#   read (a log replaced while it was read waits for the next run; Codex
+#   review, PR #691).
+# - At most 3 re-enumerations in 30 minutes: at the 4th, this stops (a stop
+#   file) and posts a notification, and does nothing more until a person
+#   removes the stop file (doctor's "Stream Deck heal" section says how).
+#   The limit counts the history's attempt lines, so each attempt is written
+#   there before the tool runs. Every line of the history must be one this
+#   job writes; when one is not, or the history cannot be read or written,
+#   nothing is re-enumerated and where the log was read to is not saved, so
+#   the same failure is acted on once the history is fixed. When where the
+#   log was read to cannot be saved, nothing is re-enumerated either (Codex
+#   review, PR #691).
+# - The tool re-enumerates every Stream Deck MK.2 on the bus, so with more
+#   than one it does nothing (one of them may be fine) and records that.
+# - The history keeps the time, the result and the registry ids before and
+#   after (IORegistry ids, not the device's serial number). Nothing of the
+#   app's log is copied: its lines carry the serial number.
+# See docs/streamdeck.md.
+set -u
+export LC_ALL=C
+
+tool="$HOME/.local/libexec/dotfiles/streamdeck-reenum"
+app_log="$HOME/Library/Logs/ElgatoStreamDeck/StreamDeck.log"
+state_dir="$HOME/.local/state/dotfiles"
+state="$state_dir/streamdeck-heal.state"
+history="$state_dir/streamdeck-heal.log"
+stop="$state_dir/streamdeck-heal.stopped"
+window=1800
+limit=3
+settle=5
+num_re='^[0-9]+$'
+
+# The tool not built (or not as the build leaves it): the module is off.
+[[ -f "$tool" && ! -L "$tool" && -x "$tool" ]] || exit 0
+# No app log (the app is not installed here, or has not run yet).
+[[ -f "$app_log" ]] || exit 0
+mkdir -p "$state_dir" 2>/dev/null || exit 0
+
+now="$(date +%s)"
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# record KIND DETAIL — one line of history: epoch, UTC time, kind, detail.
+# Fails when the line cannot be appended.
+record() {
+  printf '%s %s %s %s\n' "$now" "$stamp" "$1" "$2" >>"$history" 2>/dev/null
+}
+
+# notify TEXT — a macOS notification. TEXT is fixed ASCII from this script;
+# it goes to osascript as an argument, never into the AppleScript source.
+notify() {
+  osascript -e 'on run argv' \
+    -e 'display notification (item 1 of argv) with title "dotfiles streamdeck-heal"' \
+    -e 'end run' "$1" </dev/null >/dev/null 2>&1 || record notify-failed "-"
+}
+
+# save_state INODE OFFSET SUM — where the next run starts, and the checksum
+# of the log's first bytes up to it (head_sum), written whole (a temporary
+# file renamed over the state).
+save_state() {
+  printf '%s %s %s\n' "$1" "$2" "$3" >"$state.new" 2>/dev/null && mv -f "$state.new" "$state" 2>/dev/null
+}
+
+# ids LISTING — the registry ids in the tool's listing, comma separated
+# ("-" for none).
+ids() {
+  local out
+  out="$(printf '%s\n' "$1" | sed -n 's/^found registry id \(0x[0-9a-f]*\)$/\1/p' | paste -sd, -)"
+  printf '%s' "${out:--}"
+}
+
+# inode_of — the app log's inode (empty when it cannot be read).
+inode_of() {
+  ls -i "$app_log" 2>/dev/null | awk '{print $1}'
+}
+
+# head_sum OFFSET — the checksum of the app log's bytes before OFFSET (all
+# of them: a cut that kept some first bytes is told too; Codex review, PR
+# #691): kept with the offset, it tells a log cut and written again in place
+# from the one the offset was taken in. Reading a log of some megabytes
+# every 30 seconds is cheap next to the app writing it.
+head_sum() {
+  file_sum "$app_log" "$1"
+}
+# file_sum FILE N — the checksum of FILE's first N bytes.
+file_sum() {
+  head -c "$2" "$1" 2>/dev/null | cksum | awk '{print $1}'
+}
+
+# rotated_set — the numbered logs (StreamDeck.<n>.log) as name and inode,
+# one per line: taken before and after the reads when the log was
+# replaced, it tells a replacement that ran while they did (a log could
+# then have been missed on its way from one number to the next; Codex
+# review, PR #691).
+rotated_set() {
+  local f
+  for f in "${app_log%.log}".[0-9]*.log; do
+    [[ -e "$f" ]] || continue
+    printf '%s %s\n' "${f##*/}" "$(ls -i "$f" 2>/dev/null | awk '{print $1}')"
+  done
+}
+
+# rotated_failure — whether the logs replaced since the last run hold a
+# failure line it had not read (Codex review, PR #691: a person who
+# restarts the app right after the drop, once or twice, would otherwise
+# hide it). The app renames StreamDeck.log to StreamDeck.1.log when it
+# starts again and shifts the older ones up by one, so the log the last run
+# read (found among StreamDeck.<n>.log by the saved inode) is read from the
+# saved offset, and every newer one (StreamDeck.<n-1>.log down to
+# StreamDeck.1.log) whole. The old log is used only when it is at least as
+# long as the saved offset and its bytes before the offset have the saved
+# checksum; when it is gone or is not that file, none is read. Unfinished
+# last lines are read too: nothing writes to a replaced log.
+rotated_failure() {
+  local base="${app_log%.log}" f found="" n k fail=1
+  for f in "$base".[0-9]*.log; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    if [[ "$(ls -i "$f" 2>/dev/null | awk '{print $1}')" == "$s_inode" ]]; then
+      found="$f"
+      break
+    fi
+  done
+  [[ -n "$found" ]] || return 1
+  n="${found#"$base".}"
+  n="${n%.log}"
+  [[ "$n" =~ $num_re ]] || return 1
+  [[ "$(wc -c <"$found" 2>/dev/null | tr -d ' ')" -ge "$s_offset" ]] 2>/dev/null || return 1
+  [[ "$(file_sum "$found" "$s_offset")" == "$s_sum" ]] || return 1
+  tail -c +"$((s_offset + 1))" "$found" 2>/dev/null | grep -aFq 'Read FW version: FAILED' && fail=0
+  k=$((n - 1))
+  while [[ "$k" -ge 1 ]]; do
+    f="$base.$k.log"
+    if [[ -f "$f" && ! -L "$f" ]] && grep -aFq 'Read FW version: FAILED' "$f" 2>/dev/null; then
+      fail=0
+    fi
+    k=$((k - 1))
+  done
+  return "$fail"
+}
+
+# take OFFSET COUNT INODE — read COUNT bytes from OFFSET (0-based) of the
+# app's log into $text, NUL bytes changed to 0x01 (a shell string drops a
+# NUL; this keeps one character per byte, so the counts below are of
+# bytes), and fail unless the log's inode is INODE after the read (it was
+# INODE before): the bytes are then the file the offset belongs to.
+text=""
+take() {
+  text="$(tail -c +"$(($1 + 1))" "$app_log" 2>/dev/null | head -c "$2" | tr '\000' '\001'; printf y)" || return 1
+  text="${text%y}"
+  [[ "$(inode_of)" == "$3" ]]
+}
+
+# whole_lines — how many bytes of $text make whole lines: its length, less
+# the unfinished last line.
+whole_lines() {
+  local partial
+  if [[ "$text" != *$'\n'* ]]; then
+    printf '0'
+    return 0
+  fi
+  partial="${text##*$'\n'}"
+  printf '%s' "$((${#text} - ${#partial}))"
+}
+
+# history_count — the attempts in the last 30 minutes, or nothing (and a
+# failure) when they cannot be counted: a history that is there but is not
+# a regular file this job can read and append to, or one with a line that
+# is not exactly one this job writes (each kind has its own shape; a broken
+# or unknown line could hide an attempt; Codex review, PR #691). The shape
+# is the one doctor checks (report_streamdeck_heal_history in
+# scripts/lib-policy.sh).
+history_count() {
+  if [[ ! -e "$history" && ! -L "$history" ]]; then
+    printf '0'
+    return 0
+  fi
+  [[ -f "$history" && ! -L "$history" && -r "$history" && -w "$history" ]] || return 1
+  awk -v since="$((now - window))" '
+    {
+      ok = $0 ~ /^[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z (reenumerate before=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|result rc=[0-9]+ after=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|no-device -|list-failed rc=[0-9]+|several-devices count=[0-9]+|stopped after [0-9]+ re-enumerations in [0-9]+ minutes|notify-failed -)$/
+      if (!ok) bad = 1
+      if ($3 == "reenumerate" && $1 >= since) n++
+    }
+    END { if (bad) exit 1; print n + 0 }' "$history" 2>/dev/null
+}
+
+inode="$(inode_of)"
+size="$(wc -c <"$app_log" 2>/dev/null | tr -d ' ')"
+[[ "$inode" =~ $num_re && "$size" =~ $num_re ]] || exit 0
+
+s_inode=""
+s_offset=""
+s_sum=""
+if [[ -f "$state" ]]; then
+  read -r s_inode s_offset s_sum <"$state" 2>/dev/null || true
+fi
+if [[ ! "$s_inode" =~ $num_re || ! "$s_offset" =~ $num_re || ! "$s_sum" =~ $num_re ]]; then
+  # First run, or a state that cannot be read: start where the log's whole
+  # lines end.
+  take 0 "$size" "$inode" || exit 0
+  start="$(whole_lines)"
+  [[ "$start" =~ $num_re ]] || exit 0
+  sum="$(head_sum "$start")"
+  [[ "$sum" =~ $num_re && "$(inode_of)" == "$inode" ]] || exit 0
+  save_state "$inode" "$start" "$sum"
+  exit 0
+fi
+offset="$s_offset"
+old_fail=0
+set_before=""
+if [[ "$s_inode" != "$inode" ]]; then
+  # Replaced: the rest of the old log, then the new one from its start.
+  set_before="$(rotated_set)"
+  rotated_failure && old_fail=1
+  offset=0
+elif [[ "$size" -lt "$offset" ]]; then
+  offset=0
+elif [[ "$(head_sum "$offset")" != "$s_sum" ]]; then
+  # The same file, cut and written again past the offset.
+  offset=0
+fi
+# The bytes before the offset as they are now; they must be the same after
+# every read below, or the file changed under the reads.
+before_sum="$(head_sum "$offset")"
+[[ "$before_sum" =~ $num_re ]] || exit 0
+# The whole lines after the offset, up to the size seen above (the app may
+# write more meanwhile; that waits for the next run).
+consumed=0
+next="$offset"
+next_sum="$before_sum"
+if [[ "$size" -gt "$offset" ]]; then
+  take "$offset" "$((size - offset))" "$inode" || exit 0
+  consumed="$(whole_lines)"
+  [[ "$consumed" =~ $num_re ]] || exit 0
+  next="$((offset + consumed))"
+  next_sum="$(head_sum "$next")"
+  # All the reads were of one file, unchanged before the offset: the same
+  # inode, and the same bytes before the offset as before the reads (a cut
+  # in place while they ran leaves nothing done and the offset where it
+  # was; Codex review, PR #691).
+  [[ "$next_sum" =~ $num_re && "$(head_sum "$offset")" == "$before_sum" && "$(inode_of)" == "$inode" ]] || exit 0
+fi
+# A replacement while the old logs were read: nothing is done, and the next
+# run starts again from the log the last one read.
+if [[ "$s_inode" != "$inode" ]]; then
+  [[ "$(rotated_set)" == "$set_before" && "$(inode_of)" == "$inode" ]] || exit 0
+fi
+new_fail=0
+# The whole lines go to grep through a pipe (no file holds them).
+if [[ "$consumed" -gt 0 ]] && printf '%s' "${text:0:$consumed}" | grep -aFq 'Read FW version: FAILED'; then
+  new_fail=1
+fi
+if [[ "$old_fail" -eq 0 && "$new_fail" -eq 0 ]]; then
+  [[ "$next" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$next" "$next_sum"
+  exit 0
+fi
+
+# A failure line. While stopped, it is passed over.
+if [[ -e "$stop" || -L "$stop" ]]; then
+  save_state "$inode" "$next" "$next_sum"
+  exit 0
+fi
+# The count must be known before the lines are passed: without it, nothing
+# is saved and the next run reads them again.
+recent="$(history_count)" || exit 0
+[[ "$recent" =~ $num_re ]] || exit 0
+if [[ "$recent" -ge "$limit" ]]; then
+  save_state "$inode" "$next" "$next_sum" || exit 0
+  : >"$stop" 2>/dev/null
+  record stopped "after $recent re-enumerations in $((window / 60)) minutes"
+  notify "Stream Deck heal stopped: the device failed again after 3 tries in 30 minutes. See doctor."
+  exit 0
+fi
+
+# The listing opens nothing: it tells whether the device is on the bus, how
+# many there are, and gives the ids before.
+rc=0
+listing="$("$tool" 2>/dev/null)" || rc=$?
+if [[ "$rc" -ne 0 ]]; then
+  save_state "$inode" "$next" "$next_sum" || exit 0
+  if [[ "$rc" -eq 3 ]]; then
+    record no-device "-"
+  else
+    record list-failed "rc=$rc"
+  fi
+  exit 0
+fi
+count="$(printf '%s\n' "$listing" | grep -c '^found registry id 0x[0-9a-f]*$')"
+if [[ "$count" -gt 1 ]]; then
+  save_state "$inode" "$next" "$next_sum" || exit 0
+  record several-devices "count=$count"
+  exit 0
+fi
+before="$(ids "$listing")"
+# The attempt is recorded first (the limit counts it), then where the log
+# was read to is saved; when either fails, the tool is not run (an attempt
+# recorded twice only counts toward the limit sooner).
+record reenumerate "before=$before" || exit 0
+save_state "$inode" "$next" "$next_sum" || exit 0
+rc=0
+"$tool" --reenumerate >/dev/null 2>&1 || rc=$?
+sleep "$settle"
+after="$(ids "$("$tool" 2>/dev/null)")"
+record result "rc=$rc after=$after"
+exit 0
