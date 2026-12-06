@@ -168,16 +168,31 @@ output_child() {
   out_child=$!
   [[ -z "$signalled" || "$stopped" == 1 ]] || kill -KILL "$out_child" 2>/dev/null || true
   wait "$out_child" 2>/dev/null || rc=$?
-  while kill -0 "$out_child" 2>/dev/null; do
-    rc=0
-    wait "$out_child" 2>/dev/null || rc=$?
-  done
+  # A trapped signal ends the wait early (128+N) while the child may still
+  # write: wait again while it is still a child of this shell (a pid once
+  # taken by wait may be another process's by now, so kill -0 cannot tell).
+  if [[ "$rc" -gt 128 ]]; then
+    while child_running "$out_child"; do
+      rc=0
+      wait "$out_child" 2>/dev/null || rc=$?
+    done
+  fi
   # bash reports a background child a signal ended ("Killed: 9") on its own
   # stderr, which may be the output that does not drain: the report is taken
   # here, by a wait whose stderr goes nowhere (127 once it was taken).
   wait "$out_child" 2>/dev/null || true
   out_child=""
   return "$rc"
+}
+
+# child_running PID — PID is a child of this shell that is still there.
+child_running() {
+  local children
+  children="$(pgrep -P $$ 2>/dev/null || true)"
+  case $'\n'"$children"$'\n' in
+    *$'\n'"$1"$'\n'*) return 0 ;;
+  esac
+  return 1
 }
 
 # stop_output — from the traps: until the suites are stopped, end the
@@ -430,10 +445,13 @@ done
 
 # A signal after the loop's last look at it (while the last log printed, or
 # the summary) still ends the script by the signal, with the logs and the
-# summary a skipped write left out.
+# summary a skipped write left out. From the last look on, the signals are
+# back at their default, so one that comes after it ends the script as it
+# would any program, never with the summary's 0.
 [[ -z "$signalled" ]] || stop_all
 summary_rc=0
 summary || summary_rc=$?
+trap - INT TERM HUP
 [[ -z "$signalled" ]] || stop_all
 trap - EXIT
 rm -rf "$log_dir"
