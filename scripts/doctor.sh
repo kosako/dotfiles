@@ -3501,30 +3501,39 @@ colima_login_service_registered() {
 # lima_dns_forward_state in lib-policy.sh; the VM is named from the
 # instances' ha.pid files. Lima's directory has an instance (colima,
 # colima-<profile>) for every VM ever created, so without one no VM can
-# forward and nothing is probed. lsof reads the kernel's socket table: it
-# opens no file and raised no privacy prompt (measured, 2026-12-06).
+# forward and nothing is probed; a directory that cannot be listed is "not
+# checked" (lima_instance_presence). lsof reads the kernel's socket table:
+# it opens no file and raised no privacy prompt (measured, 2026-12-06). The
+# CI runner's VM restarts through its autostart job when that job's plist
+# is there (the plist path the CI runner autostart section reads too).
 otel_lima_home="$HOME/.colima/_lima"
 otel_lima_override="$otel_lima_home/_config/override.yaml"
+otel_ci_autostart_plist="$HOME/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
 report_otel_backend_dns_forward() {
-  local inst found=0 service=0 judgment
-  for inst in "$otel_lima_home"/colima*; do
-    if [[ -d "$inst" ]]; then
-      found=1
-      break
-    fi
-  done
-  if [[ "$found" -eq 0 ]]; then
-    item "Lima override: no Colima VM on this host yet (no instance under $otel_lima_home), so none forwards its DNS port"
-    return 0
-  fi
+  local service=0 ci_plist="" domain="" judgment
+  case "$(lima_instance_presence "$otel_lima_home")" in
+    present) ;;
+    none)
+      item "Lima override: no Colima VM on this host yet (no instance under $otel_lima_home), so none forwards its DNS port"
+      return 0
+      ;;
+    *)
+      warn "Lima override not checked: $otel_lima_home is not a directory this user can list, so a Colima VM forwarding its DNS port 53 cannot be ruled out"
+      return 0
+      ;;
+  esac
   if ! command -v lsof >/dev/null 2>&1; then
     item "Lima override not checked: lsof not on PATH (macOS ships /usr/sbin/lsof)"
     return 0
   fi
   colima_login_service_registered && service=1
+  if [[ -f "$otel_ci_autostart_plist" ]]; then
+    ci_plist="$otel_ci_autostart_plist"
+    domain="gui/$(id -u)"
+  fi
   bounded_probe lsof -nP -Fpcn -iTCP -sTCP:LISTEN
   judgment="$(lima_dns_forward_state "$probe_rc" "$probe_lines")"
-  report_lima_dns_forward "$judgment" "$probe_rc" "$otel_lima_home" "$otel_lima_override" "$service" "$probe_deadline"
+  report_lima_dns_forward "$judgment" "$probe_rc" "$probe_deadline" "$otel_lima_home" "$otel_lima_override" "$service" "$ci_plist" "$domain"
 }
 # report_otel_backend_runtime — the runtime checks, run only when the
 # managed definition is present. Without docker or a daemon nothing else

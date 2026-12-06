@@ -1907,6 +1907,22 @@ ob_healthy
 ob_expect "Lima instance, nothing on port 53 -> ok" -- \
   "[ok] Lima override: no limactl process listens on this host's TCP port 53" \
   ! "Lima override not" "no Colima VM on this host yet"
+# A Lima directory this user cannot list -> not checked (warn), never "no
+# VM", and lsof not run (Codex review, PR #689). Root lists it anyway.
+chmod 000 "$ob_lima"
+if [[ -r "$ob_lima" ]]; then
+  ok "test skipped: otel backend unlistable Lima directory (this user reads a mode-000 directory)"
+else
+  ob_healthy
+  ob_expect "Lima directory that cannot be listed -> not checked" -- \
+    "[warn] Lima override not checked: $ob_lima is not a directory this user can list, so a Colima VM forwarding its DNS port 53 cannot be ruled out" \
+    ! "no Colima VM on this host yet" "[ok] Lima override"
+  if [[ -s "$ob_state/lsof-calls" ]]; then
+    fail "test failed: lsof must not run when the Lima directory cannot be listed"
+    status=1
+  fi
+fi
+chmod 755 "$ob_lima"
 rm -rf "$ob_home/.colima"
 # OB-14) work does not list the module -> not managed, whatever is on disk,
 #        and nothing probed.
