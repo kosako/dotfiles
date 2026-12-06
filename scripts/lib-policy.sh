@@ -202,10 +202,11 @@ shell_quote_safe() {
 # and byte that is not part of valid UTF-8 becomes `?`. Read byte by byte
 # under LC_ALL=C, so the result does not depend on the locale.
 # display_safe_into VAR VALUE — the same, into VAR without a subshell (the
-# report helpers call it for every line). Printable ASCII passes at once.
+# report helpers call it for every line). Printable ASCII passes at once: a
+# value made only of it, and each run of it inside any other value.
 display_safe_into() {
   local LC_ALL=C
-  local __ds_var="$1" s="$2" out="" i=0 n need j b c cp seq valid
+  local __ds_var="$1" s="$2" out="" i=0 n need j b c cp seq valid rest run
   if [[ "$s" != *[!\ -~]* ]]; then
     printf -v "$__ds_var" '%s' "$s"
     return 0
@@ -213,13 +214,18 @@ display_safe_into() {
   n=${#s}
   while ((i < n)); do
     c="${s:i:1}"
+    case "$c" in
+      [\ -~])
+        # A run of printable ASCII is copied as it is, in one step (#695).
+        rest="${s:i}"
+        run="${rest%%[!\ -~]*}"
+        out+="$run"
+        i=$((i + ${#run}))
+        continue
+        ;;
+    esac
     printf -v b '%d' "'$c"
     ((b < 0)) && b=$((b + 256))
-    if ((b >= 32 && b < 127)); then
-      out+="$c"
-      i=$((i + 1))
-      continue
-    fi
     if ((b >= 194 && b <= 223)); then
       need=1
       cp=$((b & 31))
@@ -963,6 +969,26 @@ profile_environment_kind() {
   p="$profile" yq '.profiles[strenv(p)].environmentKind // ""' "$PROFILES_FILE"
 }
 
+# The yq predicates of the shape checks below, each written once (#695). The
+# per-entry checks append one to the caller's yq path, building the same
+# text they always did, and the batched reads further down use the same
+# constants, so the two cannot drift apart. POLICY_PRED_BOOL is the type
+# check of a boolean value (the per-condition reads of validate-policy).
+# A value a batch carries on its one record line is LINE_SAFE: a !!str or
+# !!bool scalar without a control character, whose print is that one line
+# and equals its tostring (kind "scalar": a sequence or a map tagged !!str
+# prints as itself, while its tostring is empty). A map a batch looks into
+# with has(), and the document root of each batch, is PLAIN_MAP: a real
+# map whose keys are all strings (a merge key `<<` has the tag !!merge;
+# has() does not see what it merges, a traversal does).
+POLICY_PRED_STRING_LIST='((tag == "!!null") or ((tag == "!!seq") and (([.[] | select(tag != "!!str")] | length) == 0) and (([.[] | select(tag == "!!str") | select(test("^$|\\p{Cc}"))] | length) == 0)))'
+POLICY_PRED_NAME_MAP='((tag == "!!null") or ((tag == "!!map") and (([keys | .[] | select(tag != "!!str")] | length) == 0) and (([keys | .[] | select(tag == "!!str") | select(test("^$|\\p{Cc}"))] | length) == 0)))'
+POLICY_PRED_PLAIN_VALUES='(([.[] | select(tag == "!!str") | select(test("\\p{Cc}"))] | length) == 0)'
+POLICY_PRED_READ_SAFE='(([to_entries | .[] | ((.key | select(test("^$|\\s"))), (.value | select(tag == "!!str") | select(test("^\\s|\\s$"))))] | length) == 0)'
+POLICY_PRED_BOOL='((tag == "!!bool") and (. == true or . == false))'
+POLICY_PRED_LINE_SAFE='((kind == "scalar") and ((tag == "!!str") or (tag == "!!bool")) and ((tostring | test("\\p{Cc}")) | not))'
+POLICY_PRED_PLAIN_MAP='((tag == "!!map") and (([keys | .[] | select(tag != "!!str")] | length) == 0))'
+
 # Succeed when the node a yq path selects is absent / null or a sequence of
 # non-empty strings without control characters (#412, #422, #438).
 # profile_modules, module_paths and capability_allowed_values (#428)
@@ -978,7 +1004,7 @@ profile_environment_kind() {
 # strenv().
 yaml_string_list() {
   local shape
-  shape="$(yq "$1"' | ((tag == "!!null") or ((tag == "!!seq") and (([.[] | select(tag != "!!str")] | length) == 0) and (([.[] | select(tag == "!!str") | select(test("^$|\\p{Cc}"))] | length) == 0)))' "$2")" || return 2
+  shape="$(yq "$1 | $POLICY_PRED_STRING_LIST" "$2")" || return 2
   [[ "$shape" == "true" ]]
 }
 
@@ -992,7 +1018,7 @@ yaml_string_list() {
 # when yq cannot read the file. Args as yaml_string_list.
 yaml_name_map() {
   local shape
-  shape="$(yq "$1"' | ((tag == "!!null") or ((tag == "!!map") and (([keys | .[] | select(tag != "!!str")] | length) == 0) and (([keys | .[] | select(tag == "!!str") | select(test("^$|\\p{Cc}"))] | length) == 0)))' "$2")" || return 2
+  shape="$(yq "$1 | $POLICY_PRED_NAME_MAP" "$2")" || return 2
   [[ "$shape" == "true" ]]
 }
 
@@ -1004,7 +1030,7 @@ yaml_name_map() {
 # cannot read the file. Args as yaml_string_list.
 yaml_plain_string_values() {
   local shape
-  shape="$(yq "$1"' | (([.[] | select(tag == "!!str") | select(test("\\p{Cc}"))] | length) == 0)' "$2")" || return 2
+  shape="$(yq "$1 | $POLICY_PRED_PLAIN_VALUES" "$2")" || return 2
   [[ "$shape" == "true" ]]
 }
 
@@ -1023,29 +1049,597 @@ yaml_plain_string_values() {
 # yaml_string_list.
 yaml_read_safe_entries() {
   local shape
-  shape="$(yq "$1"' | (([to_entries | .[] | ((.key | select(test("^$|\\s"))), (.value | select(tag == "!!str") | select(test("^\\s|\\s$"))))] | length) == 0)' "$2")" || return 2
+  shape="$(yq "$1 | $POLICY_PRED_READ_SAFE" "$2")" || return 2
   [[ "$shape" == "true" ]]
 }
 
+# ---- Batched policy reads (#695) ----
+# validate-policy, doctor and preflight read the policy entries one yq
+# process at a time: about 370 processes for one run of validate-policy,
+# about 540 for one of doctor, each costing 10-15 ms to start on macOS.
+# The three expressions below read every module, every capability, or one
+# profile in a single yq process, and the loaders after them keep what it
+# prints in shell variables (the memo; never a temp file, #329), which the
+# readers further down answer from. Only where a value is read changes:
+# every check, message and exit path of the callers stays as it was.
+#
+# An entry is "fast" only when every shape check the callers make of it
+# passes, its values are LINE_SAFE, its file's document root is a
+# PLAIN_MAP, and (a module) no key of its requires looks up another key
+# too. Anything else (an alias, a merge key, a custom tag, a block value,
+# a control character, a missing child of a map that is not plain, an
+# undefined profile) is "slow": the memo does not hold it, and its reader
+# runs its own yq, the same expression as before byte for byte, so a
+# failing entry takes exactly the path, and prints exactly the
+# diagnostics, it did before.
+#
+# The expressions need yq 4.54.1 or later: if / elif / else / end came in
+# that release. With an older v4 every batch fails, the memo stays empty
+# and every entry is read per entry, with the same results, only no faster
+# (CI pins 4.54.1; on an older yq the suites' memo and yq-count cases fail
+# on CI and are skipped elsewhere with an [info] line naming the version,
+# yq_batch_ready in test-lib.sh).
+#
+# yq 4 behaviours the expressions are written around (checked on v4.54.1):
+# a value derived from a traversal of a missing key prints at the top
+# level but is lost or read as false once composed (in if, and, +, as), so
+# an optional child is looked at only behind has() on a PLAIN_MAP, and an
+# absent child is given the constant its per-entry read prints; a comma
+# binds looser than a pipe (the opposite of jq), so the bodies after
+# `X as $v |` are in parentheses; there is no `empty`; the same variable
+# twice in a comma prints once, so every record line is a fresh string; a
+# key looked up from a variable (.[$k]) is a glob, `*` and `?` matching
+# any characters, so it can give the values of other keys too (a requires
+# key that does makes its module slow; a name that does gives its record
+# twice, which the loader refuses); a merge key at the document root makes
+# yq warn on stderr at every read from the root, which the per-entry reads
+# of a slow entry print as before. The names come in through strenv(),
+# never into the expression.
+#
+# Each batch prints one record per name, in the order given, then END. A
+# fast value holds no control character, so a tab and a newline separate
+# the fields and the lines safely:
+#   modules       M<TAB>name<TAB>fast|slow; for a fast module P<TAB>path
+#                 per path and E<TAB>true|false<TAB>key value per requires
+#                 condition (the boolean verdict, then module_requires' line)
+#   capabilities  C<TAB>name<TAB>fast<TAB>implemented<TAB>type, then
+#                 V<TAB>value per allowed value; or C<TAB>name<TAB>slow
+#   one profile   R<TAB>fast|slow; S<TAB>shape of modules, L<TAB>module per
+#                 module, N<TAB>shape of the capability keys, and when N is
+#                 true Q<TAB>shape of the capability values and A<TAB>key
+#                 per key (duplicates kept); then per name
+#                 V<TAB>name<TAB>state<TAB>bool<TAB>value, state 1 for a
+#                 LINE_SAFE value, 0 for an absent one (the per-entry read
+#                 prints nothing), x for one read per entry
+POLICY_BATCH_MODULES_EXPR='((. as $doc
+  | (strenv(POLICY_BATCH_NAMES) | split("\n") | .[] | select(. != "")) as $m
+  | ($doc | .modules | has($m)) as $there
+  | if (($doc | '"$POLICY_PRED_PLAIN_MAP"') and $there and (($doc | .modules[$m]) | '"$POLICY_PRED_PLAIN_MAP"')) then
+      (($doc | .modules[$m]) as $mod
+      | (if ($mod | has("paths")) then ($mod | .paths | '"$POLICY_PRED_STRING_LIST"') else true end) as $paths_ok
+      | (if ($mod | has("requires")) then
+          ($mod | .requires | (if (tag == "!!null") then true
+            elif ('"$POLICY_PRED_PLAIN_MAP"' and '"$POLICY_PRED_NAME_MAP"' and '"$POLICY_PRED_PLAIN_VALUES"' and '"$POLICY_PRED_READ_SAFE"') then
+              (. as $r | ([to_entries | .[] | .key as $k | select((((.value | tag) != "!!str") and ((.value | tag) != "!!bool")) or ((.key + " " + (.value | tostring)) | test("\\p{Cc}")) or (([$r | .[$k]] | length) != 1))] | length) == 0)
+            else false end))
+        else true end) as $req_ok
+      | if ($paths_ok and $req_ok) then
+          ("M\t" + $m + "\tfast"),
+          ($mod | .paths | .[]? | "P\t" + .),
+          ($mod | .requires | select(tag == "!!map") | . as $req | to_entries | .[] | .key as $k
+            | "E\t" + (($req | .[$k] | '"$POLICY_PRED_BOOL"') | tostring) + "\t" + .key + " " + (.value | tostring))
+        else ("M\t" + $m + "\tslow") end)
+    else ("M\t" + $m + "\tslow") end
+  ), "END")'
+
+POLICY_BATCH_CAPS_EXPR='((. as $doc
+  | (strenv(POLICY_BATCH_NAMES) | split("\n") | .[] | select(. != "")) as $c
+  | ($doc | .capabilities | has($c)) as $there
+  | if (($doc | '"$POLICY_PRED_PLAIN_MAP"') and $there and (($doc | .capabilities[$c]) | '"$POLICY_PRED_PLAIN_MAP"')) then
+      (($doc | .capabilities[$c]) as $cap
+      | if ((if ($cap | has("values")) then ($cap | .values | '"$POLICY_PRED_STRING_LIST"') else true end)
+            and ($cap | has("implemented")) and ($cap | .implemented | '"$POLICY_PRED_BOOL"')
+            and ($cap | has("type")) and ($cap | .type | ((tag == "!!str") and ((test("\\p{Cc}")) | not)))) then
+          ("C\t" + $c + "\tfast\t" + ($cap | .implemented | tostring) + "\t" + ($cap | .type)),
+          ($cap | .values | .[]? | "V\t" + .)
+        else ("C\t" + $c + "\tslow") end)
+    else ("C\t" + $c + "\tslow") end
+  ), "END")'
+
+POLICY_BATCH_PROFILE_EXPR='((. as $doc
+  | strenv(POLICY_BATCH_PROFILE) as $p
+  | if (($doc | '"$POLICY_PRED_PLAIN_MAP"') and ($doc | .profiles | '"$POLICY_PRED_PLAIN_MAP"') and ($doc | .profiles | has($p)) and (($doc | .profiles[$p]) | '"$POLICY_PRED_PLAIN_MAP"')) then
+      (($doc | .profiles[$p]) as $prof
+      | ("R\tfast",
+        (if ($prof | has("modules")) then
+           ($prof | .modules | (("S\t" + ('"$POLICY_PRED_STRING_LIST"' | tostring)), (select('"$POLICY_PRED_STRING_LIST"') | .[]? | "L\t" + .)))
+         else "S\ttrue" end),
+        (if ($prof | has("capabilities")) then
+           ($prof | .capabilities
+             | (("N\t" + ('"$POLICY_PRED_NAME_MAP"' | tostring)),
+                (select('"$POLICY_PRED_NAME_MAP"') | (("Q\t" + ('"$POLICY_PRED_PLAIN_VALUES"' | tostring)), ((. // {}) | keys | .[] | "A\t" + .)))))
+         else ("N\ttrue", "Q\ttrue") end),
+        ((strenv(POLICY_BATCH_NAMES) | split("\n") | .[] | select(. != "")) as $c
+          | if ($prof | has("capabilities")) then
+              ($prof | .capabilities
+                | if (tag == "!!null") then "V\t" + $c + "\t0\tfalse\t"
+                  elif '"$POLICY_PRED_PLAIN_MAP"' then
+                    (if has($c) then
+                       (.[$c] | if '"$POLICY_PRED_LINE_SAFE"' then
+                          "V\t" + $c + "\t1\t" + ('"$POLICY_PRED_BOOL"' | tostring) + "\t" + tostring
+                        else "V\t" + $c + "\tx\t\t" end)
+                     else "V\t" + $c + "\t0\tfalse\t" end)
+                  else "V\t" + $c + "\tx\t\t" end)
+            else "V\t" + $c + "\t0\tfalse\t" end)))
+    else "R\tslow" end
+  ), "END")'
+
+# The memo: indexed arrays only (bash 3.2 has no associative ones). Each
+# family keeps the file it was read from, and the profile memo the profile:
+# a reader answers from it only for that same file (and profile), and reads
+# yq as before for anything else. Filled only by the loaders, called in the
+# shell that does the lookups (most lookups run in a command substitution,
+# where a fill would be lost with the subshell), and only from an output
+# that parsed whole. With the memo empty every reader is what it was.
+POLICY_MEMO_I=0
+POLICY_MEMO_MOD_FILE=""
+POLICY_MEMO_MOD_NAMES=()
+POLICY_MEMO_MOD_PATHS=()
+POLICY_MEMO_MOD_REQ=()
+POLICY_MEMO_MOD_REQBOOL=()
+POLICY_MEMO_CAP_FILE=""
+POLICY_MEMO_CAP_NAMES=()
+POLICY_MEMO_CAP_IMPL=()
+POLICY_MEMO_CAP_TYPE=()
+POLICY_MEMO_CAP_VALUES=()
+POLICY_MEMO_PROFILE=""
+POLICY_MEMO_PROFILE_FILE=""
+POLICY_MEMO_PROFILE_SET=0
+POLICY_MEMO_P_MODS_SHAPE=""
+POLICY_MEMO_P_MODS=""
+POLICY_MEMO_P_CAPS_SHAPE=""
+POLICY_MEMO_P_CAPVALS_SHAPE=""
+POLICY_MEMO_P_CAPKEYS=""
+POLICY_MEMO_PV_NAMES=()
+POLICY_MEMO_PV_STATE=()
+POLICY_MEMO_PV_BOOL=()
+POLICY_MEMO_PV_VALUE=()
+
+# policy_next_name — move the first non-empty line of the caller's
+# __pn_rest into __pn_name; 1 when none is left. The loaders walk the names
+# they passed to yq with it, so each record must name the next one.
+policy_next_name() {
+  while [[ -n "$__pn_rest" ]]; do
+    if [[ "$__pn_rest" == *$'\n'* ]]; then
+      __pn_name="${__pn_rest%%$'\n'*}"
+      __pn_rest="${__pn_rest#*$'\n'}"
+    else
+      __pn_name="$__pn_rest"
+      __pn_rest=""
+    fi
+    [[ -n "$__pn_name" ]] && return 0
+  done
+  return 1
+}
+
+# policy_record_fields LINE N — whether LINE has exactly N tab-separated
+# fields, as many as its kind of record has: a record with a field missing
+# or one too many does not parse (no field holds a tab, see above).
+policy_record_fields() {
+  local tabs="${1//[!$'\t']/}"
+  [[ "${#tabs}" -eq $(($2 - 1)) ]]
+}
+
+# policy_memo_load_modules NAMES — one yq process for every module in NAMES
+# (one per line, as known_modules lists them). The memo is filled, with
+# the fast modules only, when the whole output parses: yq exits 0, every
+# line is a known record with its number of fields, each M record names
+# the next name, P and E lines follow a fast M only, END comes last, and
+# no name is left over. Anything else keeps no memo (every read then goes
+# to yq per entry). Never fails.
+policy_memo_load_modules() {
+  local out line rest name kind cur=-1 ok=1 end=0 __pn_rest="$1" __pn_name
+  local -a mod_names=() mod_paths=() mod_req=() mod_reqbool=()
+  POLICY_MEMO_MOD_FILE=""
+  POLICY_MEMO_MOD_NAMES=()
+  POLICY_MEMO_MOD_PATHS=()
+  POLICY_MEMO_MOD_REQ=()
+  POLICY_MEMO_MOD_REQBOOL=()
+  out="$(POLICY_BATCH_NAMES="$1" yq "$POLICY_BATCH_MODULES_EXPR" "$MODULES_FILE" 2>/dev/null)" || return 0
+  while IFS= read -r line; do
+    if ((end)); then
+      ok=0
+      break
+    fi
+    case "$line" in
+      END) end=1 ;;
+      M$'\t'*)
+        policy_record_fields "$line" 3 || { ok=0; break; }
+        rest="${line#M$'\t'}"
+        name="${rest%%$'\t'*}"
+        kind="${rest#*$'\t'}"
+        if ! policy_next_name || [[ "$__pn_name" != "$name" ]]; then
+          ok=0
+          break
+        fi
+        case "$kind" in
+          fast)
+            cur=${#mod_names[@]}
+            mod_names[cur]="$name"
+            mod_paths[cur]=""
+            mod_req[cur]=""
+            mod_reqbool[cur]=""
+            ;;
+          slow) cur=-1 ;;
+          *)
+            ok=0
+            break
+            ;;
+        esac
+        ;;
+      P$'\t'*)
+        ((cur >= 0)) || { ok=0; break; }
+        policy_record_fields "$line" 2 || { ok=0; break; }
+        mod_paths[cur]+="${line#P$'\t'}"$'\n'
+        ;;
+      E$'\t'*)
+        ((cur >= 0)) || { ok=0; break; }
+        policy_record_fields "$line" 3 || { ok=0; break; }
+        rest="${line#E$'\t'}"
+        case "$rest" in
+          true$'\t'* | false$'\t'*) ;;
+          *)
+            ok=0
+            break
+            ;;
+        esac
+        mod_reqbool[cur]+="${rest%%$'\t'*}"$'\n'
+        mod_req[cur]+="${rest#*$'\t'}"$'\n'
+        ;;
+      *)
+        ok=0
+        break
+        ;;
+    esac
+  done <<< "$out"
+  ((ok && end)) || return 0
+  # A name without a record.
+  policy_next_name && return 0
+  # bash 3.2 calls an empty "${a[@]}" unbound under set -u.
+  if ((${#mod_names[@]} > 0)); then
+    POLICY_MEMO_MOD_NAMES=("${mod_names[@]}")
+    POLICY_MEMO_MOD_PATHS=("${mod_paths[@]}")
+    POLICY_MEMO_MOD_REQ=("${mod_req[@]}")
+    POLICY_MEMO_MOD_REQBOOL=("${mod_reqbool[@]}")
+  fi
+  POLICY_MEMO_MOD_FILE="$MODULES_FILE"
+  return 0
+}
+
+# policy_memo_mod_index MODULE — POLICY_MEMO_I = MODULE's slot in the memo;
+# 1 when the memo does not hold MODULE of this MODULES_FILE.
+policy_memo_mod_index() {
+  local i n=${#POLICY_MEMO_MOD_NAMES[@]}
+  [[ "$n" -gt 0 && "$POLICY_MEMO_MOD_FILE" == "$MODULES_FILE" ]] || return 1
+  for ((i = 0; i < n; i++)); do
+    if [[ "${POLICY_MEMO_MOD_NAMES[i]}" == "$1" ]]; then
+      POLICY_MEMO_I=$i
+      return 0
+    fi
+  done
+  return 1
+}
+
+# policy_memo_load_caps NAMES — the same for every capability in NAMES:
+# each C record names the next name, a fast one (5 fields; a slow one has
+# 3) carries true / false, and V lines follow a fast C only. Never fails.
+policy_memo_load_caps() {
+  local out line rest name kind f2 f3 cur=-1 ok=1 end=0 __pn_rest="$1" __pn_name
+  local -a cap_names=() cap_impl=() cap_type=() cap_values=()
+  POLICY_MEMO_CAP_FILE=""
+  POLICY_MEMO_CAP_NAMES=()
+  POLICY_MEMO_CAP_IMPL=()
+  POLICY_MEMO_CAP_TYPE=()
+  POLICY_MEMO_CAP_VALUES=()
+  out="$(POLICY_BATCH_NAMES="$1" yq "$POLICY_BATCH_CAPS_EXPR" "$CAPABILITIES_FILE" 2>/dev/null)" || return 0
+  while IFS= read -r line; do
+    if ((end)); then
+      ok=0
+      break
+    fi
+    case "$line" in
+      END) end=1 ;;
+      C$'\t'*)
+        rest="${line#C$'\t'}"
+        name="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        kind="${rest%%$'\t'*}"
+        if ! policy_next_name || [[ "$__pn_name" != "$name" ]]; then
+          ok=0
+          break
+        fi
+        case "$kind" in
+          fast)
+            policy_record_fields "$line" 5 || { ok=0; break; }
+            rest="${rest#fast$'\t'}"
+            f2="${rest%%$'\t'*}"
+            f3="${rest#*$'\t'}"
+            case "$f2" in
+              true | false) ;;
+              *)
+                ok=0
+                break
+                ;;
+            esac
+            cur=${#cap_names[@]}
+            cap_names[cur]="$name"
+            cap_impl[cur]="$f2"
+            cap_type[cur]="$f3"
+            cap_values[cur]=""
+            ;;
+          slow)
+            policy_record_fields "$line" 3 || { ok=0; break; }
+            cur=-1
+            ;;
+          *)
+            ok=0
+            break
+            ;;
+        esac
+        ;;
+      V$'\t'*)
+        ((cur >= 0)) || { ok=0; break; }
+        policy_record_fields "$line" 2 || { ok=0; break; }
+        cap_values[cur]+="${line#V$'\t'}"$'\n'
+        ;;
+      *)
+        ok=0
+        break
+        ;;
+    esac
+  done <<< "$out"
+  ((ok && end)) || return 0
+  policy_next_name && return 0
+  if ((${#cap_names[@]} > 0)); then
+    POLICY_MEMO_CAP_NAMES=("${cap_names[@]}")
+    POLICY_MEMO_CAP_IMPL=("${cap_impl[@]}")
+    POLICY_MEMO_CAP_TYPE=("${cap_type[@]}")
+    POLICY_MEMO_CAP_VALUES=("${cap_values[@]}")
+  fi
+  POLICY_MEMO_CAP_FILE="$CAPABILITIES_FILE"
+  return 0
+}
+
+# policy_memo_cap_index CAPABILITY — as policy_memo_mod_index.
+policy_memo_cap_index() {
+  local i n=${#POLICY_MEMO_CAP_NAMES[@]}
+  [[ "$n" -gt 0 && "$POLICY_MEMO_CAP_FILE" == "$CAPABILITIES_FILE" ]] || return 1
+  for ((i = 0; i < n; i++)); do
+    if [[ "${POLICY_MEMO_CAP_NAMES[i]}" == "$1" ]]; then
+      POLICY_MEMO_I=$i
+      return 0
+    fi
+  done
+  return 1
+}
+
+# policy_memo_load_profile PROFILE NAMES — one yq process for PROFILE's
+# shapes and listings, and the value of every capability in NAMES. It
+# replaces the profile memo (one profile at a time) when the output parses
+# whole as above, with R fast exactly once, both S and N, Q whenever N is
+# true, each V record (5 fields) naming the next name, and its state and
+# bool one of 0 false, 1 true, 1 false or x with none. R slow keeps no
+# memo. Never fails.
+policy_memo_load_profile() {
+  local profile="$1" out line rest f1 f2 f3 ok=1 end=0 seen_r=0 __pn_rest="$2" __pn_name
+  local mods_shape="" mods="" caps_shape="" capvals_shape="" capkeys=""
+  local -a vn=() vs=() vb=() vv=()
+  POLICY_MEMO_PROFILE_SET=0
+  POLICY_MEMO_PROFILE=""
+  POLICY_MEMO_PROFILE_FILE=""
+  out="$(POLICY_BATCH_PROFILE="$profile" POLICY_BATCH_NAMES="$2" yq "$POLICY_BATCH_PROFILE_EXPR" "$PROFILES_FILE" 2>/dev/null)" || return 0
+  while IFS= read -r line; do
+    if ((end)); then
+      ok=0
+      break
+    fi
+    case "$line" in
+      END) end=1 ;;
+      R$'\t'fast)
+        ((seen_r == 0)) || { ok=0; break; }
+        seen_r=1
+        ;;
+      R$'\t'slow) return 0 ;;
+      S$'\t'true) mods_shape=0 ;;
+      S$'\t'false) mods_shape=1 ;;
+      L$'\t'*)
+        policy_record_fields "$line" 2 || { ok=0; break; }
+        mods+="${line#L$'\t'}"$'\n'
+        ;;
+      N$'\t'true) caps_shape=0 ;;
+      N$'\t'false) caps_shape=1 ;;
+      Q$'\t'true) capvals_shape=0 ;;
+      Q$'\t'false) capvals_shape=1 ;;
+      A$'\t'*)
+        policy_record_fields "$line" 2 || { ok=0; break; }
+        capkeys+="${line#A$'\t'}"$'\n'
+        ;;
+      V$'\t'*)
+        policy_record_fields "$line" 5 || { ok=0; break; }
+        rest="${line#V$'\t'}"
+        f1="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        if ! policy_next_name || [[ "$__pn_name" != "$f1" ]]; then
+          ok=0
+          break
+        fi
+        f2="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        f3="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        case "$f2:$f3" in
+          0:false | 1:true | 1:false | x:) ;;
+          *)
+            ok=0
+            break
+            ;;
+        esac
+        vn+=("$f1")
+        vs+=("$f2")
+        vb+=("$f3")
+        vv+=("$rest")
+        ;;
+      *)
+        ok=0
+        break
+        ;;
+    esac
+  done <<< "$out"
+  ((ok && end && seen_r)) || return 0
+  [[ -n "$mods_shape" && -n "$caps_shape" ]] || return 0
+  [[ "$caps_shape" != 0 || -n "$capvals_shape" ]] || return 0
+  policy_next_name && return 0
+  POLICY_MEMO_P_MODS_SHAPE="$mods_shape"
+  POLICY_MEMO_P_MODS="$mods"
+  POLICY_MEMO_P_CAPS_SHAPE="$caps_shape"
+  POLICY_MEMO_P_CAPVALS_SHAPE="$capvals_shape"
+  POLICY_MEMO_P_CAPKEYS="$capkeys"
+  POLICY_MEMO_PV_NAMES=()
+  POLICY_MEMO_PV_STATE=()
+  POLICY_MEMO_PV_BOOL=()
+  POLICY_MEMO_PV_VALUE=()
+  if ((${#vn[@]} > 0)); then
+    POLICY_MEMO_PV_NAMES=("${vn[@]}")
+    POLICY_MEMO_PV_STATE=("${vs[@]}")
+    POLICY_MEMO_PV_BOOL=("${vb[@]}")
+    POLICY_MEMO_PV_VALUE=("${vv[@]}")
+  fi
+  POLICY_MEMO_PROFILE="$profile"
+  POLICY_MEMO_PROFILE_FILE="$PROFILES_FILE"
+  POLICY_MEMO_PROFILE_SET=1
+  return 0
+}
+
+# policy_memo_profile_is PROFILE — whether the profile memo holds PROFILE
+# of this PROFILES_FILE.
+policy_memo_profile_is() {
+  [[ "$POLICY_MEMO_PROFILE_SET" == 1 && "$POLICY_MEMO_PROFILE" == "$1" \
+    && "$POLICY_MEMO_PROFILE_FILE" == "$PROFILES_FILE" ]]
+}
+
+# policy_memo_pv_index PROFILE CAPABILITY — POLICY_MEMO_I = the slot of
+# CAPABILITY's value in PROFILE when the memo holds it as state 0 or 1; 1
+# otherwise (a value of state x is read per entry).
+policy_memo_pv_index() {
+  local i n
+  policy_memo_profile_is "$1" || return 1
+  n=${#POLICY_MEMO_PV_NAMES[@]}
+  for ((i = 0; i < n; i++)); do
+    if [[ "${POLICY_MEMO_PV_NAMES[i]}" == "$2" ]]; then
+      [[ "${POLICY_MEMO_PV_STATE[i]}" != x ]] || return 1
+      POLICY_MEMO_I=$i
+      return 0
+    fi
+  done
+  return 1
+}
+
+# policy_memo_preload PROFILE — for doctor and preflight, right after their
+# policy gate passed: the modules memo and PROFILE's memo, which every
+# module_active_for_profile and capability_value lookup of theirs reads
+# (4 yq processes in place of about 170). Never fails; what it does not
+# fill is read per entry as before.
+policy_memo_preload() {
+  local mods caps
+  mods="$(known_modules 2>/dev/null)" || mods=""
+  caps="$(known_capabilities 2>/dev/null)" || caps=""
+  [[ -z "$mods" ]] || policy_memo_load_modules "$mods"
+  [[ -z "$caps" ]] || policy_memo_load_profile "$1" "$caps"
+  return 0
+}
+
+# The readers below answer from the memo (the batched reads above) when it
+# holds the entry, printing exactly the bytes their yq would print, and
+# read yq per entry as before when it does not. A listing is served with
+# printf '%s' (each of its lines already ends in a newline): a here-string
+# would add an empty last line, which capability_value_is_allowed would
+# take for an allowed empty value. The *_shape and *_is_bool helpers return
+# what validate-policy's per-entry checks return: a module's or a
+# capability's shape is 0 at once when the memo holds it (only an entry
+# whose shapes passed is held), a profile's shapes come as the batch read
+# them, and an *_is_bool answers from the memo only a passing verdict.
 profile_modules() {
   local profile="$1"
+  if policy_memo_profile_is "$profile" && [[ "$POLICY_MEMO_P_MODS_SHAPE" == 0 ]]; then
+    printf '%s' "$POLICY_MEMO_P_MODS"
+    return 0
+  fi
   p="$profile" yq '.profiles[strenv(p)].modules[]?' "$PROFILES_FILE"
+}
+
+# profile_modules_shape PROFILE — yaml_string_list of PROFILE's modules.
+profile_modules_shape() {
+  if policy_memo_profile_is "$1"; then
+    return "$POLICY_MEMO_P_MODS_SHAPE"
+  fi
+  p="$1" yaml_string_list '.profiles[strenv(p)].modules' "$PROFILES_FILE"
 }
 
 profile_capabilities() {
   local profile="$1"
+  if policy_memo_profile_is "$profile" && [[ "$POLICY_MEMO_P_CAPS_SHAPE" == 0 ]]; then
+    printf '%s' "$POLICY_MEMO_P_CAPKEYS"
+    return 0
+  fi
   # // {} guards an absent capabilities map; duplicate keys are kept in
   # the output so callers can detect them with `sort | uniq -d`.
   p="$profile" yq '.profiles[strenv(p)].capabilities // {} | keys | .[]' "$PROFILES_FILE"
 }
 
+# profile_capabilities_shape PROFILE — yaml_name_map of PROFILE's
+# capabilities.
+profile_capabilities_shape() {
+  if policy_memo_profile_is "$1"; then
+    return "$POLICY_MEMO_P_CAPS_SHAPE"
+  fi
+  p="$1" yaml_name_map '.profiles[strenv(p)].capabilities' "$PROFILES_FILE"
+}
+
+# profile_capability_values_shape PROFILE — yaml_plain_string_values of
+# PROFILE's capabilities (validate-policy asks once their keys passed).
+profile_capability_values_shape() {
+  if policy_memo_profile_is "$1" && [[ "$POLICY_MEMO_P_CAPS_SHAPE" == 0 ]]; then
+    return "$POLICY_MEMO_P_CAPVALS_SHAPE"
+  fi
+  p="$1" yaml_plain_string_values '.profiles[strenv(p)].capabilities' "$PROFILES_FILE"
+}
+
 capability_value() {
   local profile="$1"
   local capability="$2"
+  # State 0 is an absent key: the read below prints nothing for it.
+  if policy_memo_pv_index "$profile" "$capability"; then
+    if [[ "${POLICY_MEMO_PV_STATE[POLICY_MEMO_I]}" == 1 ]]; then
+      printf '%s\n' "${POLICY_MEMO_PV_VALUE[POLICY_MEMO_I]}"
+    fi
+    return 0
+  fi
   # select(has()) yields nothing when the key is absent while keeping a
   # literal false value; a bare `// ""` would collapse false into "".
   p="$profile" c="$capability" \
     yq '.profiles[strenv(p)].capabilities // {} | select(has(strenv(c))) | .[strenv(c)]' "$PROFILES_FILE"
+}
+
+# profile_capability_is_bool PROFILE CAPABILITY — whether the value is the
+# YAML boolean true or false (validate-policy's type check of a boolean
+# capability). Only a passing verdict is answered from the memo, as in
+# module_requires_is_bool. Not a gate read: the runtime gates keep
+# profile_capability_bool below, which never reads the memo.
+profile_capability_is_bool() {
+  if policy_memo_pv_index "$1" "$2" && [[ "${POLICY_MEMO_PV_BOOL[POLICY_MEMO_I]}" == true ]]; then
+    return 0
+  fi
+  p="$1" c="$2" yq -e ".profiles[strenv(p)].capabilities[strenv(c)] | $POLICY_PRED_BOOL" "$PROFILES_FILE" >/dev/null
 }
 
 # Runtime permission gates do not necessarily run validate-policy first.
@@ -1078,7 +1672,17 @@ known_modules() {
 
 module_paths() {
   local module="$1"
+  if policy_memo_mod_index "$module"; then
+    printf '%s' "${POLICY_MEMO_MOD_PATHS[POLICY_MEMO_I]}"
+    return 0
+  fi
   m="$module" yq '.modules[strenv(m)].paths[]?' "$MODULES_FILE"
+}
+
+# module_paths_shape MODULE — yaml_string_list of MODULE's paths.
+module_paths_shape() {
+  policy_memo_mod_index "$1" && return 0
+  m="$1" yaml_string_list '.modules[strenv(m)].paths' "$MODULES_FILE"
 }
 
 # Print "capability value" pairs from a module requires: section.
@@ -1086,6 +1690,12 @@ module_paths() {
 # (#428, #430).
 module_requires() {
   local module="$1" requires_type
+  # The memo holds only a module whose requires is absent, null or a map
+  # that passed the checks, so it has no failure to report.
+  if policy_memo_mod_index "$module"; then
+    printf '%s' "${POLICY_MEMO_MOD_REQ[POLICY_MEMO_I]}"
+    return 0
+  fi
   # Only absence/null means no conditions. `// {}` would also accept false.
   requires_type="$(m="$module" yq '.modules[strenv(m)].requires | tag' "$MODULES_FILE")" || return 1
   case "$requires_type" in
@@ -1098,6 +1708,54 @@ module_requires() {
   esac
   m="$module" \
     yq '.modules[strenv(m)].requires | to_entries | .[] | .key + " " + (.value | tostring)' "$MODULES_FILE"
+}
+
+# module_requires_shape MODULE — yaml_name_map, then (when that passed)
+# yaml_plain_string_values, of MODULE's requires; the first that fails
+# gives the return code.
+module_requires_shape() {
+  local rc=0
+  policy_memo_mod_index "$1" && return 0
+  m="$1" yaml_name_map '.modules[strenv(m)].requires' "$MODULES_FILE" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    m="$1" yaml_plain_string_values '.modules[strenv(m)].requires' "$MODULES_FILE" || rc=$?
+  fi
+  return "$rc"
+}
+
+# module_requires_padding MODULE — yaml_read_safe_entries of MODULE's
+# requires.
+module_requires_padding() {
+  policy_memo_mod_index "$1" && return 0
+  m="$1" yaml_read_safe_entries '.modules[strenv(m)].requires' "$MODULES_FILE"
+}
+
+# module_requires_is_bool MODULE CAPABILITY — whether MODULE requires
+# CAPABILITY as the YAML boolean true or false. The memo keeps a verdict
+# next to each module_requires line; the key of a line the memo holds has
+# no whitespace (its requires passed yaml_read_safe_entries), so the line
+# up to its first space is the key. Only a passing verdict is answered
+# from the memo: a failing one is read again, so `yq -e` writes its
+# "no matches found" line to stderr as it always did. The walk takes whole
+# lines only (each ends in a newline), so a line without one ends it and
+# yq answers.
+module_requires_is_bool() {
+  local lines verdicts line verdict
+  if policy_memo_mod_index "$1"; then
+    lines="${POLICY_MEMO_MOD_REQ[POLICY_MEMO_I]}"
+    verdicts="${POLICY_MEMO_MOD_REQBOOL[POLICY_MEMO_I]}"
+    while [[ "$lines" == *$'\n'* && "$verdicts" == *$'\n'* ]]; do
+      line="${lines%%$'\n'*}"
+      lines="${lines#*$'\n'}"
+      verdict="${verdicts%%$'\n'*}"
+      verdicts="${verdicts#*$'\n'}"
+      if [[ "${line%% *}" == "$2" ]]; then
+        [[ "$verdict" != true ]] || return 0
+        break
+      fi
+    done
+  fi
+  m="$1" c="$2" yq -e ".modules[strenv(m)].requires[strenv(c)] | $POLICY_PRED_BOOL" "$MODULES_FILE" >/dev/null
 }
 
 # A module's paths are managed for a profile when the profile lists the
@@ -1129,13 +1787,27 @@ known_capabilities() {
 
 capability_type() {
   local capability="$1"
+  if policy_memo_cap_index "$capability"; then
+    printf '%s\n' "${POLICY_MEMO_CAP_TYPE[POLICY_MEMO_I]}"
+    return 0
+  fi
   # type is always a string, so // "" only fires on absence.
   c="$capability" yq '.capabilities[strenv(c)].type // ""' "$CAPABILITIES_FILE"
 }
 
 capability_allowed_values() {
   local capability="$1"
+  if policy_memo_cap_index "$capability"; then
+    printf '%s' "${POLICY_MEMO_CAP_VALUES[POLICY_MEMO_I]}"
+    return 0
+  fi
   c="$capability" yq '.capabilities[strenv(c)].values[]?' "$CAPABILITIES_FILE"
+}
+
+# capability_values_shape CAPABILITY — yaml_string_list of its values.
+capability_values_shape() {
+  policy_memo_cap_index "$1" && return 0
+  c="$1" yaml_string_list '.capabilities[strenv(c)].values' "$CAPABILITIES_FILE"
 }
 
 # The capability's implemented flag (#151): "true" / "false", or "null" when
@@ -1144,7 +1816,19 @@ capability_allowed_values() {
 # falsy, so `implemented: false` would read as absent.
 capability_implemented() {
   local capability="$1"
+  if policy_memo_cap_index "$capability"; then
+    printf '%s\n' "${POLICY_MEMO_CAP_IMPL[POLICY_MEMO_I]}"
+    return 0
+  fi
   c="$capability" yq '.capabilities[strenv(c)].implemented | tostring' "$CAPABILITIES_FILE"
+}
+
+# capability_implemented_is_bool CAPABILITY — whether implemented is the
+# YAML boolean true or false (the memo holds only a capability whose flag
+# is, so its verdict passes).
+capability_implemented_is_bool() {
+  policy_memo_cap_index "$1" && return 0
+  c="$1" yq -e ".capabilities[strenv(c)].implemented | $POLICY_PRED_BOOL" "$CAPABILITIES_FILE" >/dev/null
 }
 
 capability_value_is_allowed() {

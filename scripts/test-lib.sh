@@ -243,6 +243,45 @@ ci_gate() {
   fi
 }
 
+# yq_batch_ready — whether the yq on PATH is 4.54.1 or later, which the
+# batched policy reads of lib-policy.sh need (if / elif / else / end, #695).
+# An older v4 reads every entry per entry with the same results, so the
+# cases that check the memo or bound the yq count do not hold there: they
+# gate on `gate="$(ci_gate yq_batch_ready)"` (CI pins 4.54.1) and name the
+# version (yq_version_text) in the skip or fail line. test-policy.sh checks
+# the comparison.
+yq_batch_ready() {
+  local version major minor patch
+  version="$(yq --version 2>/dev/null)" || return 1
+  version="${version##*version }"
+  version="${version#v}"
+  [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[2]}))
+  patch=$((10#${BASH_REMATCH[3]}))
+  ((major > 4 || (major == 4 && (minor > 54 || (minor == 54 && patch >= 1)))))
+}
+yq_version_text() {
+  local version
+  version="$(yq --version 2>/dev/null)" || version=""
+  version="${version##*version }"
+  display_safe "${version:-unknown}"
+}
+
+# write_count_yq DIR — DIR/yq runs the yq PATH finds now (call it before DIR
+# is on PATH), after adding a byte to the file $YQ_CALLS when that is set;
+# with YQ_BATCH_OFF=1 it fails every batched policy read (an argument
+# holding POLICY_BATCH, lib-policy.sh), so each entry is read per entry, as
+# before #695. Put DIR first on PATH for the runs that count or compare.
+write_count_yq() {
+  local real
+  real="$(command -v yq)" || return 1
+  mkdir -p "$1"
+  printf '#!/bin/sh\n[ -z "${YQ_CALLS-}" ] || printf x >> "$YQ_CALLS"\nif [ "${YQ_BATCH_OFF-}" = 1 ]; then\n  for a in "$@"; do\n    case "$a" in *POLICY_BATCH*) exit 1 ;; esac\n  done\nfi\nexec %s "$@"\n' \
+    "$(shell_single_quote "$real")" > "$1/yq"
+  chmod +x "$1/yq"
+}
+
 # pass MESSAGE... / miss MESSAGE... — a case's "[ok] test passed: ..." /
 # "[fail] test failed: ..." line, for the suites that report every case and
 # exit with the status they collected (test-gclone, test-install-packages,

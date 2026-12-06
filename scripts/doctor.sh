@@ -58,6 +58,9 @@ if [[ "$actions_only" -eq 1 ]]; then
 else
   run_policy_validation "$profile" || exit 1
 fi
+# One yq process per policy file for the lookups below (#695, lib-policy.sh);
+# what the memo does not hold is read per entry as before.
+policy_memo_preload "$profile"
 
 environment_kind="$(profile_environment_kind "$profile")"
 ok "environmentKind: $environment_kind"

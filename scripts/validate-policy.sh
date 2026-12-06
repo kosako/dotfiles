@@ -73,7 +73,7 @@ validate_modules() {
     # as the blank line skipped below, while .chezmoiignore renders it as a
     # bare "!" line that chezmoi refuses (#438).
     paths_shape=0
-    m="$module" yaml_string_list '.modules[strenv(m)].paths' "$MODULES_FILE" || paths_shape=$?
+    module_paths_shape "$module" || paths_shape=$?
     # Captured, not read through a process substitution, so a failed listing
     # after the shape check is reported too.
     if [[ "$paths_shape" -eq 0 ]] && ! paths_list="$(module_paths "$module")"; then
@@ -127,10 +127,7 @@ validate_modules() {
     # empty key reads as no condition at all (#438).
     # module_requires has already refused a requires that is not a map.
     requires_shape=0
-    m="$module" yaml_name_map '.modules[strenv(m)].requires' "$MODULES_FILE" || requires_shape=$?
-    if [[ "$requires_shape" -eq 0 ]]; then
-      m="$module" yaml_plain_string_values '.modules[strenv(m)].requires' "$MODULES_FILE" || requires_shape=$?
-    fi
+    module_requires_shape "$module" || requires_shape=$?
     case "$requires_shape" in
       0) ;;
       2)
@@ -148,7 +145,7 @@ validate_modules() {
     # what pads it, so an empty name, a name holding whitespace or a padded
     # value would be validated as another condition, or as none (#430).
     requires_padding=0
-    m="$module" yaml_read_safe_entries '.modules[strenv(m)].requires' "$MODULES_FILE" || requires_padding=$?
+    module_requires_padding "$module" || requires_padding=$?
     case "$requires_padding" in
       0) ;;
       2)
@@ -179,9 +176,7 @@ validate_modules() {
       type="$(capability_type "$capability")"
       case "$type" in
         boolean)
-          if m="$module" c="$capability" yq -e \
-            '.modules[strenv(m)].requires[strenv(c)] | ((tag == "!!bool") and (. == true or . == false))' \
-            "$MODULES_FILE" >/dev/null; then
+          if module_requires_is_bool "$module" "$capability"; then
             ok "module requires: $module: $capability=$value"
           else
             fail "module requires must be boolean: $module: $capability=$value"
@@ -240,7 +235,7 @@ validate_capability_registry() {
     # so a value holding a newline would allow two values (#428), and an
     # empty value lists as a blank line and could never be set (#438).
     values_shape=0
-    c="$capability" yaml_string_list '.capabilities[strenv(c)].values' "$CAPABILITIES_FILE" || values_shape=$?
+    capability_values_shape "$capability" || values_shape=$?
     case "$values_shape" in
       0) ;;
       2)
@@ -253,9 +248,7 @@ validate_capability_registry() {
         ;;
     esac
     impl="$(capability_implemented "$capability")"
-    if ! c="$capability" yq -e \
-      '.capabilities[strenv(c)].implemented | ((tag == "!!bool") and (. == true or . == false))' \
-      "$CAPABILITIES_FILE" >/dev/null; then
+    if ! capability_implemented_is_bool "$capability"; then
       fail "capability registry: $capability lacks implemented: true|false (must be a YAML boolean)"
       status=1
       continue
@@ -442,6 +435,10 @@ validate_profile() {
 
   ok "profile exists: $profile"
 
+  # One yq process reads this profile's shapes, listings and values (#695);
+  # under --all each profile replaces the memo of the one before.
+  policy_memo_load_profile "$profile" "$known_caps_list"
+
   environment_kind="$(profile_environment_kind "$profile")"
   if [[ -z "$environment_kind" ]]; then
     fail "profile has no environmentKind: $profile"
@@ -458,7 +455,7 @@ validate_profile() {
   # an empty name as a blank line skipped below (#438), so the shape is
   # checked before the names.
   modules_shape=0
-  p="$profile" yaml_string_list '.profiles[strenv(p)].modules' "$PROFILES_FILE" || modules_shape=$?
+  profile_modules_shape "$profile" || modules_shape=$?
   # Captured once (a failed listing is reported too) and reused below.
   if [[ "$modules_shape" -eq 0 ]] && ! modules_list="$(profile_modules "$profile")"; then
     modules_shape=2
@@ -489,7 +486,7 @@ validate_profile() {
   # as two names (#428), and an empty key as none (#438). The value checks
   # below look each known capability up by name and run either way.
   caps_shape=0
-  p="$profile" yaml_name_map '.profiles[strenv(p)].capabilities' "$PROFILES_FILE" || caps_shape=$?
+  profile_capabilities_shape "$profile" || caps_shape=$?
   case "$caps_shape" in
     0)
       while IFS= read -r capability; do
@@ -520,7 +517,7 @@ validate_profile() {
   # chezmoi compares the value itself (#428, Codex review PR #429).
   if [[ "$caps_shape" -eq 0 ]]; then
     cap_values_shape=0
-    p="$profile" yaml_plain_string_values '.profiles[strenv(p)].capabilities' "$PROFILES_FILE" || cap_values_shape=$?
+    profile_capability_values_shape "$profile" || cap_values_shape=$?
     case "$cap_values_shape" in
       0) ;;
       2)
@@ -551,9 +548,7 @@ validate_profile() {
     type="$(capability_type "$capability")"
     case "$type" in
       boolean)
-        if p="$profile" c="$capability" yq -e \
-          '.profiles[strenv(p)].capabilities[strenv(c)] | ((tag == "!!bool") and (. == true or . == false))' \
-          "$PROFILES_FILE" >/dev/null; then
+        if profile_capability_is_bool "$profile" "$capability"; then
           ok "capability value: $capability=$value"
         else
           fail "capability must be boolean: $capability=$value"
@@ -697,6 +692,13 @@ if [[ -z "$known_caps_list" ]]; then
   fail "no capabilities parsed from $CAPABILITIES_FILE"
   exit 1
 fi
+
+# One yq process reads every module and one every capability for the checks
+# below (#695, lib-policy.sh); an entry the memo does not hold is read per
+# entry as before. Loaded here, in the main shell: most lookups run in a
+# command substitution, where a fill would be lost.
+policy_memo_load_modules "$known_modules_list"
+policy_memo_load_caps "$known_caps_list"
 
 case "$command" in
   --all)

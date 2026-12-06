@@ -256,10 +256,31 @@ else
   status=1
 fi
 
-# personal manages .npmrc (npmHardeningMode=enforce): not an orphan.
-if ! output="$(HOME="$fixture_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
+# personal manages .npmrc (npmHardeningMode=enforce): not an orphan. The yq
+# in front counts the run's yq processes: doctor's lookups read the policy
+# memo loaded after its policy gate (#695). 33 in #695, its own reads of
+# the catalogs and the CLI versions and its validate-policy child
+# included; without the memo, about 190. The bound holds on a yq the
+# batches run on (yq_batch_ready in test-lib.sh).
+write_count_yq "$host_stub_dir/count-yq"
+: > "$host_stub_dir/yq-calls"
+if ! output="$(PATH="$host_stub_dir/count-yq:$PATH" YQ_CALLS="$host_stub_dir/yq-calls" HOME="$fixture_home" \
+  "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
   printf '%s\n' "$output" >&2
   fail "test failed: doctor must stay exit 0 for personal"
+  status=1
+fi
+doctor_yq_gate="$(ci_gate yq_batch_ready)"
+doctor_yq_calls="$(wc -c < "$host_stub_dir/yq-calls" | tr -d ' ')"
+if [[ "$doctor_yq_gate" == fail ]]; then
+  fail "test failed: yq $(yq_version_text) is older than 4.54.1 on CI, so doctor's yq count was not checked (#695)"
+  status=1
+elif [[ "$doctor_yq_gate" == skip ]]; then
+  item "yq $(yq_version_text) is older than 4.54.1: the batched policy reads fall back to per-entry reads, and doctor's yq count was not checked (#695)"
+elif [[ "$doctor_yq_calls" -le 45 ]]; then
+  ok "test passed: doctor personal starts $doctor_yq_calls yq processes (at most 45), its lookups reading the policy memo"
+else
+  fail "test failed: doctor personal started $doctor_yq_calls yq processes (want at most 45): its lookups did not read the policy memo (#695)"
   status=1
 fi
 if grep -Fq '[info] == Codex managed requirements (report-only) ==' <<< "$output" \
