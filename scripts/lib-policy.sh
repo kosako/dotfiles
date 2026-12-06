@@ -881,6 +881,39 @@ report_streamdeck_heal_tool() {
   esac
 }
 
+# report_streamdeck_heal_history STOP HISTORY — the wrapper's own record
+# (#653): STOP the stop file it leaves after 3 re-enumerations in 30
+# minutes, HISTORY its history (one line each: epoch, UTC time, kind,
+# detail). A stop file is an action (look at the history, then remove it);
+# the last history line is shown as is (it holds the time, the result and
+# registry ids, never the device's serial number). A history that cannot
+# be read is "not checked".
+report_streamdeck_heal_history() {
+  local stop="$1" history="$2" last="" line kind_re='^[0-9]+ [0-9TZ:-]+ [a-z-]+ '
+  if [[ -e "$stop" || -L "$stop" ]]; then
+    action "Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $history first)" \
+      "\$ rm $(shell_quote_safe "$stop")"
+  fi
+  if [[ ! -e "$history" && ! -L "$history" ]]; then
+    item "Stream Deck heal: nothing re-enumerated yet (no $history)"
+    return 0
+  fi
+  if [[ -L "$history" || ! -f "$history" || ! -r "$history" ]]; then
+    warn "Stream Deck heal history not checked: $history is not a regular file this user can read"
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] && last="$line"
+  done < "$history"
+  if [[ -z "$last" ]]; then
+    item "Stream Deck heal: nothing re-enumerated yet ($history is empty)"
+  elif [[ "$last" =~ $kind_re ]]; then
+    item "Stream Deck heal: last record: ${last#* }"
+  else
+    warn "Stream Deck heal history not checked: the last line of $history is not a record this job writes"
+  fi
+}
+
 # The policy gate shared by doctor and preflight. Callers print their own
 # section header and keep the exit path (`|| exit 1`) at the call site: it
 # is the only non-zero path in those report-only scripts.

@@ -4243,11 +4243,65 @@ section "Stream Deck heal (report-only)"
 # FAILED") until it is replugged; a software re-enumeration brings it back
 # (docs/streamdeck.md). The tool for that is built by a person from the
 # repo's system/streamdeck-heal/reenum.c (scripts/streamdeck-heal-build.sh);
-# chezmoi apply never builds. This section looks at the built tool and the
-# sha256 of the source it was built from (streamdeck_heal_tool_state and
-# report_streamdeck_heal_tool in lib-policy.sh, tested on fixtures in
-# test-streamdeck-heal.sh). The tool is never run.
+# chezmoi apply never builds. A launchd user agent
+# (~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist) runs the
+# managed wrapper (~/.config/dotfiles/streamdeck-heal) every 30 seconds; it
+# does nothing until the tool is built, and stops itself after 3
+# re-enumerations in 30 minutes. This section reports the built tool and the
+# sha256 of the source it was built from, the two managed files, the job's
+# state from `launchctl print` (bounded_probe), the wrapper's stop file and
+# its last history line (streamdeck_heal_tool_state,
+# report_streamdeck_heal_tool and report_streamdeck_heal_history in
+# lib-policy.sh, tested on fixtures in test-streamdeck-heal.sh). The tool is
+# never run, and nothing is started or stopped.
 streamdeck_heal_tool="$HOME/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME"
+streamdeck_heal_label="local.dotfiles.streamdeck-heal"
+streamdeck_heal_plist="$HOME/Library/LaunchAgents/$streamdeck_heal_label.plist"
+streamdeck_heal_wrapper="$HOME/.config/dotfiles/streamdeck-heal"
+streamdeck_heal_state_dir="$HOME/.local/state/dotfiles"
+# report_streamdeck_heal_job — the job's state in the login session's
+# domain, read as the CI runner autostart section reads its own: exit 113 is
+# "not loaded", any other failure or no answer "not checked". The job runs
+# for a moment every 30 seconds, so between runs it is loaded and not
+# running; a last exit code other than 0 is reported.
+report_streamdeck_heal_job() {
+  local domain state="" last="" line
+  if ! command -v launchctl >/dev/null 2>&1; then
+    item "Stream Deck heal job not checked: launchctl not on PATH (not macOS?)"
+    return 0
+  fi
+  domain="gui/$(id -u)"
+  bounded_probe launchctl print "$domain/$streamdeck_heal_label"
+  case "$probe_rc" in
+    0) ;;
+    113)
+      item "Stream Deck heal job not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$streamdeck_heal_plist")"
+      return 0
+      ;;
+    "")
+      warn "Stream Deck heal job not checked: launchctl print gave no answer within ${probe_deadline}s"
+      return 0
+      ;;
+    *)
+      warn "Stream Deck heal job not checked: launchctl print failed (exit $probe_rc)"
+      return 0
+      ;;
+  esac
+  while IFS= read -r line; do
+    case "$line" in
+      $'\tstate = '*) [[ -z "$state" ]] && state="${line#$'\tstate = '}" ;;
+      $'\tlast exit code = '*) [[ -z "$last" ]] && last="${line#$'\tlast exit code = '}" ;;
+    esac
+  done <<< "$probe_lines"
+  case "$last" in
+    "" | 0 | "(never exited)")
+      ok "Stream Deck heal: job $streamdeck_heal_label is loaded ($(display_safe "${state:-unknown}"), last exit code $(display_safe "${last:-unknown}"))"
+      ;;
+    *)
+      warn "Stream Deck heal: job $streamdeck_heal_label is loaded, but its last run exited $(display_safe "$last") (the wrapper exits 0 on every path it takes; look at the job with launchctl print $domain/$streamdeck_heal_label)"
+      ;;
+  esac
+}
 if module_active_for_profile "$profile" streamdeck-heal; then
   streamdeck_heal_src="$DOTFILES_ROOT/system/streamdeck-heal/reenum.c"
   streamdeck_heal_want=""
@@ -4257,6 +4311,27 @@ if module_active_for_profile "$profile" streamdeck-heal; then
   report_streamdeck_heal_tool \
     "$(streamdeck_heal_tool_state "$streamdeck_heal_tool" "$streamdeck_heal_tool.source-sha256" "$streamdeck_heal_want")" \
     "$streamdeck_heal_tool"
+  streamdeck_heal_missing=0
+  if [[ -f "$streamdeck_heal_plist" ]]; then
+    ok "Stream Deck heal: managed $streamdeck_heal_plist present"
+  else
+    streamdeck_heal_missing=1
+    action "Stream Deck heal plist missing: $streamdeck_heal_plist (streamdeck-heal module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$streamdeck_heal_plist")"
+  fi
+  if [[ -f "$streamdeck_heal_wrapper" && -x "$streamdeck_heal_wrapper" ]]; then
+    ok "Stream Deck heal: managed wrapper $streamdeck_heal_wrapper present and executable"
+  else
+    streamdeck_heal_missing=1
+    action "Stream Deck heal wrapper missing or not executable: $streamdeck_heal_wrapper (streamdeck-heal module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$streamdeck_heal_wrapper")"
+  fi
+  # As the CI runner autostart section: the job is asked about only when both
+  # managed files are in place (the actions above come first otherwise).
+  if [[ "$streamdeck_heal_missing" -eq 0 ]]; then
+    report_streamdeck_heal_job
+  fi
+  report_streamdeck_heal_history "$streamdeck_heal_state_dir/streamdeck-heal.stopped" "$streamdeck_heal_state_dir/streamdeck-heal.log"
 else
   item "Stream Deck heal not managed for profile $profile (streamdeck-heal module inactive)"
 fi

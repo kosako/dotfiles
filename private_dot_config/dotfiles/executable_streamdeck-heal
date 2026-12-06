@@ -1,0 +1,144 @@
+#!/bin/bash
+# Managed by chezmoi from kosako/dotfiles (streamdeck-heal module, #653).
+#
+# Bring a Stream Deck MK.2 back when its app drops it after a wake. launchd
+# runs this every 30 seconds (and when it loads the job) from
+# ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist. It reads only
+# what the Stream Deck app added to its log since the last run; when a new
+# "Read FW version: FAILED" line is there and the device is on the USB bus,
+# it asks for a new enumeration once, with the tool a person built
+# (~/.local/libexec/dotfiles/streamdeck-reenum --reenumerate).
+#
+# - Nothing happens until a person builds the tool
+#   (scripts/streamdeck-heal-build.sh): building it is the step that turns
+#   this on.
+# - The first run (no state yet) only notes where the log ends: a failure
+#   from before is not acted on.
+# - A log that was replaced (another inode: the app starts a new one when it
+#   restarts) or cut shorter is read from its start. Only whole lines are
+#   read; a line still being written waits for the next run.
+# - At most 3 re-enumerations in 30 minutes: at the 4th, this stops (a stop
+#   file) and posts a notification, and does nothing more until a person
+#   removes the stop file (doctor's "Stream Deck heal" section says how).
+# - The history keeps the time, the result and the registry ids before and
+#   after (IORegistry ids, not the device's serial number). Nothing of the
+#   app's log is copied: its lines carry the serial number.
+# See docs/streamdeck.md.
+set -u
+export LC_ALL=C
+
+tool="$HOME/.local/libexec/dotfiles/streamdeck-reenum"
+app_log="$HOME/Library/Logs/ElgatoStreamDeck/StreamDeck.log"
+state_dir="$HOME/.local/state/dotfiles"
+state="$state_dir/streamdeck-heal.state"
+history="$state_dir/streamdeck-heal.log"
+stop="$state_dir/streamdeck-heal.stopped"
+window=1800
+limit=3
+settle=5
+num_re='^[0-9]+$'
+
+# The tool not built (or not as the build leaves it): the module is off.
+[[ -f "$tool" && ! -L "$tool" && -x "$tool" ]] || exit 0
+# No app log (the app is not installed here, or has not run yet).
+[[ -f "$app_log" ]] || exit 0
+mkdir -p "$state_dir" 2>/dev/null || exit 0
+
+now="$(date +%s)"
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# record KIND DETAIL — one line of history: epoch, UTC time, kind, detail.
+record() {
+  printf '%s %s %s %s\n' "$now" "$stamp" "$1" "$2" >>"$history" 2>/dev/null
+}
+
+# notify TEXT — a macOS notification. TEXT is fixed ASCII from this script;
+# it goes to osascript as an argument, never into the AppleScript source.
+notify() {
+  osascript -e 'on run argv' \
+    -e 'display notification (item 1 of argv) with title "dotfiles streamdeck-heal"' \
+    -e 'end run' "$1" </dev/null >/dev/null 2>&1 || record notify-failed "-"
+}
+
+# save_state INODE OFFSET — where the next run starts, written whole (a
+# temporary file renamed over the state).
+save_state() {
+  printf '%s %s\n' "$1" "$2" >"$state.new" 2>/dev/null && mv -f "$state.new" "$state" 2>/dev/null
+}
+
+# ids LISTING — the registry ids in the tool's listing, comma separated
+# ("-" for none).
+ids() {
+  local out
+  out="$(printf '%s\n' "$1" | sed -n 's/^found registry id \(0x[0-9a-f]*\)$/\1/p' | paste -sd, -)"
+  printf '%s' "${out:--}"
+}
+
+inode="$(ls -i "$app_log" 2>/dev/null | awk '{print $1}')"
+size="$(wc -c <"$app_log" 2>/dev/null | tr -d ' ')"
+[[ "$inode" =~ $num_re && "$size" =~ $num_re ]] || exit 0
+
+s_inode=""
+s_offset=""
+if [[ -f "$state" ]]; then
+  read -r s_inode s_offset <"$state" 2>/dev/null || true
+fi
+if [[ ! "$s_inode" =~ $num_re || ! "$s_offset" =~ $num_re ]]; then
+  # First run, or a state that cannot be read: start from where the log ends.
+  save_state "$inode" "$size"
+  exit 0
+fi
+offset="$s_offset"
+if [[ "$s_inode" != "$inode" || "$size" -lt "$offset" ]]; then
+  offset=0
+fi
+if [[ "$size" -eq "$offset" ]]; then
+  [[ "$s_inode" == "$inode" ]] || save_state "$inode" "$offset"
+  exit 0
+fi
+
+# The bytes after the offset, up to the size seen above (the app may write
+# more meanwhile; that waits for the next run). The x keeps a final newline.
+chunk="$(tail -c +"$((offset + 1))" "$app_log" 2>/dev/null | head -c "$((size - offset))"; printf x)"
+chunk="${chunk%x}"
+# The bytes read are counted from the size, less the unfinished last line
+# (a shell string drops NUL bytes, so its length is not used for the rest).
+complete=""
+consumed=0
+if [[ "$chunk" == *$'\n'* ]]; then
+  partial="${chunk##*$'\n'}"
+  complete="${chunk%"$partial"}"
+  consumed=$((size - offset - ${#partial}))
+fi
+save_state "$inode" "$((offset + consumed))"
+[[ -n "$complete" ]] || exit 0
+grep -Fq 'Read FW version: FAILED' <<<"$complete" || exit 0
+
+[[ ! -e "$stop" ]] || exit 0
+recent="$(awk -v since="$((now - window))" '$1 ~ /^[0-9]+$/ && $1 >= since && $3 == "reenumerate" { n++ } END { print n + 0 }' "$history" 2>/dev/null)"
+[[ "$recent" =~ $num_re ]] || recent=0
+if [[ "$recent" -ge "$limit" ]]; then
+  : >"$stop" 2>/dev/null
+  record stopped "after $recent re-enumerations in $((window / 60)) minutes"
+  notify "Stream Deck heal stopped: the device failed again after 3 tries in 30 minutes. See doctor."
+  exit 0
+fi
+
+# The listing opens nothing: it tells whether the device is on the bus and
+# gives the ids before.
+rc=0
+listing="$("$tool" 2>/dev/null)" || rc=$?
+if [[ "$rc" -eq 3 ]]; then
+  record no-device "-"
+  exit 0
+elif [[ "$rc" -ne 0 ]]; then
+  record list-failed "rc=$rc"
+  exit 0
+fi
+before="$(ids "$listing")"
+rc=0
+"$tool" --reenumerate >/dev/null 2>&1 || rc=$?
+sleep "$settle"
+after="$(ids "$("$tool" 2>/dev/null)")"
+record reenumerate "rc=$rc before=$before after=$after"
+exit 0

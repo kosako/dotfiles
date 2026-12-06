@@ -2512,6 +2512,98 @@ if [[ -s "$ca_state/calls" ]]; then
 fi
 rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 
+# SDH) Stream Deck heal's launchd job and record (streamdeck-heal module,
+#      #653). With both managed files present doctor reads the job's state
+#      from `launchctl print gui/<uid>/local.dotfiles.streamdeck-heal` (a
+#      PATH-front fake that answers from files and logs every call): loaded
+#      with last exit code 0 -> ok; not loaded (113) -> item naming the
+#      bootstrap; another last exit code -> warn. A managed file missing ->
+#      action naming the apply, and the job is not asked about. The wrapper's
+#      stop file -> action naming the rm; its last record -> item. The tool
+#      and record states are in test-streamdeck-heal.sh.
+sdh_home="$fixture_home/sdh"
+sdh_fakebin="$fixture_home/sdhfake"
+sdh_state="$fixture_home/sdhstate"
+sdh_label="local.dotfiles.streamdeck-heal"
+sdh_domain="gui/$(id -u)"
+sdh_plist="$sdh_home/Library/LaunchAgents/$sdh_label.plist"
+sdh_wrapper="$sdh_home/.config/dotfiles/streamdeck-heal"
+sdh_sd="$sdh_home/.local/state/dotfiles"
+mkdir -p "${sdh_plist%/*}" "${sdh_wrapper%/*}" "$sdh_fakebin" "$sdh_state"
+cat > "$sdh_fakebin/launchctl" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$sdh_state")
+printf 'launchctl %s\n' "\$*" >> "\$d/calls"
+case "\$*" in
+  "print $sdh_domain/$sdh_label")
+    [ -e "\$d/print-out" ] && cat "\$d/print-out"
+    exit "\$(cat "\$d/print-rc")"
+    ;;
+esac
+exit 97
+SH
+chmod +x "$sdh_fakebin/launchctl"
+# sdh_ready STATE LAST — both managed files in place, the job loaded with
+# STATE and LAST as its top-level lines; no stop file and no record. The
+# call log starts empty.
+sdh_ready() {
+  cp "$DOTFILES_ROOT/private_Library/private_LaunchAgents/$sdh_label.plist" "$sdh_plist"
+  cp "$DOTFILES_ROOT/private_dot_config/dotfiles/executable_streamdeck-heal" "$sdh_wrapper"
+  chmod 755 "$sdh_wrapper"
+  rm -rf "${sdh_sd:?}"
+  printf '%s = {\n\tstate = %s\n\tprogram = /bin/sh\n\tlast exit code = %s\n}\n' "$sdh_domain/$sdh_label" "$1" "$2" > "$sdh_state/print-out"
+  printf '0' > "$sdh_state/print-rc"
+  : > "$sdh_state/calls"
+}
+sdh_doctor() {
+  env -i PATH="$1" HOME="$sdh_home" "$SCRIPT_DIR/doctor.sh" "$2"
+}
+sdh_expect() {
+  doctor_expect "Stream Deck heal $1" sdh_doctor "$sdh_fakebin:$PATH" personal "${@:2}"
+}
+sdh_print_call="launchctl print $sdh_domain/$sdh_label"
+sdh_ready "not running" 0
+sdh_expect "job loaded, last exit 0 -> ok, and nothing re-enumerated yet" -- \
+  "[ok] Stream Deck heal: managed $sdh_plist present" \
+  "[ok] Stream Deck heal: managed wrapper $sdh_wrapper present and executable" \
+  "[ok] Stream Deck heal: job $sdh_label is loaded (not running, last exit code 0)" \
+  "[info] - Stream Deck heal: nothing re-enumerated yet (no $sdh_sd/streamdeck-heal.log)" \
+  ! "Stream Deck heal stopped" "Stream Deck heal job not"
+if [[ "$(cat "$sdh_state/calls")" == "$sdh_print_call" ]]; then
+  ok "test passed: Stream Deck heal asks launchctl exactly print $sdh_domain/$sdh_label"
+else
+  cat "$sdh_state/calls" >&2
+  fail "test failed: Stream Deck heal must run exactly launchctl print $sdh_domain/$sdh_label"
+  status=1
+fi
+sdh_ready "not running" 0
+printf '113' > "$sdh_state/print-rc"
+sdh_expect "job not loaded -> item naming the bootstrap" -- \
+  "[info] - Stream Deck heal job not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $sdh_domain $(printf '%q' "$sdh_plist")"
+sdh_ready "not running" 2
+sdh_expect "job's last run exited 2 -> warn" -- \
+  "~[warn] Stream Deck heal: job $sdh_label is loaded, but its last run exited 2 "
+sdh_ready "not running" 0
+rm -f "$sdh_wrapper"
+sdh_expect "wrapper missing -> action naming the apply" -- \
+  "[warn] Stream Deck heal wrapper missing or not executable: $sdh_wrapper (streamdeck-heal module)" \
+  ! "Stream Deck heal: job" "Stream Deck heal job"
+if [[ ! -s "$sdh_state/calls" ]]; then
+  ok "test passed: Stream Deck heal with a managed file missing asks launchctl nothing"
+else
+  cat "$sdh_state/calls" >&2
+  fail "test failed: with a managed file missing the Stream Deck heal job must not be probed"
+  status=1
+fi
+sdh_ready "not running" 0
+mkdir -p "$sdh_sd"
+printf '1765000200 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes\n' > "$sdh_sd/streamdeck-heal.log"
+: > "$sdh_sd/streamdeck-heal.stopped"
+sdh_expect "stop file -> action naming the rm, and the last record" -- \
+  "[info] - Stream Deck heal: last record: 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes" \
+  "        \$ rm $(printf '%q' "$sdh_sd/streamdeck-heal.stopped")"
+rm -rf "${sdh_home:?}" "${sdh_fakebin:?}" "${sdh_state:?}"
+
 # PA) private-backup auto (private-backup-auto module, #671). doctor stays
 #     report-only / exit 0. With both managed files present doctor reports
 #     them, the destination file (its form only: the path in it is never
