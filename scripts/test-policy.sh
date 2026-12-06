@@ -7,6 +7,24 @@ source "$SCRIPT_DIR/lib-policy.sh"
 # shellcheck source=scripts/test-lib.sh
 source "$SCRIPT_DIR/test-lib.sh"
 
+# The suite runs in parts on CI (#694), as test-doctor.sh does:
+# TEST_POLICY_PART=N runs the setup below and part N only; unset or empty
+# runs every part, as locally. CI runs each part alone, side by side with
+# other suites (scripts/ci-run-suites.sh), so no part may rely on what a
+# case of another part made. Each part is one contiguous range of cases
+# inside `if policy_part N; then` ... `fi`; a helper more than one part uses
+# belongs to the setup before part 1. Any other value stops the suite before
+# it runs a case, so a typo cannot pass with nothing tested.
+policy_parts=2
+if [[ -n "${TEST_POLICY_PART-}" ]] \
+  && ! [[ "$TEST_POLICY_PART" =~ ^[1-9]$ && "$TEST_POLICY_PART" -le "$policy_parts" ]]; then
+  printf 'TEST_POLICY_PART must be empty or 1 to %s, got: %s\n' "$policy_parts" "$(display_safe "$TEST_POLICY_PART")" >&2
+  exit 2
+fi
+policy_part() {
+  [[ -z "${TEST_POLICY_PART-}" || "$TEST_POLICY_PART" == "$1" ]]
+}
+
 tmp_roots=()
 
 cleanup() {
@@ -18,7 +36,13 @@ cleanup() {
     rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+# bash 3.2 exits 0 when set -u stops a script that has an EXIT trap (the trap
+# sees $? = 0), so a part that reads a variable only another part sets would
+# end early and still pass. The suite fails unless it reached its last line
+# (policy_done) or is already failing (#694). Not in cleanup: it returns
+# early when no fixture was made.
+policy_done="" policy_exit_rc=0
+trap 'policy_exit_rc=$?; cleanup; [[ -n "$policy_done" || "$policy_exit_rc" -ne 0 ]] || exit 1' EXIT
 
 make_fixture() {
   fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-policy-test.XXXXXX")"
@@ -128,6 +152,11 @@ run_fail_contains() {
 }
 
 fixture=""
+
+# ---- part 1 of 2 (TEST_POLICY_PART=1): from here to the requires whitespace
+# cases (#430) ----
+if policy_part 1; then
+
 make_fixture
 run_ok "validates all profiles" "$fixture/scripts/validate-policy.sh" --all
 run_ok_contains "lists profiles" "work" "$fixture/scripts/validate-policy.sh" --list-profiles
@@ -601,7 +630,8 @@ expect_name_read_failure "capability names" .capabilities "cannot read the capab
 # drops what pads it, so each of these passed as npmHardeningMode=enforce
 # while .chezmoiignore, comparing the key and the value themselves, left the
 # module off (#430). The empty keys (Codex review, PR #432) now meet the
-# name check first and are pinned with the other empty names below (#438).
+# name check first and are pinned with the other empty names in part 2
+# (#438).
 for bad_requires in '{npmHardeningMode: "enforce "}' '{npmHardeningMode: " enforce"}' \
   '{"npmHardeningMode ": enforce}' '{" npmHardeningMode": enforce}' '{"npmHardeningMode enforce": ""}'; do
   make_fixture
@@ -621,6 +651,12 @@ run_ok "yaml_read_safe_entries takes inner whitespace, non-string values and an 
   '
 expect_read_failure "module requires entries" '.modules[strenv(m)].requires | (([to_entries' \
   "cannot read the requires of module supply-chain-npm"
+
+fi # end of part 1
+
+# ---- part 2 of 2 (TEST_POLICY_PART=2): from the empty names (#438) to the
+# end ----
+if policy_part 2; then
 
 # An empty name, element or key lists as a blank line, which every loop skips
 # like the blank line of an empty listing, so each case below passed (#438).
@@ -1777,4 +1813,8 @@ nwc_case "empty output -> fail" ":" fail
 nwc_case "node fails -> fail" "echo v26.13.0; exit 1" fail
 nwc_case "no node on PATH -> fail" "" fail
 
-ok "policy tests passed"
+fi # end of part 2
+
+# A case belongs inside a part: what is here runs in every part.
+ok "policy tests passed${TEST_POLICY_PART:+ (part $TEST_POLICY_PART of $policy_parts)}"
+policy_done=1
