@@ -4293,9 +4293,15 @@ report_streamdeck_heal_job() {
       $'\tlast exit code = '*) [[ -z "$last" ]] && last="${line#$'\tlast exit code = '}" ;;
     esac
   done <<< "$probe_lines"
+  if [[ -z "$state" ]]; then
+    # An answer without the job's own state line is not read as loaded
+    # (Codex review, PR #691).
+    warn "Stream Deck heal job not checked: launchctl print showed no state line"
+    return 0
+  fi
   case "$last" in
     "" | 0 | "(never exited)")
-      ok "Stream Deck heal: job $streamdeck_heal_label is loaded ($(display_safe "${state:-unknown}"), last exit code $(display_safe "${last:-unknown}"))"
+      ok "Stream Deck heal: job $streamdeck_heal_label is loaded ($(display_safe "$state"), last exit code $(display_safe "${last:-unknown}"))"
       ;;
     *)
       warn "Stream Deck heal: job $streamdeck_heal_label is loaded, but its last run exited $(display_safe "$last") (the wrapper exits 0 on every path it takes; look at the job with launchctl print $domain/$streamdeck_heal_label)"

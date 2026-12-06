@@ -461,7 +461,7 @@ ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CO
 # files and logs its calls) and an app log with one ordinary line.
 wreset() {
   rm -rf "${whome:?}"
-  rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" \
+  rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" "${wstate:?}/two" \
     "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls"
   mkdir -p "${wtool%/*}" "${wlog%/*}"
   cat > "$wtool" <<SH
@@ -473,6 +473,7 @@ if [ "\$1" = --reenumerate ]; then
   printf 'open: 0x0\nreenumerate: 0x0\n'
   exit 0
 fi
+[ -e $(shell_single_quote "$wstate/two") ] && echo "found registry id 0x300"
 if [ -e $(shell_single_quote "$wstate/reenumerated") ]; then echo "found registry id 0x200"; else echo "found registry id 0x100"; fi
 SH
   chmod 755 "$wtool"
@@ -520,10 +521,11 @@ size="$(wc -c < "$wlog" | tr -d ' ')"
 if [[ "$(wc -l < "$wstate/tool-calls" | tr -d ' ')" == 3 && "$(sed -n 2p "$wstate/tool-calls")" == --reenumerate \
   && -z "$(sed -n 1p "$wstate/tool-calls")$(sed -n 3p "$wstate/tool-calls")" \
   && "$(cat "$wsd/streamdeck-heal.state")" == "$inode $size" ]] \
-  && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate rc=0 before=0x100 after=0x200$' "$wsd/streamdeck-heal.log" \
-  && [[ "$(wc -l < "$wsd/streamdeck-heal.log" | tr -d ' ')" == 1 ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate before=0x100$' "$wsd/streamdeck-heal.log" \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=0 after=0x200$' "$wsd/streamdeck-heal.log" \
+  && [[ "$(wc -l < "$wsd/streamdeck-heal.log" | tr -d ' ')" == 2 ]] \
   && ! grep -Fq "$serial" "$wsd/streamdeck-heal.log" && [[ "$(cat "$wstate/sleep-calls")" == 5 ]]; then
-  pass "a new failure line: list, re-enumerate once, list again; the history has the ids and no serial"
+  pass "a new failure line: list, record the attempt, re-enumerate once, list again; the history has the ids and no serial"
 else
   calls >&2
   cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
@@ -629,7 +631,7 @@ fi
 wreset
 wrun
 now="$(date +%s)"
-printf '%s 2026-01-01T00:00:00Z reenumerate rc=0 before=- after=-\n' "$((now - 100))" "$((now - 200))" "$((now - 300))" > "$wsd/streamdeck-heal.log"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n' "$((now - 100))" "$((now - 200))" "$((now - 300))" > "$wsd/streamdeck-heal.log"
 printf '%s\n' "$fail_line" >> "$wlog"
 wrun
 if [[ -e "$wsd/streamdeck-heal.stopped" ]] && ! reenumerated \
@@ -650,7 +652,7 @@ fi
 wreset
 wrun
 now="$(date +%s)"
-printf '%s 2026-01-01T00:00:00Z reenumerate rc=0 before=- after=-\n' "$((now - 4000))" "$((now - 5000))" "$((now - 6000))" > "$wsd/streamdeck-heal.log"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n' "$((now - 4000))" "$((now - 5000))" "$((now - 6000))" > "$wsd/streamdeck-heal.log"
 printf '%s\n' "$fail_line" >> "$wlog"
 wrun
 if reenumerated && [[ ! -e "$wsd/streamdeck-heal.stopped" ]]; then
@@ -669,6 +671,124 @@ if [[ -z "$(calls)" ]]; then
   pass "a link in the tool's place is not run"
 else
   flunk "a link in the tool's place must not be run"
+fi
+
+# Codex review, PR #691: the limit must hold when the history cannot be read
+# or written, a state that cannot be saved stops the run, more than one
+# device stops it, and a NUL or an unfinished line does not move the offset
+# past a failure line.
+wreset
+wrun
+: > "$wstate/two"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && grep -Eq '^[0-9]+ [0-9TZ:-]+ several-devices count=2$' "$wsd/streamdeck-heal.log"; then
+  pass "two devices on the bus: no re-enumeration (one may be fine), a several-devices record"
+else
+  flunk "with two devices the wrapper must not re-enumerate, and must record it"
+fi
+wreset
+wrun
+mkdir "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a history that is no regular file: the count is unknown, nothing is re-enumerated"
+else
+  flunk "a history that is no regular file must stop the re-enumeration"
+fi
+wreset
+wrun
+: > "$wsd/streamdeck-heal.log"
+chmod 444 "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+if [[ -w "$wsd/streamdeck-heal.log" ]]; then
+  ok "test skipped: unwritable history (this user writes a mode-444 file)"
+else
+  wrun
+  if ! reenumerated; then
+    pass "a history the attempt cannot be appended to: nothing is re-enumerated"
+  else
+    flunk "a history the attempt cannot be appended to must stop the re-enumeration"
+  fi
+fi
+chmod 644 "$wsd/streamdeck-heal.log"
+wreset
+wrun
+: > "$wsd/streamdeck-heal.log"
+chmod 000 "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+if [[ -r "$wsd/streamdeck-heal.log" ]]; then
+  ok "test skipped: unreadable history (this user reads a mode-000 file)"
+else
+  wrun
+  if ! reenumerated; then
+    pass "a history that cannot be read: the count is unknown, nothing is re-enumerated"
+  else
+    flunk "a history that cannot be read must stop the re-enumeration"
+  fi
+fi
+chmod 644 "$wsd/streamdeck-heal.log"
+wreset
+wrun
+saved="$(cat "$wsd/streamdeck-heal.state")"
+mkdir "$wsd/streamdeck-heal.state.new"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && [[ "$(cat "$wsd/streamdeck-heal.state")" == "$saved" ]]; then
+  pass "a state that cannot be saved: nothing is re-enumerated, and the next run reads the lines again"
+else
+  flunk "a state that cannot be saved must stop the run before the tool"
+fi
+rmdir "$wsd/streamdeck-heal.state.new"
+wrun
+if reenumerated && [[ "$(grep -c ' reenumerate ' "$wsd/streamdeck-heal.log")" == 1 ]]; then
+  pass "once the state can be saved, the same failure line is acted on once"
+else
+  flunk "once the state can be saved, the failure line must be acted on once"
+fi
+
+wreset
+wrun
+printf '%s\n' "$ok_line" >> "$wlog"
+# The NUL bytes come after the mark: a count that dropped them would move the
+# offset past it.
+printf '%s' "$fail_line" >> "$wlog"
+head -c 300 /dev/zero >> "$wlog"
+wrun
+printf '\n' >> "$wlog"
+wrun
+if reenumerated; then
+  pass "an unfinished line holding NUL bytes waits whole, and is acted on once finished"
+else
+  flunk "an unfinished line holding NUL bytes must not move the offset into it"
+fi
+
+wreset
+wrun
+# A whole line with NUL bytes before the mark: a count that dropped them
+# would leave the offset inside the line, and the next run would read the
+# mark again.
+printf '%s' "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err " >> "$wlog"
+head -c 300 /dev/zero >> "$wlog"
+printf '%s\n' ": Preheat  Read FW version: FAILED" >> "$wlog"
+wrun
+printf '%s\n' "$ok_line" >> "$wlog"
+wrun
+if [[ "$(grep -c ' reenumerate ' "$wsd/streamdeck-heal.log" 2>/dev/null)" == 1 ]]; then
+  pass "a whole line holding NUL bytes is acted on once (the offset passes the whole line)"
+else
+  flunk "a whole line holding NUL bytes must be acted on once"
+fi
+wreset
+printf '%s' "$fail_line" >> "$wlog"
+wrun
+printf '\n' >> "$wlog"
+wrun
+if reenumerated; then
+  pass "a failure line still being written at the first run is acted on once finished"
+else
+  flunk "the first run must stop before an unfinished line"
 fi
 
 section "unit: report_streamdeck_heal_history"
@@ -690,7 +810,7 @@ check_history "no history is a neutral item" \
 : > "$hdir/log"
 check_history "an empty history is a neutral item" \
   "[info] - Stream Deck heal: nothing re-enumerated yet ($hdir/log is empty)"
-printf '1765000000 2026-12-06T03:00:00Z reenumerate rc=0 before=0x100 after=0x200\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n1765000005 2026-12-06T03:00:05Z result rc=0 after=0x200\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
 check_history "the last record is shown without its epoch" \
   "[info] - Stream Deck heal: last record: 2026-12-06T03:01:40Z no-device -" "[info] == next actions (0) =="
 printf 'something else\n' >> "$hdir/log"

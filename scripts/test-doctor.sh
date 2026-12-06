@@ -2517,7 +2517,8 @@ rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 #      from `launchctl print gui/<uid>/local.dotfiles.streamdeck-heal` (a
 #      PATH-front fake that answers from files and logs every call): loaded
 #      with last exit code 0 -> ok; not loaded (113) -> item naming the
-#      bootstrap; another last exit code -> warn. A managed file missing ->
+#      bootstrap; another last exit code -> warn; an answer without the
+#      job's state line -> not checked. A managed file missing ->
 #      action naming the apply, and the job is not asked about. The wrapper's
 #      stop file -> action naming the rm; its last record -> item. The tool
 #      and record states are in test-streamdeck-heal.sh.
@@ -2583,6 +2584,11 @@ sdh_expect "job not loaded -> item naming the bootstrap" -- \
 sdh_ready "not running" 2
 sdh_expect "job's last run exited 2 -> warn" -- \
   "~[warn] Stream Deck heal: job $sdh_label is loaded, but its last run exited 2 "
+sdh_ready "not running" 0
+printf '%s = {\n\tprogram = /bin/sh\n}\n' "$sdh_domain/$sdh_label" > "$sdh_state/print-out"
+sdh_expect "an answer without a state line -> not checked, never ok" -- \
+  "[warn] Stream Deck heal job not checked: launchctl print showed no state line" \
+  ! "Stream Deck heal: job"
 sdh_ready "not running" 0
 rm -f "$sdh_wrapper"
 sdh_expect "wrapper missing -> action naming the apply" -- \
