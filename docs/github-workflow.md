@@ -185,7 +185,7 @@ group は短く保つ。手元では part を付けずに回すと、全部の p
 `.github/repo-baseline.json` の `required_checks` は、PR の merge の前に success であるべき check の一覧で、CI の
 check の名前 (`validate`・`render`・`bash32 (<group>)`) をそのまま並べる(#487。agent が PR を merge する条件と、
 default branch の ruleset の必須の check に使う)。job や bash32 の group を足す・消す・名前を変えるときは、同じ PR で
-この一覧も揃える(古い名前が残ると、その check は報告されず、merge の条件を満たせない)。
+この一覧も揃える(古い名前が残ると、その check は報告されず、merge の条件を満たせない。一致は `test-shell-syntax.sh` が確かめる)。
 手元で 3.2 で回すときも同じく、`/bin/bash` への symlink を置いた directory を PATH の先頭に置く
 (`#!/usr/bin/env bash` が 3.2 に解決される):
 

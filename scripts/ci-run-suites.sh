@@ -29,9 +29,13 @@ set -euo pipefail
 # cancellation reference: the steps run this script with exec, so that the
 # signal comes here.) The stop: TERM to each one's process group, so each
 # suite's own trap stops its children and removes its fixture; after a grace
-# of 4 s whatever is left is killed (stop_all below). Their logs so far are
-# printed, and the script ends by the same signal, never with 0. A further
-# signal while it stops them only marks it again: the stop goes on.
+# of 4 s whatever is left is killed (stop_all below). Nothing is written
+# until then: a write blocks while the reader of the output does not read,
+# and that must not keep the suites running. The write or log print in
+# flight at the signal is ended (stop_output), and the log it cut is closed
+# first. Then the logs so far are printed, and the script ends by the same
+# signal, never with 0. A further signal while it stops them only marks it
+# again: the stop goes on.
 #
 # The suites are polled (kill -0, then wait for the status of one that is
 # gone) every half second: bash 3.2 has no `wait -n`, and xargs -P would
@@ -132,18 +136,54 @@ total="${#specs[@]}"
 # State per suite, by index: pid while it runs (also its process group's id),
 # started (SECONDS), took (seconds), and result: "" before it ends, else
 # "ok", "failed (exit N)", or "stopped by SIGNAME (exit N)".
-pids=() started=() took=() results=()
+pids=() started=() took=() results=() printed=()
 for ((i = 0; i < total; i++)); do
-  pids[i]="" started[i]="" took[i]="" results[i]=""
+  pids[i]="" started[i]="" took[i]="" results[i]="" printed[i]=""
 done
 
 log_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-run-suites.XXXXXX")"
-signalled=""
-# Only mark the signal here: the loop below acts on it at a point where the
-# state above is whole (not between a start and the note of its pid).
-trap 'signalled=${signalled:-INT}' INT
-trap 'signalled=${signalled:-TERM}' TERM
-trap 'signalled=${signalled:-HUP}' HUP
+# signalled: the first signal's name; stopped: 1 once the suites are stopped
+# after it. log_printer: the cat printing a log (print_log), kept as
+# report_write keeps its writer, for stop_output; open_end_mark: the
+# ::stop-commands:: mark of the log being printed, until its group closes.
+signalled="" stopped=0 log_printer="" log_printer_starting=0 open_end_mark=""
+
+# stop_output — end the output in flight: a bash 3.2 report writer
+# (report_write_stop) or the cat printing a log. Both run in the background
+# and are waited for, as bash runs a trap only after a foreground child
+# ends, and either one blocks while the reader of the output does not read.
+# A pid is trusted only as a live child of this shell, and one taken from $!
+# right after the fork too (the form of report_write_stop). Returns 0.
+stop_output() {
+  local pid="$log_printer" children
+  report_write_stop
+  if [[ -z "$pid" && "$log_printer_starting" == 1 ]]; then
+    pid="$( ( set +u; printf '%s' "$!" ) 2>/dev/null || true)"
+  fi
+  if [[ -n "$pid" ]]; then
+    children="$(pgrep -P $$ 2>/dev/null || true)"
+    case $'\n'"$children"$'\n' in
+      *$'\n'"$pid"$'\n'*) kill -KILL "$pid" 2>/dev/null || true ;;
+    esac
+  fi
+  return 0
+}
+
+# say FD LINE — a line of this script, through report_write. After a signal
+# nothing is written until the suites are stopped, and a write the signal
+# cut short (stop_output ended its writer) does not end this script under
+# set -e: the stop must still run. Any other failed write still ends it.
+say() {
+  [[ -z "$signalled" || "$stopped" == 1 ]] || return 0
+  report_write "$1" "$2" || [[ -n "$signalled" ]]
+}
+
+# The traps mark the signal and end the output in flight, nothing more: the
+# loop below acts on the signal at a point where the state above is whole
+# (not between a start and the note of its pid).
+trap 'signalled=${signalled:-INT}; stop_output' INT
+trap 'signalled=${signalled:-TERM}; stop_output' TERM
+trap 'signalled=${signalled:-HUP}; stop_output' HUP
 
 # kill_group I — KILL what is left of suite I: its tree, then anything still
 # in its process group (a child whose parent is gone stays in the group).
@@ -156,6 +196,7 @@ kill_group() {
 # suite is left running, and the logs go.
 on_exit() {
   local i
+  stop_output
   for ((i = 0; i < total; i++)); do
     [[ -z "${pids[i]}" ]] || kill_group "$i"
   done
@@ -182,7 +223,7 @@ start_suite() {
   pids[i]=$!
   set +m
   started[i]=$SECONDS
-  report_write 1 "[info] started ${specs[i]}"
+  say 1 "[info] started ${specs[i]}"
 }
 
 # end_suite I — take the exit status of suite I, which is gone. The status
@@ -205,41 +246,58 @@ end_suite() {
 # print_log I — suite I's log as a group titled with its result and time.
 # cat writes it: a child of this script whose writes no SIGCHLD of ours can
 # cut short (bash 3.2's printf can, #378; the lines here go through
-# report_write for the same reason). ::stop-commands:: keeps a line of the
-# log from acting as a workflow command (::endgroup:: would end the group).
+# report_write for the same reason), in the background and waited for (see
+# stop_output). ::stop-commands:: keeps a line of the log from acting as a
+# workflow command (::endgroup:: would end the group). After a signal a log
+# waits for stop_all, which prints it once the suites are stopped, and
+# closes first the one whose print the signal cut short.
 print_log() {
-  local i="$1" end_mark
-  end_mark="ci-run-suites-$RANDOM$RANDOM$RANDOM$RANDOM"
-  report_write 1 "::group::${specs[i]}: ${results[i]}, ${took[i]}s"
-  report_write 1 "::stop-commands::$end_mark"
-  cat "$log_dir/$i.log"
+  local i="$1" rc=0
+  [[ -z "$signalled" || "$stopped" == 1 ]] || return 0
+  printed[i]=1
+  open_end_mark="ci-run-suites-$RANDOM$RANDOM$RANDOM$RANDOM"
+  say 1 "::group::${specs[i]}: ${results[i]}, ${took[i]}s"
+  say 1 "::stop-commands::$open_end_mark"
+  log_printer_starting=1
+  cat "$log_dir/$i.log" &
+  log_printer=$!
+  log_printer_starting=0
+  wait "$log_printer" || rc=$?
+  log_printer=""
+  [[ "$rc" -eq 0 || -n "$signalled" ]] || return "$rc"
+  [[ -z "$signalled" || "$stopped" == 1 ]] || return 0
   if [[ -s "$log_dir/$i.log" && -n "$(tail -c 1 "$log_dir/$i.log")" ]]; then
-    report_write 1 ""
+    say 1 ""
   fi
-  report_write 1 "::$end_mark::"
-  report_write 1 "::endgroup::"
-  rm -f "$log_dir/$i.log"
+  close_group
+}
+
+# close_group — workflow commands back on, and the log's group ended.
+close_group() {
+  say 1 "::$open_end_mark::"
+  say 1 "::endgroup::"
+  open_end_mark=""
 }
 
 # summary — one line per suite, in the order given, and the failed ones.
 summary() {
   local i failed=""
-  report_write 1 "[info] == suites (at most $jobs at a time) =="
+  say 1 "[info] == suites (at most $jobs at a time) =="
   for ((i = 0; i < total; i++)); do
     case "${results[i]}" in
-      ok) report_write 1 "[ok] ${specs[i]}: ${took[i]}s" ;;
+      ok) say 1 "[ok] ${specs[i]}: ${took[i]}s" ;;
       "")
-        report_write 1 "[fail] ${specs[i]}: not run"
+        say 1 "[fail] ${specs[i]}: not run"
         failed+=" ${specs[i]}"
         ;;
       *)
-        report_write 1 "[fail] ${specs[i]}: ${results[i]}, ${took[i]}s"
+        say 1 "[fail] ${specs[i]}: ${results[i]}, ${took[i]}s"
         failed+=" ${specs[i]}"
         ;;
     esac
   done
   if [[ -n "$failed" ]]; then
-    fail "failed:$failed"
+    say 2 "[fail] failed:$failed"
     return 1
   fi
 }
@@ -258,46 +316,56 @@ descendants() {
 # group gets TERM (the suite's trap stops its children and removes its
 # fixture); after up to 4 s what is left is killed: each tree (kill_tree),
 # each group, and every process listed before the TERM (a child a suite
-# moved into a group of its own, then left behind). The logs are printed,
-# and the script ends by the signal.
+# moved into a group of its own, then left behind). Only then is anything
+# written: the log the signal cut short is closed, the logs not printed yet
+# are printed, and the script ends by the signal.
 stop_all() {
-  local sig="$signalled" i t alive running="" listed="" pid rc
+  local sig="$signalled" i t alive running="" at_signal=" " listed="" pid rc
   for ((i = 0; i < total; i++)); do
-    if [[ -n "${pids[i]}" ]] && ! kill -0 "${pids[i]}" 2>/dev/null; then
-      end_suite "$i"
+    if [[ -n "${pids[i]}" ]] && kill -0 "${pids[i]}" 2>/dev/null; then
+      running+=" ${specs[i]}"
+      at_signal+="$i "
+      listed+=" $(descendants "${pids[i]}" | tr '\n' ' ')"
     fi
   done
-  for ((i = 0; i < total; i++)); do
-    [[ -n "${pids[i]}" ]] || continue
-    running+=" ${specs[i]}"
-    listed+=" $(descendants "${pids[i]}" | tr '\n' ' ')"
-  done
-  fail "$TOOL_NAME: SIG$sig: stopping${running:- nothing}"
-  for ((i = 0; i < total; i++)); do
-    [[ -z "${pids[i]}" ]] || kill -TERM -- "-${pids[i]}" 2>/dev/null || true
+  for i in $at_signal; do
+    kill -TERM -- "-${pids[i]}" 2>/dev/null || true
   done
   for ((t = 0; t < 40; t++)); do
     alive=0
-    for ((i = 0; i < total; i++)); do
-      if [[ -n "${pids[i]}" ]] && kill -0 "${pids[i]}" 2>/dev/null; then alive=1; fi
+    for i in $at_signal; do
+      if kill -0 "${pids[i]}" 2>/dev/null; then alive=1; fi
     done
     [[ "$alive" -eq 1 ]] || break
     sleep 0.1
   done
-  for ((i = 0; i < total; i++)); do
-    [[ -z "${pids[i]}" ]] || kill_group "$i"
+  for i in $at_signal; do
+    kill_group "$i"
   done
   for pid in $listed; do
     kill -KILL "$pid" 2>/dev/null || true
   done
   for ((i = 0; i < total; i++)); do
     [[ -n "${pids[i]}" ]] || continue
-    rc=0
-    wait "${pids[i]}" 2>/dev/null || rc=$?
-    pids[i]=""
-    took[i]=$((SECONDS - started[i]))
-    results[i]="stopped by SIG$sig (exit $rc)"
-    print_log "$i"
+    case "$at_signal" in
+      *" $i "*)
+        rc=0
+        wait "${pids[i]}" 2>/dev/null || rc=$?
+        pids[i]=""
+        took[i]=$((SECONDS - started[i]))
+        results[i]="stopped by SIG$sig (exit $rc)"
+        ;;
+      *) end_suite "$i" ;;
+    esac
+  done
+  stopped=1
+  if [[ -n "$open_end_mark" ]]; then
+    say 1 ""
+    close_group
+  fi
+  say 2 "[fail] $TOOL_NAME: SIG$sig: stopped${running:- nothing}"
+  for ((i = 0; i < total; i++)); do
+    [[ -z "${results[i]}" || "${printed[i]}" == 1 ]] || print_log "$i"
   done
   summary || true
   trap - EXIT
@@ -334,7 +402,7 @@ while [[ "$ended" -lt "$total" ]]; do
     for ((i = 0; i < total; i++)); do
       [[ -z "${pids[i]}" ]] || still+=" ${specs[i]} ($((SECONDS - started[i]))s)"
     done
-    report_write 1 "[info] running:${still}"
+    say 1 "[info] running:${still}"
   fi
   [[ "$any_ended" -eq 1 || "$ended" -ge "$total" ]] || sleep 0.5
 done

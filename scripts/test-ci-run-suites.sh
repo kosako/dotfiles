@@ -206,7 +206,10 @@ done
 # 8) INT and TERM to the runner while suites run: every suite's tree is
 #    stopped (a TERM trap re-raising, a child in a group of its own, a suite
 #    and a child that ignore TERM), the logs so far and the suites not run
-#    are shown, and the runner ends by the signal.
+#    are shown, and the runner ends by the signal. The stubborn suite ends
+#    by the KILL after kill_tree stopped it (137), or, as seen once on the
+#    macOS runner, by a SIGHUP that reached it while it was stopped (129):
+#    either is a stop, and it is reported as one.
 for sig in INT TERM; do
   reset_state
   set -m
@@ -233,7 +236,7 @@ for sig in INT TERM; do
   want_rc=$((128 + $(kill -l "$sig")))
   if [[ "$rc" -eq "$want_rc" && -z "${left// /}" && -e "$st/trapped" && ! -e "$st/ran-never" ]] \
     && grep -Eq "^::group::test-trapper\.sh: stopped by SIG$sig \(exit 143\), [0-9]+s$" <<< "$out" \
-    && grep -Eq "^::group::test-stubborn\.sh: stopped by SIG$sig \(exit 137\), [0-9]+s$" <<< "$out" \
+    && grep -Eq "^::group::test-stubborn\.sh: stopped by SIG$sig \(exit (137|129)\), [0-9]+s$" <<< "$out" \
     && grep -Fxq '[fail] test-never.sh: not run' <<< "$out"; then
     ok "test passed: SIG$sig to the runner stops every suite's tree, shows the logs, and ends it by the signal ($rc)"
   else
@@ -242,5 +245,60 @@ for sig in INT TERM; do
     case_failed "SIG$sig to the runner (want exit $want_rc)"
   fi
 done
+
+# 9) A reader that stopped reading the output (a FIFO held open, never
+#    read): INT while the runner prints a long log stops the suites all the
+#    same, before anything more is written; once the output is read again
+#    the runner ends by the signal, with the cut log's group and its
+#    workflow commands closed, and no writer or log print left behind.
+reset_state
+mkdir -p "$fixture/rtmp"
+mkfifo "$fixture/out.fifo"
+# shellcheck disable=SC2217 # the read end is held open and never read, on purpose
+sleep "3009.$sleep_digits" < "$fixture/out.fifo" &
+hold_pid=$!
+fake test-loud.sh 'head -c 1048576 /dev/zero | tr "\0" x; : > "$FAKE_STATE/loud-done"'
+fake test-held-sleep.sh ': > "$FAKE_STATE/held-up"; exec sleep "3005.$FAKE_SLEEP"'
+set -m
+TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs 2 test-held-sleep.sh test-loud.sh \
+  > "$fixture/out.fifo" 2>&1 < /dev/null &
+stall_pid=$!
+set +m
+for ((t = 0; t < 200; t++)); do
+  [[ -e "$st/held-up" && -e "$st/loud-done" ]] && break
+  sleep 0.05
+done
+# The loud suite has ended, so the runner prints its log, and blocks there
+# once the pipe is full.
+sleep 1
+kill -INT "$stall_pid"
+held_left=""
+for ((t = 0; t < 100; t++)); do
+  held_left="$(pgrep -f "^sleep 3005[.]$sleep_digits\$" 2>/dev/null | tr '\n' ' ' || true)"
+  [[ -n "${held_left// /}" ]] || break
+  sleep 0.1
+done
+cat "$fixture/out.fifo" > "$fixture/stall.out" &
+drain_pid=$!
+rc=0
+{ wait "$stall_pid" || rc=$?; } 2>/dev/null
+wait "$drain_pid" || true
+kill -KILL "$hold_pid" 2>/dev/null || true
+{ wait "$hold_pid" || true; } 2>/dev/null
+left="$(pgrep -f "$fixture/(rtmp|scripts/ci-run-suites)" 2>/dev/null | tr '\n' ' ' || true)"
+out="$(cat "$fixture/stall.out")"
+marks_open="$(sed -n 's/^::stop-commands::\(.*\)$/\1/p' <<< "$out" | sort)"
+marks_closed="$(grep -E '^::ci-run-suites-[0-9]+::$' <<< "$out" | sed 's/^::\(.*\)::$/\1/' | sort || true)"
+if [[ "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" && -n "$marks_open" && "$marks_open" == "$marks_closed" ]] \
+  && [[ "$(grep -c '^::group::' <<< "$out")" -eq "$(grep -c '^::endgroup::$' <<< "$out")" ]] \
+  && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
+  && grep -Eq '^::group::test-loud\.sh: ok, [0-9]+s$' <<< "$out" \
+  && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
+  ok "test passed: INT while the output is not read stops the suites first, then closes the cut log and ends by the signal"
+else
+  printf 'held left: %s, left: %s\n' "${held_left:-none}" "${left:-none}" >&2
+  out="$(tail -20 <<< "$out")"
+  case_failed "INT while the output is not read (want exit 130)"
+fi
 
 ok "ci-run-suites tests passed"

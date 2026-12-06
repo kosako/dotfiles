@@ -286,7 +286,9 @@ same_list "CI jobs and scripts/test-*.sh" "$wiring/ci" "$wiring/files"
 # PARALLEL, so a group's parallel count is the one used), and every bash32
 # group has a list and a parallel count (from 1). A step that ran something
 # else, or only for some group, would leave the compares above true while
-# CI skipped the suites.
+# CI skipped the suites. The call is `exec ./scripts/ci-run-suites.sh`: a
+# cancel's SIGINT goes to the step's entry process only, so without exec it
+# would not reach the runner, which stops the suites on it.
 runner_step_ok() {
   local job="$1" want_env="$2" want_jobs="$3" steps
   steps="$(J="$job" yq -r '[.jobs[strenv(J)].steps[] | select((.run // "") | test("ci-run-suites\.sh"))] | length' "$workflow")"
@@ -299,15 +301,16 @@ runner_step_ok() {
         | (.env.SUITES // "") + "|" + (.env.PARALLEL // "" | tostring)' "$workflow")" == "$want_env" ]] \
       || return 1
   fi
-  # The call's words after its options are exactly $SUITES, and its --jobs
-  # count is WANT_JOBS when given.
+  # The one line that names the runner starts with exec, its words after
+  # the options are exactly $SUITES, and its --jobs count is WANT_JOBS when
+  # given.
   J="$job" yq -r '.jobs[strenv(J)].steps[] | select((.run // "") | test("ci-run-suites\.sh")) | .run' "$workflow" \
-    | awk -v want_jobs="$want_jobs" '{ i = 1; if ($i == "exec") i++ }
-        $i == "./scripts/ci-run-suites.sh" {
-          for (i++; i <= NF; i++) { if ($i == "--jobs" || $i == "-j") { i++; jobs = $i; continue } args = args " " $i }
+    | awk -v want_jobs="$want_jobs" '/ci-run-suites\.sh/ {
           calls++
+          if ($1 != "exec" || $2 != "./scripts/ci-run-suites.sh") { bad = 1; next }
+          for (i = 3; i <= NF; i++) { if ($i == "--jobs" || $i == "-j") { i++; jobs = $i; continue } args = args " " $i }
         }
-        END { exit !(calls == 1 && args == " $SUITES" && (want_jobs == "" || jobs == want_jobs)) }'
+        END { exit !(calls == 1 && !bad && args == " $SUITES" && (want_jobs == "" || jobs == want_jobs)) }'
 }
 for runner_job in validate bash32; do
   runner_env="" runner_jobs=""
@@ -318,7 +321,7 @@ for runner_job in validate bash32; do
   if runner_step_ok "$runner_job" "$runner_env" "$runner_jobs"; then
     ok "CI wiring: the $runner_job job runs its suite list through one ci-run-suites.sh step with no if"
   else
-    fail "CI wiring: the $runner_job job must have one step, with no if:, that runs ./scripts/ci-run-suites.sh on \$SUITES${runner_jobs:+ with --jobs $runner_jobs (SUITES and PARALLEL from the matrix)}"
+    fail "CI wiring: the $runner_job job must have one step, with no if:, that runs exec ./scripts/ci-run-suites.sh on \$SUITES${runner_jobs:+ with --jobs $runner_jobs (SUITES and PARALLEL from the matrix)}"
     wiring_failed=1
   fi
 done
@@ -330,6 +333,22 @@ else
   fail "CI wiring: bash32 groups without a suite list or a parallel count from 1: ${bad_groups% }"
   wiring_failed=1
 fi
+
+# The checks this workflow reports are the required checks of
+# .github/repo-baseline.json (#487, #694): a job or bash32 group renamed or
+# dropped leaves a required check that never reports, which every later
+# merge then waits on, and a new one must be required as well.
+{
+  yq -r '.jobs | to_entries | .[] | select(.key != "bash32") | (.value.name // .key)' "$workflow"
+  # shellcheck disable=SC2016 # the literal job name template, not an expansion
+  if [[ "$(yq -r '.jobs.bash32.name' "$workflow")" == 'bash32 (${{ matrix.group }})' ]]; then
+    yq -r '.jobs.bash32.strategy.matrix.include[].group | "bash32 (" + . + ")"' "$workflow"
+  else
+    printf '%s\n' "bash32 named $(yq -r '.jobs.bash32.name' "$workflow")"
+  fi
+} | LC_ALL=C sort > "$wiring/checks"
+yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline.json" | LC_ALL=C sort > "$wiring/required"
+same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
 
 # A bash32 step gated on one group (`if: matrix.group == '<group>'`) runs in
 # no group once that group is renamed, and the compares above only tell the

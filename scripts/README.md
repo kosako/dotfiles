@@ -241,8 +241,9 @@ CI の job の中で test suite を並べて回す(#694)。
 - 1 つが落ちても残りは走る。最後に suite ごとの結果と秒数を出し、落ちた suite の名前を並べる。signal で終わった suite も
   落ちた扱い。5 分ごとに、走っている suite と経過秒数を 1 行出す。
 - INT / TERM / HUP を受けると、走っている suite の process group に TERM を送り、4 秒待って残りを止める(kill_tree、group への
-  KILL、TERM の前に数えた子孫への KILL)。そこまでの log を出し、同じ signal で終わる。CI の step は `exec` で起動するので、
-  cancel の SIGINT がここに届く。
+  KILL、TERM の前に数えた子孫への KILL)。suite を止めるまでは何も書かない(出力を読む側が止まっていても、書き込みで待たずに
+  suite を止めるため)。signal の時点で書いていた行と log の表示は止め、途中で切れた log の group を閉じてから、残りの log を出し、
+  同じ signal で終わる。CI の step は `exec` で起動するので、cancel の SIGINT がここに届く。
 - 終了コードは、0 が全部 pass、1 が落ちた suite がある、2 が使い方の誤り(何も走らせない。空の一覧、`SUITE@N` の形でない語、
   実行できない file、part の無い suite への `@N`、重複、丸ごとと part の混在)、128+N が signal N で止めた。
 - bash 3.2 には `wait -n` が無いので、0.5 秒ごとに `kill -0` で終わりを調べ、終わった suite の終了コードを `wait` で取る。
@@ -350,8 +351,10 @@ validate job と bash32 の render 以外の group、render job と bash32 の r
 「最低限の validation」の最初の一覧、両 job の和と `scripts/test-*.sh`(source 専用の `test-lib.sh` と、`test-install-packages.sh`
 から呼ばれる `test-inventory.sh` を除く)が、それぞれ同じ集合であること(job ごとに比べるので、両 job で走る `test-npmrc.sh` を
 片方から落としても検出する。どれかの一覧が空なら fail)。validate job と bash32 job が `ci-run-suites.sh` を呼ぶ step を 1 つだけ持ち、
-その step に `if:` が無く、呼び出しが `$SUITES` だけを渡すこと(bash32 では `SUITES` と `PARALLEL` が matrix の `suites` と `parallel`、
-`--jobs "$PARALLEL"`)、bash32 の各 group が `suites` と 1 以上の `parallel` を持つこと。`test-install-packages.sh` が `test-inventory.sh`
+その step に `if:` が無く、呼び出しが `exec ./scripts/ci-run-suites.sh` で `$SUITES` だけを渡すこと(bash32 では `SUITES` と `PARALLEL` が
+matrix の `suites` と `parallel`、`--jobs "$PARALLEL"`。cancel の SIGINT は step の最初の process にしか届かないので、`exec` が要る)、
+bash32 の各 group が `suites` と 1 以上の `parallel` を持つこと。CI が報告する check の名前(`validate`・`render`・`bash32 (<group>)`)が
+`.github/repo-baseline.json` の `required_checks` と同じ集合であること(job や group の名前を変えると、報告されない必須の check が残るため)。`test-install-packages.sh` が `test-inventory.sh`
 を呼んでいること、bash32 job の step が `if: matrix.group == '<group>'` で名指す group がすべて matrix にあること(bash 3.2 の
 syntax check と validate-policy は others group でだけ走るので、group の名前が変わると黙ってどこでも走らなくなる。名指す step が
 1 つも無ければ fail)。読み取りの関数は、コメントにした呼び出し、suite でない語、part の欠け・重複・丸ごととの混在を fixture で確かめる。
@@ -369,6 +372,8 @@ syntax check と validate-policy は others group でだけ走るので、group 
 - 使い方の誤りが exit 2 で、何も走らせないこと。
 - INT と TERM で、走っている suite の木を残さず止めること(TERM を無視する suite と子、別の process group に移した子も)。
   走っていない suite を「not run」と出し、runner が同じ signal で終わること。
+- 出力を読む側が止まっている(FIFO を開いたまま読まない)間の INT でも、suite を先に止めること。読み始めると runner が signal で
+  終わり、途中で切れた log の group と workflow command の印が閉じ、書き込みや log の表示の process が残らないこと。
 
 ## test-zshrc-compinit.sh
 
