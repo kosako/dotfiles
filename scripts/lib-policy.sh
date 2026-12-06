@@ -1238,7 +1238,7 @@ policy_record_fields() {
 # no name is left over. Anything else keeps no memo (every read then goes
 # to yq per entry). Never fails.
 policy_memo_load_modules() {
-  local out line rest name kind cur=-1 ok=1 end=0 __pn_rest="$1" __pn_name
+  local out line rest kv name kind cur=-1 ok=1 end=0 __pn_rest="$1" __pn_name
   local -a mod_names=() mod_paths=() mod_req=() mod_reqbool=()
   POLICY_MEMO_MOD_FILE=""
   POLICY_MEMO_MOD_NAMES=()
@@ -1286,8 +1286,14 @@ policy_memo_load_modules() {
         ((cur >= 0)) || { ok=0; break; }
         policy_record_fields "$line" 3 || { ok=0; break; }
         rest="${line#E$'\t'}"
-        case "$rest" in
-          true$'\t'[!\ ]* | false$'\t'[!\ ]*) ;;
+        # "<key> <value>": the key is never empty and holds no whitespace
+        # (the read-safe check), so it ends at the first space; the verdict
+        # is the value's own boolean check, true only for the YAML boolean
+        # true or false (Codex review, PR #697).
+        kv="${rest#*$'\t'}"
+        [[ "$kv" == [!\ ]*\ * ]] || { ok=0; break; }
+        case "${rest%%$'\t'*}:${kv#* }" in
+          true:true | true:false | false:*) ;;
           *)
             ok=0
             break
@@ -1510,11 +1516,15 @@ policy_memo_load_profile() {
             ;;
         esac
         # The bool is the value's own boolean check: true only for the
-        # YAML boolean true or false (Codex review, PR #697).
-        if [[ "$f3" == true && "$rest" != true && "$rest" != false ]]; then
-          ok=0
-          break
-        fi
+        # YAML boolean true or false; an absent value (0) and one read per
+        # entry (x) carry no value (Codex review, PR #697).
+        case "$f2:$f3:$rest" in
+          1:true:true | 1:true:false | 1:false:* | 0:false: | x::) ;;
+          *)
+            ok=0
+            break
+            ;;
+        esac
         vn+=("$f1")
         vs+=("$f2")
         vb+=("$f3")

@@ -1488,7 +1488,9 @@ yq() {
     *)
       printf '%s\n' "$out" | awk -F '\t' -v mode="$memo_mode" -v k="$memo_kind" -v f="$memo_field" -v extra="$memo_extra" '
         function join(a, n,   s, j) { s = a[1]; for (j = 2; j <= n; j++) s = s "\t" a[j]; return s }
-        { line[NR] = $0; split($0, a, "\t"); if (a[1] == k) { last = NR; if (!first) first = NR; else if (!second) second = NR; if (a[4] == "true" && !firsttrue) firsttrue = NR } }
+        { line[NR] = $0; split($0, a, "\t"); if (a[1] == k) { last = NR; if (!first) first = NR; else if (!second) second = NR; if (a[4] == "true" && !firsttrue) firsttrue = NR }
+          if (a[1] == "E" && a[2] == "true" && !firstetrue) firstetrue = NR
+          if (a[1] == "V" && a[5] != "" && !firstvalue) firstvalue = NR }
         END {
           for (i = 1; i <= NR; i++) {
             l = line[i]
@@ -1500,6 +1502,9 @@ yq() {
             else if (mode == "swap" && i == second) l = line[first]
             if (mode == "set" && i == first) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
             if (mode == "settrue" && i == firsttrue) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
+            if (mode == "etruevalue" && i == firstetrue) { n = split(l, a, "\t"); sub(/ .*/, " zz-not-a-bool", a[3]); l = join(a, n) }
+            if (mode == "absentvalue" && i == firstvalue) { n = split(l, a, "\t"); a[3] = "0"; a[4] = "false"; l = join(a, n) }
+            if (mode == "xvalue" && i == firstvalue) { n = split(l, a, "\t"); a[3] = "x"; a[4] = ""; l = join(a, n) }
             if (mode == "dropfield" && i == first) { n = split(l, a, "\t"); l = join(a, n - 1) }
             if (mode == "addfield" && i == first) l = l "\tzz"
             if (mode == "missinglast" && i >= last && l != "END") continue
@@ -1601,6 +1606,10 @@ expect_no_memo profile "an N record before S" tofront N
 expect_no_memo profile "a module after S false" set S 2 false
 expect_no_memo profile "a capability key after N false" set N 2 false
 expect_no_memo profile "a true bool with a value other than true or false" settrue V 5 zz-not-a-bool
+expect_no_memo profile "an absent value that carries a value" absentvalue V
+expect_no_memo profile "a value read per entry that carries a value" xvalue V
+expect_no_memo modules "a true verdict with a value other than true or false" etruevalue E
+expect_no_memo modules "a requires line without its value" set E 3 zz-key-only
 expect_no_memo profile "an empty module name" set L 2 ""
 expect_no_memo profile "an empty capability key" set A 2 ""
 # A child line after END would join the last record.
