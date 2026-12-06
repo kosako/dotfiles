@@ -460,6 +460,16 @@ if [ -e $(shell_single_quote "$wstate/swap") ]; then
   mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.1.log")
   printf '%s\n%s\n' $(shell_single_quote "2026-12-06T12:00:01.000+09:00  1-2 DeviceManager  inf CORE  waking up") $(shell_single_quote "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err [SERIALX1234567]: Preheat  Read FW version: FAILED") > $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
 fi
+if [ -e $(shell_single_quote "$wstate/cut") ]; then
+  rm -f $(shell_single_quote "$wstate/cut")
+  perl -e 'truncate(\$ARGV[0], 0) or die' $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+  i=0
+  printf '%s\n' $(shell_single_quote "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err [SERIALX1234567]: Preheat  Read FW version: FAILED") >> $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+  while [ "\$i" -lt 20 ]; do
+    printf '%s\n' $(shell_single_quote "2026-12-06T12:00:01.000+09:00  1-2 DeviceManager  inf CORE  waking up") >> $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+    i=\$((i + 1))
+  done
+fi
 exec $(shell_single_quote "$real_tail") "\$@"
 SH
 chmod +x "$wfake/osascript" "$wfake/sleep" "$wfake/tail"
@@ -474,7 +484,7 @@ ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CO
 wreset() {
   rm -rf "${whome:?}"
   rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" "${wstate:?}/two" \
-    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap"
+    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut"
   mkdir -p "${wtool%/*}" "${wlog%/*}"
   cat > "$wtool" <<SH
 #!/bin/sh
@@ -920,6 +930,67 @@ else
   else
     flunk "a log cut and written again in place past the offset must be read from its start"
   fi
+fi
+
+# Codex review, PR #691 (round 4): the checksum covers every byte before the
+# offset, and a cut in place while the log is read leaves nothing done.
+if command -v perl >/dev/null 2>&1; then
+  wreset
+  i=0
+  while [[ "$i" -lt 50 ]]; do
+    printf '%s\n' "$ok_line" >> "$wlog"
+    i=$((i + 1))
+  done
+  wrun
+  old_offset="$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")"
+  # Cut in place past the first 4096 bytes, then written again: the failure
+  # line lands before the old offset, and more lines go past it.
+  perl -e 'truncate($ARGV[0], 5000) or die' "$wlog"
+  printf '\n%s\n' "$fail_line" >> "$wlog"
+  i=0
+  while [[ "$i" -lt 20 ]]; do
+    printf '%s\n' "$ok_line" >> "$wlog"
+    i=$((i + 1))
+  done
+  size="$(wc -c < "$wlog" | tr -d ' ')"
+  if [[ "$size" -le "$old_offset" || "$old_offset" -le 5000 ]]; then
+    ok "test skipped: the fixture log did not grow past the offset"
+  else
+    wrun
+    if reenumerated; then
+      pass "a log cut in place past its first 4096 bytes and written again is read from its start"
+    else
+      flunk "a log cut in place past its first 4096 bytes must be read from its start"
+    fi
+  fi
+
+  wreset
+  i=0
+  while [[ "$i" -lt 10 ]]; do
+    printf '%s\n' "$ok_line" >> "$wlog"
+    i=$((i + 1))
+  done
+  wrun
+  saved="$(cat "$wsd/streamdeck-heal.state")"
+  printf '%s\n' "$ok_line" >> "$wlog"
+  # The fake tail cuts the log in place (the same inode) and writes it
+  # again, a failure line first, just before it reads it.
+  : > "$wstate/cut"
+  wrun
+  if [[ -z "$(calls)" && "$(cat "$wsd/streamdeck-heal.state")" == "$saved" && ! -e "$wstate/cut" ]]; then
+    pass "a log cut in place while it is read: nothing is acted on, and the offset stays"
+  else
+    flunk "a log cut in place while it is read must leave nothing acted on and the offset as it was"
+  fi
+  wrun
+  wrun
+  if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+    pass "the log cut in place is then read from its start, and its failure line is acted on once"
+  else
+    flunk "the failure line of the log cut in place must be acted on exactly once"
+  fi
+else
+  ok "test skipped: no perl to cut a file in place"
 fi
 
 section "unit: report_streamdeck_heal_history"

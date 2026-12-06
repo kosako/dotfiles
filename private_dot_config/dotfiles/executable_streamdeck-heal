@@ -19,7 +19,8 @@
 #   restarts) or cut shorter is read from its start. Only whole lines are
 #   read; a line still being written waits for the next run. A log cut and
 #   written again past the offset in place (the same inode) is told by the
-#   checksum of its first bytes, kept with the offset. The log is read once,
+#   checksum of its bytes before the offset, kept with the offset, and
+#   checked again after the reads. The log is read once,
 #   into memory (never into a file: its lines carry the device's serial
 #   number), and used only when its inode is the same before and after the
 #   read (a log replaced while it was read waits for the next run; Codex
@@ -97,13 +98,13 @@ inode_of() {
   ls -i "$app_log" 2>/dev/null | awk '{print $1}'
 }
 
-# head_sum OFFSET — the checksum of the app log's first bytes up to OFFSET
-# (at most 4096): kept with the offset, it tells a log cut and written
-# again in place from the one the offset was taken in.
+# head_sum OFFSET — the checksum of the app log's bytes before OFFSET (all
+# of them: a cut that kept some first bytes is told too; Codex review, PR
+# #691): kept with the offset, it tells a log cut and written again in place
+# from the one the offset was taken in. Reading a log of some megabytes
+# every 30 seconds is cheap next to the app writing it.
 head_sum() {
-  local n="$1"
-  [[ "$n" -le 4096 ]] || n=4096
-  head -c "$n" "$app_log" 2>/dev/null | cksum | awk '{print $1}'
+  head -c "$1" "$app_log" 2>/dev/null | cksum | awk '{print $1}'
 }
 
 # take OFFSET COUNT INODE — read COUNT bytes from OFFSET (0-based) of the
@@ -180,6 +181,10 @@ elif [[ "$(head_sum "$offset")" != "$s_sum" ]]; then
   # The same file, cut and written again past the offset.
   offset=0
 fi
+# The bytes before the offset as they are now; they must be the same after
+# every read below, or the file changed under the reads.
+before_sum="$(head_sum "$offset")"
+[[ "$before_sum" =~ $num_re ]] || exit 0
 if [[ "$size" -eq "$offset" ]]; then
   [[ "$offset" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$offset" "$(head_sum "$offset")"
   exit 0
@@ -192,8 +197,11 @@ consumed="$(whole_lines)"
 [[ "$consumed" =~ $num_re ]] || exit 0
 next="$((offset + consumed))"
 next_sum="$(head_sum "$next")"
-# Both reads were of the file the offset belongs to.
-[[ "$next_sum" =~ $num_re && "$(inode_of)" == "$inode" ]] || exit 0
+# All the reads were of one file, unchanged before the offset: the same
+# inode, and the same bytes before the offset as before the reads (a cut in
+# place while they ran leaves nothing done and the offset where it was;
+# Codex review, PR #691).
+[[ "$next_sum" =~ $num_re && "$(head_sum "$offset")" == "$before_sum" && "$(inode_of)" == "$inode" ]] || exit 0
 if [[ "$consumed" -eq 0 ]]; then
   [[ "$offset" -eq "$s_offset" && "$s_inode" == "$inode" ]] || save_state "$inode" "$offset" "$(head_sum "$offset")"
   exit 0
