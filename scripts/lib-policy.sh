@@ -492,9 +492,9 @@ report_codex_requirements_state() {
   repair="sudo chown root:wheel $dir $file && sudo chmod 0755 $dir && sudo chmod 0644 $file"
   case "$state" in
     ok)
-      ok "Codex managed requirements: $file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh and ~/.aws from Codex's sandboxed commands)" ;;
+      ok "Codex managed requirements: $file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh, ~/.aws and other apps' data in ~/Library/Containers and ~/Library/Group Containers from Codex's sandboxed commands)" ;;
     missing)
-      action "Codex managed requirements not installed: $file is absent, so Codex's sandboxed commands can read ~/.ssh and ~/.aws (docs/ai-environment-boundary.md)" \
+      action "Codex managed requirements not installed: $file is absent, so Codex's sandboxed commands can read ~/.ssh, ~/.aws and other apps' data (docs/ai-environment-boundary.md)" \
         "\$ $install" ;;
     differs)
       action "Codex managed requirements differ from the repo: $file is not the repo's system/codex/requirements.toml (contents not shown; diff them, then reinstall)" \
