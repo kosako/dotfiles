@@ -17,15 +17,19 @@ source "$SCRIPT_DIR/test-lib.sh"
 # here; the AT-override case re-sets it explicitly for its own invocation.
 unset AGENT_TOOLS
 
-# The suite runs in parts on CI's macOS runner, where it is slowest (#456):
-# TEST_DOCTOR_PART=N runs the shared setup below and part N only; unset or
-# empty runs every part, as locally and on the Linux validate job. Each part
-# is one contiguous range of cases inside `if doctor_part N; then` ... `fi`,
-# so a case added inside a range joins that part, and what more than one
-# part uses (helpers, the fixture HOME, the host-tool stubs) belongs to the
+# The suite runs in parts on CI (#456, #694): TEST_DOCTOR_PART=N runs the
+# shared setup below and part N only; unset or empty runs every part, as
+# locally. CI runs every part alone, some of them side by side
+# (scripts/ci-run-suites.sh), so no part may rely on what a case of another
+# part made. Each part is one contiguous range of cases inside
+# `if doctor_part N; then` ... `fi`, so a case added inside a range joins
+# that part, and what more than one part uses (helpers, the fixture HOME,
+# the host-tool stubs, the fixtures made before part 1) belongs to the
 # setup before part 1. Any other value stops the suite before it runs a
-# case, so a typo cannot pass with nothing tested.
-doctor_parts=3
+# case, so a typo cannot pass with nothing tested. The cuts sit between
+# sections and keep the parts' times on the macOS runner close (the CI job
+# log gives each case's time).
+doctor_parts=6
 if [[ -n "${TEST_DOCTOR_PART-}" ]] \
   && ! [[ "$TEST_DOCTOR_PART" =~ ^[1-9]$ && "$TEST_DOCTOR_PART" -le "$doctor_parts" ]]; then
   printf 'TEST_DOCTOR_PART must be empty or 1 to %s, got: %s\n' "$doctor_parts" "$(display_safe "$TEST_DOCTOR_PART")" >&2
@@ -123,7 +127,12 @@ cleanup_fixtures() {
   chmod -R u+rwX "$fixture_home" 2>/dev/null || true
   rm -rf "$fixture_home" ${host_stub_dir:+"$host_stub_dir"}
 }
-trap cleanup_fixtures EXIT
+# bash 3.2 exits 0 when set -u stops a script that has an EXIT trap (the trap
+# sees $? = 0), so a part that reads a variable only another part sets would
+# end early and still pass. The suite fails unless it reached its last line
+# (doctor_done) or is already failing (#694).
+doctor_done="" doctor_exit_rc=0
+trap 'doctor_exit_rc=$?; cleanup_fixtures; [[ -n "$doctor_done" || "$doctor_exit_rc" -ne 0 ]] || exit 1' EXIT
 trap 'cleanup_fixtures; trap - INT; kill -INT $$' INT
 trap 'cleanup_fixtures; trap - TERM; kill -TERM $$' TERM
 [[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$fixture_home"
@@ -162,9 +171,9 @@ done
 # leading "~" a substring; after a "!" no ABSENT_SUBSTRING may appear (a
 # further "!" only separates); a failure shows the output and every miss.
 # The checks are expanded with the ${a[@]+"${a[@]}"} guard: bash 3.2 under
-# set -u calls an empty "${a[@]}" unbound. Part 1 (C, D, F, G and the gi /
-# hc / ur wrappers) and part 3's agent launch guard cases (AL) use it, so it
-# is defined in the shared setup.
+# set -u calls an empty "${a[@]}" unbound. Cases in several parts use it
+# (C, D, F, G, the gi / hc / ur wrappers, AL), so it is defined in the
+# shared setup.
 doctor_expect() {
   local label="$1" run_args=() checks=() mode=run arg out rc=0
   shift
@@ -186,8 +195,33 @@ doctor_expect() {
   fi
 }
 
-# ---- part 1 of 3 (TEST_DOCTOR_PART=1): from here to the herdr integration
-# cases (HI) ----
+# Fixtures that cases of more than one part use, made before part 1 (#694).
+# optout_root: a copy of the repo with the agent-tools status opt-in off,
+# whose doctor case A (part 1) and UR-7 (part 3) run.
+optout_root="$fixture_home/.dotfiles-optout"
+copy_repo_fixture "$optout_root"
+set_capability_all "$optout_root" enableAgentToolsStatus false
+# The herdr fake of HI (part 4), which NA-e (part 5) writes again for a HOME
+# of its own: herdr in $hi_fakebin, naming $hi_claude_body and
+# $hi_codex_body as they are when it is written.
+hi_fakebin="$fixture_home/herdrfake"
+# write_fake_herdr_status CLAUDE_STATE CODEX_STATE MODE
+write_fake_herdr_status() {
+  cat > "$hi_fakebin/herdr" <<SH
+#!/bin/sh
+[ "\$1" = integration ] && [ "\$2" = status ] || exit 2
+[ /dev/fd/0 -ef /dev/null ] || : > "$hi_fakebin/stdin-leaked"
+if [ "$3" = hang ]; then sleep 60 & printf '%s\\n' "\$!" > "$hi_fakebin/sleep.pid"; wait; fi
+if [ "$3" = interrupt ]; then sleep 60 & printf '%s\\n' "\$!" > "$hi_fakebin/sleep.pid"; kill -TERM "\$(cat "$hi_fakebin/doctor.pid")"; wait; fi
+if [ "$3" = ok-nonl ]; then printf '%s\\n%s' "claude: $1 ($hi_claude_body)" "codex: $2 ($hi_codex_body)"; exit 0; fi
+printf '%s\\n' "claude: $1 ($hi_claude_body)" "codex: $2 ($hi_codex_body)"
+[ "$3" = ok ]
+SH
+  chmod +x "$hi_fakebin/herdr"
+}
+
+# ---- part 1 of 6 (TEST_DOCTOR_PART=1): from here to the global gitignore
+# cases (GI) ----
 if doctor_part 1; then
 
 # A leftover enforce-mode .npmrc, as after switching personal -> work.
@@ -341,11 +375,9 @@ write_root_pinned_status_sh "$agent_scripts/status.sh" \
   '{"contract_version":3,"repo":{"present":true,"clean":true},"assets":{"total":1,"manifest_errors":0},"checks":{"manifest_validation":"pass","prompt_injection_static":"pass"},"generated":{"total":1,"stale":0},"register":{"catalog_present":true,"registered":1,"human_review_required":0,"unsupported":0},"sync_targets":[{"tool":"codex","name":"x","state":"conflict"},{"tool":"codex","name":"y","state":"deployed_but_inactive"}]}'
 
 # A) Opt-in disabled: present but status.sh must not run. Force the capability
-#    off in a throwaway copy so the test is independent of the real default
-#    (personal opts in by default since #73), mirroring the opt-in copy below.
-optout_root="$fixture_home/.dotfiles-optout"
-copy_repo_fixture "$optout_root"
-set_capability_all "$optout_root" enableAgentToolsStatus false
+#    off in a throwaway copy (optout_root, made before part 1) so the test
+#    is independent of the real default (personal opts in by default since
+#    #73), mirroring the opt-in copy below.
 rm -f "$agent_marker"
 if at_out="$(HOME="$fixture_home" "$optout_root/scripts/doctor.sh" personal 2>&1)"; then
   if grep -Fq "status read disabled" <<< "$at_out" && [[ ! -e "$agent_marker" ]]; then
@@ -1044,6 +1076,12 @@ gc_action_check "gh credential helper off with a file left by another profile ->
 gc_action_check "gh credential helper off with the module listed and the file present -> action chezmoi apply" "$gc_off" work "$PATH" \
   "enableGhCredentialHelper=false but $gc_file lingers; the ~/.gitconfig include still sends GitHub HTTPS to gh — run chezmoi apply to prune it" "\$ chezmoi apply"
 rm -rf "${gc_home:?}" "${gc_nogh_bin:?}" "${gc_sysbin:?}" "${gc_space_bin:?}"
+
+fi # end of part 1
+
+# ---- part 2 of 6 (TEST_DOCTOR_PART=2): from the global gitignore cases
+# (GI) to the CI runner VM cases (CV) ----
+if doctor_part 2; then
 
 # Global gitignore report (git-ignore module, #248). doctor stays report-only
 # / exit 0 and must tell apart: managed file in effect (ok), missing
@@ -1968,6 +2006,12 @@ if [[ -s "$ob_state/calls" ]]; then
   status=1
 fi
 rm -rf "$ob_home" "$ob_fakebin" "$ob_state" "$ob_tools" "$ob_sysbin" "$ob_dockeronly"
+
+fi # end of part 2
+
+# ---- part 3 of 6 (TEST_DOCTOR_PART=3): from the CI runner VM cases (CV)
+# to the SSH 1Password agent cases ----
+if doctor_part 3; then
 
 # CV) CI runner VM (ci-runner-vm module, #656). doctor stays report-only /
 #     exit 0. The managed ~/.colima/ci/colima.yaml missing -> action naming
@@ -3143,6 +3187,12 @@ else
   status=1
 fi
 rm -rf "$ur_home" "$ur_ctl" "$ur_ran" "$ur_asked"
+
+fi # end of part 3
+
+# ---- part 4 of 6 (TEST_DOCTOR_PART=4): from the SSH 1Password agent
+# cases to the kill_tree cases (KT) ----
+if doctor_part 4; then
 
 # SSH 1Password agent report (enable1PasswordSSH, issue #17). doctor stays
 # report-only / exit 0 and must reflect both the active and the dangling
@@ -4579,12 +4629,6 @@ else
   status=1
 fi
 
-fi # end of part 1
-
-# ---- part 2 of 3 (TEST_DOCTOR_PART=2): from the herdr integration cases
-# (HI) to the AI policy cases (AIP) ----
-if doctor_part 2; then
-
 # HI) herdr integration (#225): enableHerdrIntegration is ON for committed
 #     personal, so doctor reports the SessionStart registration in BOTH AI
 #     homes plus the herdr-installed bodies' presence (contents-blind) and
@@ -4613,22 +4657,8 @@ hi_root="$fixture_home/.dotfiles-herdr"
 copy_repo_fixture "$hi_root"
 hi_claude_body="$fixture_home/.claude/hooks/herdr-agent-state.sh"
 hi_codex_body="$fixture_home/.codex/herdr-agent-state.sh"
-hi_fakebin="$fixture_home/herdrfake"
+# The herdr fake: write_fake_herdr_status (before part 1).
 mkdir -p "$hi_fakebin"
-# write_fake_herdr_status CLAUDE_STATE CODEX_STATE MODE
-write_fake_herdr_status() {
-  cat > "$hi_fakebin/herdr" <<SH
-#!/bin/sh
-[ "\$1" = integration ] && [ "\$2" = status ] || exit 2
-[ /dev/fd/0 -ef /dev/null ] || : > "$hi_fakebin/stdin-leaked"
-if [ "$3" = hang ]; then sleep 60 & printf '%s\\n' "\$!" > "$hi_fakebin/sleep.pid"; wait; fi
-if [ "$3" = interrupt ]; then sleep 60 & printf '%s\\n' "\$!" > "$hi_fakebin/sleep.pid"; kill -TERM "\$(cat "$hi_fakebin/doctor.pid")"; wait; fi
-if [ "$3" = ok-nonl ]; then printf '%s\\n%s' "claude: $1 ($hi_claude_body)" "codex: $2 ($hi_codex_body)"; exit 0; fi
-printf '%s\\n' "claude: $1 ($hi_claude_body)" "codex: $2 ($hi_codex_body)"
-[ "$3" = ok ]
-SH
-  chmod +x "$hi_fakebin/herdr"
-}
 hi_claude_ok="managed ~/.claude/settings.json registers SessionStart -> herdr-agent-state.sh session; body present"
 hi_codex_ok="managed ~/.codex/hooks.json registers SessionStart -> herdr-agent-state.sh session; body present"
 hi_codex_note="(Codex: inert until a one-time /hooks trust; the installer also sets [features] hooks = true in codex-owned ~/.codex/config.toml, which dotfiles does not manage)"
@@ -5058,6 +5088,12 @@ pw_expect "1Password: secret access disabled for work, op on PATH never run" "$p
   "$pw_disabled" ! "op found" "$pw_missing"
 rm -rf "${pw_fakebin:?}" "${pw_tools:?}" "${pw_sysbin:?}" "$pw_calls"
 
+fi # end of part 4
+
+# ---- part 5 of 6 (TEST_DOCTOR_PART=5): from the kill_tree cases (KT) to
+# the agent launch guard and Claude launch baseline cases (AL, CB) ----
+if doctor_part 5; then
+
 # KT) kill_tree itself (lib-policy.sh, #440). HI-d4 and the suite interrupt
 #     check catch a kill_tree that lists a process's children before it
 #     stops the process, but not its wait for the stop: SIGSTOP is delivered
@@ -5236,7 +5272,7 @@ id_canary_email="canary-identity-9f2b@example.invalid"
 id_canary_name="Canary Identity Name"
 mkdir -p "$fixture_home/.config/git"
 # The project roots this block finds (~/src/agent when part 1 ran, from the
-# agent-tools cases; none under TEST_DOCTOR_PART=2) are kept by the cleanup
+# agent-tools cases; none when part 5 runs alone) are kept by the cleanup
 # below, the ones it makes are removed.
 id_roots_before=" "
 for id_ctx in personal work client sandbox agent; do
@@ -6646,8 +6682,9 @@ rm -rf "$na_fakebin"
 #     NA-e) work machine (settings modules inactive) with herdr on PATH but
 #           its integrations not installed -> an action per agent naming the
 #           installer; installed -> informational only; herdr absent -> a
-#           pointer to the catalog section, no action. Reuses the herdr
-#           fake from the HI block (rebuilt here; HI removed it).
+#           pointer to the catalog section, no action. Writes the herdr
+#           fake of HI again (write_fake_herdr_status, made before part 1):
+#           HI removed it, or ran in another part.
 mkdir -p "$hi_fakebin" "$na_home/.claude" "$na_home/.codex"
 hi_claude_body="$na_home/.claude/hooks/herdr-agent-state.sh"
 hi_codex_body="$na_home/.codex/herdr-agent-state.sh"
@@ -6772,12 +6809,6 @@ else
 fi
 rm -rf "$cv_fakebin"
 unset -f write_fake_version_cli
-
-fi # end of part 2
-
-# ---- part 3 of 3 (TEST_DOCTOR_PART=3): from the AI policy cases (AIP) to
-# the end ----
-if doctor_part 3; then
 
 # AL) agent launch guard (#491). doctor finds the guard block in the
 #     deployed ~/.zshrc and runs the block's own _agent_launch_allowed under
@@ -7003,6 +7034,12 @@ doctor_expect "Claude launch baseline left where claude-settings is active -> ac
 cb_action_step "Claude launch baseline left where claude-settings is active -> the apply step under --actions-only" \
   "        \$ chezmoi apply" "$al_nomod" personal
 rm -f "$cb_file"
+
+fi # end of part 5
+
+# ---- part 6 of 6 (TEST_DOCTOR_PART=6): from the AI policy cases (AIP) to
+# the end ----
+if doctor_part 6; then
 
 # AIP) AI policy — Codex permission surface (#139). doctor watches the two
 #      accumulation channels report-only: (1) a fixed probe list of outward/
@@ -9143,7 +9180,7 @@ else
 fi
 rm -rf "${nt_home:?}" "${nt_fakebin:?}" "${nt_sysbin:?}" "$nt_calls"
 
-fi # end of part 3
+fi # end of part 6
 
 # doctor never runs op (#662): no run of this suite, in any part and for any
 # profile, may have reached the host stub op, which records each call.
@@ -9156,4 +9193,5 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "doctor tests passed${TEST_DOCTOR_PART:+ (part $TEST_DOCTOR_PART of $doctor_parts)}"
 fi
+doctor_done=1
 exit "$status"

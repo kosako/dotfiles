@@ -43,8 +43,9 @@ env:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    # Recent runs took 24-37 minutes (test-doctor is most of it). The limit
-    # stops a hung test long before the 360-minute default.
+    # One suite at a time, runs took 24-44 minutes (test-doctor 25 of them);
+    # the tests step now runs them side by side (#694). The limit stops a
+    # hung test long before the 360-minute default.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,68 +92,35 @@ jobs:
             zsh -n "$file"
           done
 
-      - name: shell syntax gate regression tests
-        run: ./scripts/test-shell-syntax.sh
-
-      - name: ai-clip (Ctrl-O) helper tests
-        run: ./scripts/test-ai-clip.sh
-
-      - name: zshrc compinit daily cache tests
-        run: ./scripts/test-zshrc-compinit.sh
-
-      - name: zshrc PATH and source order tests
-        run: ./scripts/test-zshrc-order.sh
-
-      - name: herdr pane name hook tests
-        run: ./scripts/test-herdr-pane-name.sh
-
-      - name: Codex managed requirements tests
-        run: ./scripts/test-codex-requirements.sh
-
-      - name: Lima DNS port forward check tests
-        run: ./scripts/test-lima-dns-forward.sh
-
-      - name: Stream Deck heal tool tests
-        run: ./scripts/test-streamdeck-heal.sh
-
-      - name: gclone helper tests
-        run: ./scripts/test-gclone.sh
-
-      - name: agent launch guard tests
-        run: ./scripts/test-agent-launch-guard.sh
-
-      - name: CLI checked versions tests
-        run: ./scripts/test-cli-checked-versions.sh
-
       - name: shellcheck (warning and above)
         run: shellcheck -S warning scripts/*.sh
 
       - name: validate policy
         run: ./scripts/validate-policy.sh --all
 
-      - name: policy fail-closed tests
-        run: ./scripts/test-policy.sh
-
-      - name: gitconfig safety tests
-        run: ./scripts/test-gitconfig.sh
-
-      - name: npmrc hardening tests
-        run: ./scripts/test-npmrc.sh
-
-      - name: doctor tests
-        run: ./scripts/test-doctor.sh
-
-      - name: private-backup secrets-gate tests
-        run: ./scripts/test-secrets-gate.sh
-
-      - name: private-backup backup/verify tests
-        run: ./scripts/test-private-backup.sh
-
-      - name: catalog install gate tests
-        run: ./scripts/test-install-packages.sh
-
-      - name: preflight report-only tests
-        run: ./scripts/test-preflight.sh
+      # Every suite of this job side by side, at most four at a time on the
+      # runner's four vCPUs (scripts/ci-run-suites.sh, #694): the longest
+      # first, test-doctor as its six parts (TEST_DOCTOR_PART). Each suite's
+      # log is one group of the output; every suite runs even after one
+      # fails, and the failed ones are named at the end. exec makes the
+      # runner the step's process: GitHub sends a cancel's SIGINT to that
+      # process only, and the runner then stops the suites and prints their
+      # logs so far.
+      - name: tests
+        env:
+          SUITES: >-
+            test-policy.sh
+            test-doctor.sh@1 test-doctor.sh@2 test-doctor.sh@3
+            test-doctor.sh@4 test-doctor.sh@5 test-doctor.sh@6
+            test-preflight.sh test-private-backup.sh test-herdr-pane-name.sh
+            test-install-packages.sh test-streamdeck-heal.sh test-secrets-gate.sh
+            test-gitconfig.sh test-ai-clip.sh test-agent-launch-guard.sh
+            test-zshrc-compinit.sh test-zshrc-order.sh test-codex-requirements.sh
+            test-shell-syntax.sh test-lima-dns-forward.sh test-gclone.sh
+            test-npmrc.sh test-cli-checked-versions.sh test-ci-run-suites.sh
+        run: |
+          set -f
+          exec ./scripts/ci-run-suites.sh --jobs 4 $SUITES
 
       - name: whitespace check (committed tree)
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
@@ -169,34 +137,48 @@ jobs:
   bash32:
     name: bash32 (${{ matrix.group }})
     runs-on: macos-latest
-    # test-doctor alone took about 56 minutes here (each case is a full
+    # test-doctor alone takes about 66 minutes here (each case is a full
     # doctor run, and process start-up is slow on the macOS runner), so the
-    # tests run as parallel groups, test-doctor as its three parts
-    # (TEST_DOCTOR_PART, about 20 minutes each, #456), and the wait is the
-    # slowest group's.
+    # tests run as parallel groups (#456), and inside a group up to
+    # matrix.parallel suites side by side (scripts/ci-run-suites.sh, #694):
+    # test-doctor as its six parts (TEST_DOCTOR_PART, 9-12 minutes each
+    # alone), two per doctor group, and test-policy as its two parts
+    # (TEST_POLICY_PART) in others. The wait is the slowest group's. The
+    # account runs at most five macOS jobs at once, so one of the six waits
+    # for the first to end: private-backup and render stay short.
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
+          # suites: SUITE or SUITE@PART (scripts/ci-run-suites.sh), the
+          # longest first; parallel: how many run at a time (the runner has
+          # three CPUs). The doctor parts are paired by their time here
+          # (parts 3, 5 and 4 are the longest).
           - group: doctor-1
-            suites: test-doctor.sh
-            part: 1
+            suites: test-doctor.sh@3 test-doctor.sh@1
+            parallel: 2
           - group: doctor-2
-            suites: test-doctor.sh
-            part: 2
+            suites: test-doctor.sh@5 test-doctor.sh@2
+            parallel: 2
           - group: doctor-3
-            suites: test-doctor.sh
-            part: 3
+            suites: test-doctor.sh@4 test-doctor.sh@6
+            parallel: 2
           - group: private-backup
-            suites: test-secrets-gate.sh test-private-backup.sh
+            suites: test-private-backup.sh test-secrets-gate.sh
+            parallel: 1
           - group: others
             suites: >-
-              test-shell-syntax.sh test-ai-clip.sh test-zshrc-compinit.sh
-              test-zshrc-order.sh test-herdr-pane-name.sh test-gclone.sh test-agent-launch-guard.sh
-              test-cli-checked-versions.sh test-codex-requirements.sh test-lima-dns-forward.sh test-streamdeck-heal.sh
-              test-policy.sh test-gitconfig.sh
-              test-npmrc.sh test-install-packages.sh test-preflight.sh
+              test-policy.sh@1 test-policy.sh@2 test-preflight.sh
+              test-install-packages.sh test-herdr-pane-name.sh test-streamdeck-heal.sh
+              test-gitconfig.sh test-agent-launch-guard.sh test-ai-clip.sh
+              test-zshrc-compinit.sh test-zshrc-order.sh test-codex-requirements.sh
+              test-shell-syntax.sh test-lima-dns-forward.sh test-npmrc.sh
+              test-gclone.sh test-cli-checked-versions.sh test-ci-run-suites.sh
+            # Two at a time: the group ends well before the doctor groups,
+            # and fewer suites side by side keep the timing bounds of
+            # test-policy's EINTR cases and test-herdr-pane-name loose.
+            parallel: 2
           # The render job's suites (test-npmrc again: its rendered-content
           # section needs chezmoi, which only this group installs).
           - group: render
@@ -207,6 +189,9 @@ jobs:
               test-ci-runner-autostart.sh test-private-backup-auto.sh
               test-agent-tools-usage-reader.sh
               test-git-hook-gates.sh test-starship.sh test-ssh.sh test-npmrc.sh
+            # One at a time: test-ci-runner-autostart's bounds of a few
+            # seconds (6n2, 6n3, 6o) are kept on a runner doing nothing else.
+            parallel: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -282,24 +267,18 @@ jobs:
         if: matrix.group == 'others'
         run: ./scripts/validate-policy.sh --all
 
-      # Every suite runs even after one fails; the failed ones are named at
-      # the end.
+      # The group's suites through scripts/ci-run-suites.sh, at most
+      # matrix.parallel at a time. Every suite runs even after one fails;
+      # the failed ones are named at the end. exec: the runner is the step's
+      # process, so a cancel's SIGINT reaches it (as in the validate job).
+      # set -f: SUITES is split into words, never globbed.
       - name: tests (${{ matrix.group }})
         env:
           SUITES: ${{ matrix.suites }}
-          # Empty for the groups without a part: test-doctor runs whole.
-          TEST_DOCTOR_PART: ${{ matrix.part }}
+          PARALLEL: ${{ matrix.parallel }}
         run: |
-          failed=""
-          for suite in $SUITES; do
-            echo "::group::$suite"
-            ./scripts/"$suite" || failed="$failed $suite"
-            echo "::endgroup::"
-          done
-          if [ -n "$failed" ]; then
-            echo "failed:$failed" >&2
-            exit 1
-          fi
+          set -f
+          exec ./scripts/ci-run-suites.sh --jobs "$PARALLEL" $SUITES
 
   render:
     runs-on: ubuntu-latest

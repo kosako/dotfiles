@@ -41,7 +41,7 @@ bash が入る前に preflight が走り、最小の PATH で起動された age
 
 CI の `bash32` job(macOS の runner)が、`/bin/bash` を PATH の先頭に置いて validate job の test と render job の test
 (render group。macOS 用の chezmoi と codex を固定して入れる。#382)を回す。手元で同じことを
-するには `docs/github-workflow.md` の「最低限の validation」に従う。
+するには `docs/github-workflow.md` の「最低限の validation」に従う。CI の各 job は suite を `ci-run-suites.sh` で並べて回す(#694)。
 
 ## validate-policy.sh
 
@@ -224,6 +224,32 @@ managed-path orphan、managed drift、Codex projects trust の stale / home 全�
 `--actions-only` は `[fail]` と summary 以外を mute するだけで、doctor はファイルを書かない(report-only)。
 手順行も key-name-only / secret を出さない規律の対象。
 
+## ci-run-suites.sh
+
+CI の job の中で test suite を並べて回す(#694)。
+
+```sh
+./scripts/ci-run-suites.sh --jobs 4 test-policy.sh test-doctor.sh@1 test-doctor.sh@2 test-preflight.sh
+```
+
+- 引数は `scripts/` の test の file 名。`@N` を付けると part N だけを回す(`test-doctor.sh@N` は `TEST_DOCTOR_PART=N`、
+  `test-policy.sh@N` は `TEST_POLICY_PART=N`)。part を付けない suite は両方の変数を消して回すので、呼び出し元の値で
+  1 つの part に縮まない。
+- 同時に走るのは `--jobs` の数まで(既定は 1)。与えた順に始めるので、長い suite を先に並べる。
+- 各 suite は自分の process group の job で走る(`set -m`。SIGINT を無視しない)。stdin は `/dev/null`、出力は suite ごとの
+  log に入る。終わった suite から、log を GitHub Actions の group(題に結果と秒数)で出す。log の中の workflow command は効かない。
+- 1 つが落ちても残りは走る。最後に suite ごとの結果と秒数を出し、落ちた suite の名前を並べる。signal で終わった suite も
+  落ちた扱い。5 分ごとに、走っている suite と経過秒数を 1 行出す。
+- INT / TERM / HUP を受けると、走っている suite の process group に TERM を送り、4 秒待って残りを止める(kill_tree、group への
+  KILL、TERM の前に数えた子孫への KILL)。suite を止めるまでは何も書かない(出力を読む側が止まっていても、書き込みで待たずに
+  suite を止めるため)。書き込み(1 行の printf と log の cat)はすべて background の子で行って待つので、signal の時点で書いていた
+  子は止められる(子の pid は控えた後でだけ止め、`$!` を推し量らない)。途中で切れた log は、group を閉じてから丸ごと出し直す。
+  最後の suite が終わった後やまとめを書いている間の signal でも、同じ signal で終わる。CI の step は `exec` で起動するので、
+  cancel の SIGINT がここに届く。
+- 終了コードは、0 が全部 pass、1 が落ちた suite がある、2 が使い方の誤り(何も走らせない。空の一覧、`SUITE@N` の形でない語、
+  実行できない file、part の無い suite への `@N`、重複、丸ごとと part の混在)、128+N が signal N で止めた。
+- bash 3.2 には `wait -n` が無いので、0.5 秒ごとに `kill -0` で終わりを調べ、終わった suite の終了コードを `wait` で取る。
+
 ## test-preflight.sh
 
 `preflight.sh` の report-only 契約と apply-impact 警告を fixture HOME で検証する(#150)。
@@ -318,14 +344,39 @@ CI の bash / zsh syntax check をそのまま取り出し、各入力ファイ�
 順番に挿入して非 0 になることを検証する。先頭ファイルだけの検査や、後続ファイルの
 成功で途中の失敗が隠れる退行を防ぐ(#211)。
 bash32 job の bash 3.2 の syntax check(`bash syntax check (bash 3.2)`)も同じ形で取り出して検証し、job 名や step 名が変わったら「missing CI syntax step」で fail closed する。
-CI の suite の配線も確かめる: validate job の step が呼ぶ suite と bash32 job の render 以外の group の suite、render job の step が呼ぶ
-suite と bash32 の render group の suite、両 job の和と `docs/github-workflow.md` の「最低限の validation」の最初の一覧、両 job の和と
-`scripts/test-*.sh`(source 専用の `test-lib.sh` と、`test-install-packages.sh` から呼ばれる `test-inventory.sh` を除く)が、
-それぞれ同じ集合であること(job ごとに比べるので、両 job で走る `test-npmrc.sh` を片方から落としても検出する。どれかの一覧が空なら
-fail)、bash32 の `test-doctor.sh` の part が 1 から `doctor_parts` まで 1 回ずつあること、`test-install-packages.sh` が
-`test-inventory.sh` を呼んでいること、bash32 job の step が `if: matrix.group == '<group>'` で名指す group がすべて matrix に
-あること(bash 3.2 の syntax check と validate-policy は others group でだけ走るので、group の名前が変わると黙ってどこでも
-走らなくなる。名指す step が 1 つも無ければ fail)。
+CI の suite の配線も確かめる。一覧は、validate job の tests step の `SUITES`(`ci-run-suites.sh` に渡す)、render job の step が
+直接呼ぶ suite、bash32 job の matrix の `suites` から読む。`SUITES` と `suites` の語は `SUITE` か `SUITE@PART` で、それ以外の語
+(`#` で始まる語を含む)は fail にする。part を持つ suite(`test-NAME.sh` に `NAME_parts=N` の行がある。test-doctor と test-policy)は、
+validate job・render job・bash32 の render 以外の group の和・render group のそれぞれで、丸ごと 1 回か part 1〜N を 1 回ずつ走ること
+(bash32 の render 以外の group では part で走ること)、part の無い suite は 1 回だけ走ること(#694)。part を suite に読み替えたうえで、
+validate job と bash32 の render 以外の group、render job と bash32 の render group、両 job の和と `docs/github-workflow.md` の
+「最低限の validation」の最初の一覧、両 job の和と `scripts/test-*.sh`(source 専用の `test-lib.sh` と、`test-install-packages.sh`
+から呼ばれる `test-inventory.sh` を除く)が、それぞれ同じ集合であること(job ごとに比べるので、両 job で走る `test-npmrc.sh` を
+片方から落としても検出する。どれかの一覧が空なら fail)。validate job と bash32 job が `ci-run-suites.sh` を呼ぶ step を 1 つだけ持ち、
+その step に `if:` が無く、呼び出しが `exec ./scripts/ci-run-suites.sh` で `$SUITES` だけを渡すこと(bash32 では `SUITES` と `PARALLEL` が
+matrix の `suites` と `parallel`、`--jobs "$PARALLEL"`。cancel の SIGINT は step の最初の process にしか届かないので、`exec` が要る)、
+bash32 の各 group が `suites` と 1 以上の `parallel` を持つこと。CI が報告する check の名前(`validate`・`render`・`bash32 (<group>)`)が
+`.github/repo-baseline.json` の `required_checks` と同じ集合であること(job や group の名前を変えると、報告されない必須の check が残るため)。`test-install-packages.sh` が `test-inventory.sh`
+を呼んでいること、bash32 job の step が `if: matrix.group == '<group>'` で名指す group がすべて matrix にあること(bash 3.2 の
+syntax check と validate-policy は others group でだけ走るので、group の名前が変わると黙ってどこでも走らなくなる。名指す step が
+1 つも無ければ fail)。読み取りの関数は、コメントにした呼び出し、suite でない語、part の欠け・重複・丸ごととの混在を fixture で確かめる。
+
+## test-ci-run-suites.sh
+
+`ci-run-suites.sh` を、fixture の `scripts/` に置いた偽の suite で確かめる。
+
+- 全部 pass で exit 0、log が suite ごとの group に丸ごと入ること。
+- 落ちた suite と signal で終わった suite が名前付きで fail になり、残りも走って exit 1 になること。
+- `--jobs 2` で 2 つが同時に走り、3 つ目はどちらかが終わるまで始まらないこと。
+- `@N` が自分の part の変数だけを置き、丸ごとの suite では呼び出し元の値があっても両方の変数が消えること。
+- log の中の workflow command が効かず、末尾に改行の無い log でも group が閉じること。
+- suite が SIGINT を既定のまま、自分の process group で走ること(python3 が要る。CI では無ければ fail)。
+- 使い方の誤りが exit 2 で、何も走らせないこと。
+- INT と TERM で、走っている suite の木を残さず止めること(TERM を無視する suite と子、別の process group に移した子も)。
+  走っていない suite を「not run」と出し、runner が同じ signal で終わること。
+- 出力を読む側が止まっている(FIFO を開いたまま読まない)間の INT でも、suite を先に止めること。読み始めると runner が signal で
+  終わり、途中で切れた log の group と workflow command の印が閉じ、その log が丸ごと出し直され、書き込みや log の表示の process
+  が残らないこと。走っている suite が無いとき(最後の suite の log の表示中)の INT でも、signal で終わること。
 
 ## test-zshrc-compinit.sh
 
@@ -426,7 +477,14 @@ managed file から抽出し、fixture の TMPDIR と fake `pbcopy` を持つ隔
 
 ```sh
 ./scripts/test-policy.sh
+TEST_POLICY_PART=2 ./scripts/test-policy.sh   # part 2 だけ(共通の setup と、その part の case)
 ```
+
+case は、続いた範囲ごとに 2 つの part(part 1: 最初から module requires の空白の case(#430)まで、part 2: 空の名前の
+case(#438)から最後まで)に分かれる(#694)。CI の bash32 job は others group で 2 つを並べて回し、Linux の validate job は
+丸ごと回す。`TEST_POLICY_PART` が空か未設定なら全部の part を回し、1〜2 以外の値は case を 1 つも走らせずに exit 2 で止まる。
+最後の行まで届かずに終わった run は fail にする(bash 3.2 は、EXIT の trap のある script が `set -u` で止まると exit 0 で
+終わるため)。
 
 検証内容:
 
@@ -589,11 +647,15 @@ fixture HOME(+ repo copy の capability flip・PATH 先頭の fake command)で d
 TEST_DOCTOR_PART=2 ./scripts/test-doctor.sh   # part 2 だけ(共通の setup と、その part の case)
 ```
 
-case は、続いた範囲ごとに 3 つの part(part 1: 冒頭の orphan の check から herdr integration の手前まで、
-part 2: herdr integration から AI policy の手前まで、part 3: AI policy から最後まで)に分かれる(#456)。CI の macOS の
-bash32 job は、part ごとの group(doctor-1〜3)で並列に回す。`TEST_DOCTOR_PART` が空か未設定なら全部の part を回し、
-1〜3 以外の値は case を 1 つも走らせずに exit 2 で止まる(打ち間違いで何も確かめずに通らないため)。part を
-またいで使う helper・fixture の HOME・host の stub は、part 1 の前の共通の setup に置く。
+case は、続いた範囲ごとに 6 つの part に分かれる(#456、#694。境界は suite の `# ---- part N of 6` の行。part 1: 冒頭の
+orphan の check から gh の credential helper まで、part 2: global gitignore から otel backend まで、part 3: CI runner VM
+から残量の読み取り口まで、part 4: SSH 1Password agent から 1Password まで、part 5: kill_tree から Claude launch baseline まで、
+part 6: AI policy から最後まで)。境界は節の間に置き、macOS の runner での時間が揃うように選ぶ。CI は `ci-run-suites.sh` で
+part ごとに回す。macOS の bash32 job は doctor-1〜3 の group で 2 つずつ並べ、Linux の validate job はほかの suite と合わせて
+4 つまで並べる。`TEST_DOCTOR_PART` が空か未設定なら全部の part を回し、1〜6 以外の値は case を 1 つも走らせずに exit 2 で
+止まる(打ち間違いで何も確かめずに通らないため)。part をまたいで使う helper・fixture の HOME・host の stub・fixture は、part 1 の
+前の共通の setup に置く。part は別の process で同時に走るので、ほかの part の case が作ったものに頼らない。最後の行まで届かずに
+終わった run は fail にする(bash 3.2 は、EXIT の trap のある script が `set -u` で止まると exit 0 で終わるため)。
 
 検証内容(section ごと):
 
@@ -1498,7 +1560,7 @@ Claude の起動基準(#539)は stub が受け取った argv で検証する。
 基準があっても guard の拒否が優先することを確かめる。実 CLI は起動しない。
 `test-claude-settings.sh` は同じ profile data の変更が settings.json と配布 file の両方に届くことを確かめる。
 既存の personal golden は byte で維持する。`test-render.sh` は配布 file を含む managed 一覧を確かめる。
-`test-doctor.sh` の part 3 は基準との一致・差分・欠落・壊れた file を情報表示し、exit 0 を保つことを確かめる。
+`test-doctor.sh` の part 5 は基準との一致・差分・欠落・壊れた file を情報表示し、exit 0 を保つことを確かめる。
 基準の無い profile に残った file (#625) も確かめる。work では手で消す action (`rm -i`。壊れた symlink も同じ)、
 `claude-settings` が active で基準を消した profile では `chezmoi apply` の action になる。手順は `--actions-only` にも出る。
 値を出さず、file を変えないこと、file が無ければ warn を出さず、親に入れなければ未確認の warn になることも見る。

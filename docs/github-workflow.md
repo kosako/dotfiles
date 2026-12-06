@@ -138,6 +138,7 @@ runner 自体が GitHub との通信を失う障害は、この再試行の対�
 ./scripts/test-codex-requirements.sh
 ./scripts/test-lima-dns-forward.sh
 ./scripts/test-streamdeck-heal.sh
+./scripts/test-ci-run-suites.sh
 bash -ec 'for file in scripts/*.sh; do bash -n "$file"; done'
 bash -ec 'for file in dot_zshenv dot_zshrc dot_zprofile; do zsh -n "$file"; done'
 shellcheck -S warning scripts/*.sh
@@ -161,7 +162,7 @@ rules を変える PR は、codex の入った手元でもこの test を回す(
 検査は render job で実行される。#150。bash32 job でも others と render の両方の group で走る)。
 `test-inventory.sh` は `test-install-packages.sh` から呼ばれるため個別には載せない(単独実行も可)。
 `test-lib.sh` はテスト共通の helper で、source 専用(直接は実行しない)。
-この一覧は `.github/workflows/validate.yml` が正なので、CI にテストを足したらここも更新する(CI の job・bash32 の matrix・この一覧・`scripts/test-*.sh` のずれは `test-shell-syntax.sh` が検出する)。
+この一覧は `.github/workflows/validate.yml` が正なので、CI にテストを足したらここも更新する(CI の job・bash32 の matrix・この一覧・`scripts/test-*.sh` のずれと、part の欠けや重複は `test-shell-syntax.sh` が検出する)。
 一覧の `git diff --check` は手元用で、未 stage の変更だけを見る(stage 済みの変更は `git diff --cached --check` で見る)。
 CI は fresh checkout で差分が無いため、代わりに commit 済み tree 全体を空 tree と比べる
 `git diff --check "$(git hash-object -t tree /dev/null)" HEAD` を実行する。
@@ -171,19 +172,32 @@ CI は fresh checkout で差分が無いため、代わりに commit 済み tree
 render job の test も、同じ job の render group で、macOS 用の chezmoi と codex(render job と同じ version を sha256 で固定)を
 入れて回す(#382。managed file は macOS に apply され、Claude settings の modify script も macOS の `/bin/sh`・`tr`・
 `jq` で走るため)。
-macOS の runner では `test-doctor.sh` だけで約 56 分かかったので、test-doctor は `TEST_DOCTOR_PART` で 3 つの part
-(doctor-1〜3、それぞれ約 20 分)に分け、private-backup / その他 / render と合わせて 6 つの group を並列に回す
-(#456。待ち時間は最も遅い group で決まる)。validate job と手元では、`TEST_DOCTOR_PART` を付けずに全部の part を回す。
+CI は suite を `scripts/ci-run-suites.sh` で並べて回す(#694)。validate job は 1 つの step で 4 つまで同時に回し、
+bash32 job は group ごとに matrix の `parallel` の数まで同時に回す。各 suite の出力は log の 1 つの group にまとまる。
+1 つが落ちても残りは走り、最後に落ちた suite の名前が出る。
+macOS の runner では `test-doctor.sh` だけで約 66 分かかるので、test-doctor は `TEST_DOCTOR_PART` で 6 つの part に分け、
+doctor-1〜3 の group で 2 つずつ並べる(#456、#694。part の組み合わせは、macOS の runner での時間が揃うように選ぶ)。
+test-policy は `TEST_POLICY_PART` で 2 つの part に分け、others group で並べる。validate job も test-doctor を part ごとに回す
+(test-policy は丸ごと)。others group は 2 つずつ、private-backup と render の group は 1 つずつ回す(test-policy の EINTR の
+case と test-ci-runner-autostart の数秒の上限を、ほかの suite と CPU を分け合いすぎずに保つため)。待ち時間は最も遅い group で決まる。
+account で同時に動く macOS の job は 5 つまでなので、6 つの group のうち 1 つは最初に終わる group を待つ。private-backup と render の
+group は短く保つ。手元では part を付けずに回すと、全部の part が走る。
 `.github/repo-baseline.json` の `required_checks` は、PR の merge の前に success であるべき check の一覧で、CI の
 check の名前 (`validate`・`render`・`bash32 (<group>)`) をそのまま並べる(#487。agent が PR を merge する条件と、
 default branch の ruleset の必須の check に使う)。job や bash32 の group を足す・消す・名前を変えるときは、同じ PR で
-この一覧も揃える(古い名前が残ると、その check は報告されず、merge の条件を満たせない)。
+この一覧も揃える(古い名前が残ると、その check は報告されず、merge の条件を満たせない。一致は `test-shell-syntax.sh` が確かめる)。
 手元で 3.2 で回すときも同じく、`/bin/bash` への symlink を置いた directory を PATH の先頭に置く
 (`#!/usr/bin/env bash` が 3.2 に解決される):
 
 ```sh
 bash32="$(mktemp -d)" && ln -s /bin/bash "$bash32/bash"
 PATH="$bash32:$PATH" ./scripts/test-doctor.sh   # 他の test も同じ形で回す
+```
+
+手元でも、CI と同じ形で part を並べて回せる:
+
+```sh
+./scripts/ci-run-suites.sh --jobs 6 test-doctor.sh@1 test-doctor.sh@2 test-doctor.sh@3 test-doctor.sh@4 test-doctor.sh@5 test-doctor.sh@6
 ```
 
 `preflight` / `doctor` を変更した場合:
