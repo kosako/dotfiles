@@ -450,7 +450,19 @@ cat > "$wfake/sleep" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> $(shell_single_quote "$wstate/sleep-calls")
 SH
-chmod +x "$wfake/osascript" "$wfake/sleep"
+# tail passes through to the real one; when the case asks, it first
+# replaces the app's log with a new file (a new inode) holding a failure.
+real_tail="$(command -v tail)"
+cat > "$wfake/tail" <<SH
+#!/bin/sh
+if [ -e $(shell_single_quote "$wstate/swap") ]; then
+  rm -f $(shell_single_quote "$wstate/swap")
+  mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.1.log")
+  printf '%s\n%s\n' $(shell_single_quote "2026-12-06T12:00:01.000+09:00  1-2 DeviceManager  inf CORE  waking up") $(shell_single_quote "2026-12-06T12:00:00.000+09:00  1-2 DeviceComm  err [SERIALX1234567]: Preheat  Read FW version: FAILED") > $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log")
+fi
+exec $(shell_single_quote "$real_tail") "\$@"
+SH
+chmod +x "$wfake/osascript" "$wfake/sleep" "$wfake/tail"
 wtool="$whome/.local/libexec/dotfiles/streamdeck-reenum"
 wlog="$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log"
 wsd="$whome/.local/state/dotfiles"
@@ -462,7 +474,7 @@ ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CO
 wreset() {
   rm -rf "${whome:?}"
   rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" "${wstate:?}/two" \
-    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls"
+    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap"
   mkdir -p "${wtool%/*}" "${wlog%/*}"
   cat > "$wtool" <<SH
 #!/bin/sh
@@ -742,8 +754,8 @@ else
 fi
 rmdir "$wsd/streamdeck-heal.state.new"
 wrun
-if reenumerated && [[ "$(grep -c ' reenumerate ' "$wsd/streamdeck-heal.log")" == 1 ]]; then
-  pass "once the state can be saved, the same failure line is acted on once"
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls")" == 1 ]]; then
+  pass "once the state can be saved, the same failure line is acted on once (the attempt cut short still counts toward the limit)"
 else
   flunk "once the state can be saved, the failure line must be acted on once"
 fi
@@ -791,6 +803,68 @@ else
   flunk "the first run must stop before an unfinished line"
 fi
 
+# Codex review, PR #691 (round 2): a corrupt history line stops the count,
+# the lines wait while the history cannot be used, and a log replaced while
+# it is read waits for the next run (one re-enumeration in all).
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n%s garbled\n' "$((now - 100))" "$((now - 50))" > "$wsd/streamdeck-heal.log"
+saved="$(cat "$wsd/streamdeck-heal.state")"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && [[ "$(cat "$wsd/streamdeck-heal.state")" == "$saved" ]]; then
+  pass "a history line this job does not write: nothing is re-enumerated, and the lines wait"
+else
+  flunk "a corrupt history line must stop the re-enumeration and leave the offset"
+fi
+printf '%s 2026-01-01T00:00:00Z reenumerate before=-\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
+wrun
+if reenumerated; then
+  pass "once the history is whole again, the waiting failure line is acted on"
+else
+  flunk "once the history is whole again, the waiting failure line must be acted on"
+fi
+wreset
+wrun
+: > "$wsd/streamdeck-heal.log"
+chmod 000 "$wsd/streamdeck-heal.log"
+printf '%s\n' "$fail_line" >> "$wlog"
+if [[ -r "$wsd/streamdeck-heal.log" ]]; then
+  ok "test skipped: unreadable history (this user reads a mode-000 file)"
+else
+  wrun
+  chmod 644 "$wsd/streamdeck-heal.log"
+  wrun
+  if reenumerated; then
+    pass "a failure line seen while the history could not be read is acted on once it can"
+  else
+    flunk "a failure line seen while the history could not be read must wait, then be acted on"
+  fi
+fi
+chmod 644 "$wsd/streamdeck-heal.log" 2>/dev/null || true
+
+wreset
+wrun
+saved="$(cat "$wsd/streamdeck-heal.state")"
+printf '%s\n' "$ok_line" >> "$wlog"
+# The fake tail replaces the log (a new inode holding a failure line) just
+# before it reads it.
+: > "$wstate/swap"
+wrun
+if [[ -z "$(calls)" && "$(cat "$wsd/streamdeck-heal.state")" == "$saved" && ! -e "$wstate/swap" ]]; then
+  pass "a log replaced while it is read: nothing is acted on, and the offset stays"
+else
+  flunk "a log replaced while it is read must leave nothing acted on and the offset as it was"
+fi
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "the replaced log is then read from its start, and its failure line is acted on once"
+else
+  flunk "the replaced log's failure line must be acted on exactly once"
+fi
+
 section "unit: report_streamdeck_heal_history"
 hdir="$tmp/history"
 mkdir -p "$hdir"
@@ -814,8 +888,12 @@ printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n1765000005 202
 check_history "the last record is shown without its epoch" \
   "[info] - Stream Deck heal: last record: 2026-12-06T03:01:40Z no-device -" "[info] == next actions (0) =="
 printf 'something else\n' >> "$hdir/log"
-check_history "a last line this job does not write is not checked" \
-  "[warn] Stream Deck heal history not checked: the last line of $hdir/log is not a record this job writes" ! "last record"
+check_history "a last line this job does not write is an action to move the history aside" \
+  "[warn] Stream Deck heal history has a line this job does not write, so the wrapper re-enumerates nothing (a broken line could hide an attempt): look at $hdir/log, then move it aside" \
+  "[info] == next actions (1) ==" "        \$ mv $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" ! "last record"
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\ngarbled\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
+check_history "a broken line in the middle is an action too, not the last record" \
+  "[info] == next actions (1) ==" ! "last record"
 printf '1765000200 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes\n' > "$hdir/log"
 : > "$hdir/stopped"
 check_history "a stop file is an action whose step removes it" \
