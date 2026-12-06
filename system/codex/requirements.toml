@@ -12,10 +12,18 @@
 # profiles, a glob alone left the directory listable, and an exact path
 # alone did not stop reads under :workspace (Codex 0.171.0). See
 # docs/ai-environment-boundary.md.
+# ~/.ssh and ~/.aws hold keys and credentials (#641). ~/Library/Containers
+# and ~/Library/Group Containers hold other apps' data (#686): Codex's
+# commands have no reason to read them, and a walk of ~ that entered them
+# made macOS ask for access to other apps' data.
 [permissions.filesystem]
 deny_read = [
   "~/.ssh",
   "~/.ssh/**",
   "~/.aws",
   "~/.aws/**",
+  "~/Library/Containers",
+  "~/Library/Containers/**",
+  "~/Library/Group Containers",
+  "~/Library/Group Containers/**",
 ]

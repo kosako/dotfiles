@@ -1269,7 +1269,8 @@ test は umask 022 に固定して確かめる。#332 F38)、隣に置いた `se
 
 codex-requirements module(#641)を、doctor を走らせず、`/etc` に触れずに検証する。doctor の実行経路は
 `test-doctor.sh` の part 1 で active と inactive の profile を確かめる。repo の `system/codex/requirements.toml` が
-`~/.ssh` と `~/.aws`(directory とその下の `/**`)の `deny_read` だけを持ち(key を sort した JSON で比べる)、1 行目に
+`~/.ssh`・`~/.aws`・`~/Library/Containers`・`~/Library/Group Containers`(どれも directory とその下の `/**`。#686)の
+`deny_read` だけを持ち(key を sort した JSON で比べる)、1 行目に
 managed-by の header があること。module が paths を持たず、personal の profile だけが並べること。`codex_requirements_state` の
 判定を決まった入力で(無い・確かめられない・link や file でない・root の持ち物でない・group か other が書ける・byte が違う・ok。
 持ち主や mode の形が崩れた値は ok にしない)、`path_facts` を fixture の file・directory・link・無い path・入れない

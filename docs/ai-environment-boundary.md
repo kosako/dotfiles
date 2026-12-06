@@ -143,6 +143,10 @@ Codex が shell で `~/.ssh` と `~/.aws` の下の file を読むことを止�
 Mac では、Codex の管理者の層の設定 `/etc/codex/requirements.toml`(managed requirements、beta)の
 `[permissions.filesystem] deny_read` で、この 2 つの directory を、Codex が sandbox の中で走らせる command から読めなくする。
 
+同じ `deny_read` で、ほかのアプリのデータの置き場 `~/Library/Containers` と `~/Library/Group Containers` も読めなくする
+(#686)。Codex の command がそこを読む理由は無い。home を歩く command(例: `rg --files ~`)がそこに入ると、macOS が
+「ほかのアプリのデータ」へのアクセスの許可の画面を出していた(2026-11-28 と 12-02。どちらも Codex に同梱の `rg`)。
+
 - 正本は repo の `system/codex/requirements.toml`。`/etc` は `$HOME` の外なので chezmoi は置かず、人が sudo で置く。
 
   ```sh
@@ -171,7 +175,7 @@ Mac では、Codex の管理者の層の設定 `/etc/codex/requirements.toml`(ma
 - 書き方: directory そのものと、その下(`/**`)の両方を書く。permission profile で測ったとき、glob だけでは
   directory の一覧が残り、`:workspace` を継承した profile に path そのものだけを書いても読み取りが止まらなかった
   (Codex 0.171.0)。
-- 実測(2026-11-30、Codex 0.171.0、試しの file を置いた後。deny_read の 4 つの path は今の file と同じ):
+- 実測(2026-11-30、Codex 0.171.0、試しの file を置いた後。deny_read は `~/.ssh` と `~/.aws` の 4 つの path):
   - review の形(`codex exec --ignore-user-config --ignore-rules -s read-only`): model に中身を見せない script の中で、
     `~/.ssh/config` の読み取りは失敗し、`~/.zshrc` は読めた。path を command に書くと、Codex は実行の前に拒んだ。
   - worker の形(同じ flag で `-s workspace-write`): `~/.ssh` の file と `~/.aws` の一覧は読めず、`~/.zshrc` は読め、
@@ -180,6 +184,16 @@ Mac では、Codex の管理者の層の設定 `/etc/codex/requirements.toml`(ma
     読め、作業の directory に書けた。
   - `codex sandbox` の subcommand は、同じ設定で作業の directory に書けなかった。`codex exec` は書けるので、file を
     置く前の同じ形は測っておらず、この file との関係は確かめていない。
+- 実測(2026-12-06、Codex 0.171.0。#686 の 2 つの置き場を足す前と後):
+  - 足す前の file のまま worker の形で走らせると、2 つの置き場は一覧できた。Codex に同梱の `rg` が
+    `~/Library/Containers` の下を歩くと、macOS が「ほかのアプリのデータ」の許可の画面を出した(tccd の記録の
+    `AUTHREQ_PROMPTING`、service は `kTCCServiceSystemPolicyAppData`)。
+  - 足した後は、review・worker・普段の 3 つの形で同じ script を走らせた。model に path を見せない script の中で、
+    2 つの置き場の一覧、`rg --files` での走査、下の app の directory の stat と file の読み取りは、どれも
+    `Operation not permitted` で失敗した。名前に空白のある `~/Library/Group Containers` の下も同じだった。
+    `~/.zshrc` の読み取りと `~/Library/Preferences` の一覧はできた。
+  - 3 つの形とも、走らせている間の tccd の記録に、Codex と `rg` からの要求は 1 件も無く、許可の画面も出なかった。
+    sandbox が読み取りを、tccd に問い合わせる前に止めている。
 - これは sandbox(Seatbelt)での拒否で、command の文字列の steering ではない。それでも hard な隔離の全部ではなく
   (escalation、ほかの agent、sandbox の外の process)、上の「基本方針」の整理は変わらない。
 - doctor の「Codex managed requirements」の節が、file と置き場の directory の種類・持ち主(root)・mode(group と

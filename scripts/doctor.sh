@@ -4157,12 +4157,14 @@ fi
 section "Codex managed requirements (report-only)"
 # #641: the codex-requirements module's file is installed by a person with
 # sudo at /etc/codex/requirements.toml (outside $HOME, so chezmoi does not
-# place it): Codex's managed requirements, whose deny_read keeps ~/.ssh and
-# ~/.aws unreadable to the commands Codex runs in its sandbox. The facts of
-# the file and its directory (kind, owner, mode) come from path_facts and the
-# judgment from codex_requirements_state, the byte compare from
-# requirements_bytes_same, and the report from report_codex_requirements_state
-# are in lib-policy.sh and tested on fixtures (test-codex-requirements.sh).
+# place it): Codex's managed requirements, whose deny_read keeps ~/.ssh,
+# ~/.aws and other apps' data (~/Library/Containers, ~/Library/Group
+# Containers, #686) unreadable to the commands Codex runs in its sandbox.
+# The facts of the file and its directory (kind, owner, mode) come from
+# path_facts and the judgment from codex_requirements_state, the byte compare
+# from requirements_bytes_same, and the report from
+# report_codex_requirements_state are in lib-policy.sh and tested on fixtures
+# (test-codex-requirements.sh).
 # The contents are never shown.
 codex_req_src="$DOTFILES_ROOT/system/codex/requirements.toml"
 codex_req_dir="/etc/codex"

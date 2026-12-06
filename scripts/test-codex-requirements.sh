@@ -6,9 +6,10 @@ set -euo pipefail
 # /etc/codex/requirements.toml) and doctor's judgment and report, on fixed
 # inputs and fixture paths (doctor integration is in test-doctor.sh; this
 # test does not read /etc). Contract:
-#   - the repo's file holds exactly the deny_read list for ~/.ssh and ~/.aws
-#     (each directory and everything under it), nothing else, and starts
-#     with the managed-by header;
+#   - the repo's file holds exactly the deny_read list for ~/.ssh, ~/.aws,
+#     ~/Library/Containers and ~/Library/Group Containers (#686; each
+#     directory and everything under it), nothing else, and starts with the
+#     managed-by header;
 #   - the module has no paths (chezmoi never places the file) and only the
 #     personal profile lists it;
 #   - codex_requirements_state reads a missing file as missing, anything it
@@ -35,12 +36,12 @@ status=0
 requirements="$DOTFILES_ROOT/system/codex/requirements.toml"
 
 section "codex-requirements: the repo's file"
-expected='{"permissions":{"filesystem":{"deny_read":["~/.ssh","~/.ssh/**","~/.aws","~/.aws/**"]}}}'
+expected='{"permissions":{"filesystem":{"deny_read":["~/.ssh","~/.ssh/**","~/.aws","~/.aws/**","~/Library/Containers","~/Library/Containers/**","~/Library/Group Containers","~/Library/Group Containers/**"]}}}'
 if got="$(yq -p toml -o json -I0 'sort_keys(..)' "$requirements" 2>/dev/null)" && [[ "$got" == "$expected" ]]; then
-  ok "test passed: the requirements file only denies reading ~/.ssh and ~/.aws (each directory and everything under it)"
+  ok "test passed: the requirements file only denies reading ~/.ssh, ~/.aws and the two app data directories (each directory and everything under it)"
 else
   printf 'got: %s\n' "${got:-<unreadable>}" >&2
-  fail "test failed: the requirements file is not exactly the deny_read list for ~/.ssh and ~/.aws"
+  fail "test failed: the requirements file is not exactly the deny_read list for ~/.ssh, ~/.aws and the two app data directories"
   status=1
 fi
 if head -n 1 "$requirements" | grep -Fq "Managed by kosako/dotfiles (codex-requirements module, #641)"; then
@@ -128,9 +129,9 @@ check_report() {
   fi
 }
 check_report "ok reports the installed file" "file 0 644" "dir 0 755" 1 \
-  "[ok] Codex managed requirements: $report_file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh and ~/.aws from Codex's sandboxed commands)" ""
+  "[ok] Codex managed requirements: $report_file is the repo's system/codex/requirements.toml, root-owned and not writable by others (deny_read keeps ~/.ssh, ~/.aws and other apps' data in ~/Library/Containers and ~/Library/Group Containers from Codex's sandboxed commands)" ""
 check_report "missing reports an install action" absent "dir 0 755" unknown \
-  "[warn] Codex managed requirements not installed: $report_file is absent, so Codex's sandboxed commands can read ~/.ssh and ~/.aws (docs/ai-environment-boundary.md)" "$install_step"
+  "[warn] Codex managed requirements not installed: $report_file is absent, so Codex's sandboxed commands can read ~/.ssh, ~/.aws and other apps' data (docs/ai-environment-boundary.md)" "$install_step"
 check_report "different bytes report an install action" "file 0 644" "dir 0 755" 0 \
   "[warn] Codex managed requirements differ from the repo: $report_file is not the repo's system/codex/requirements.toml (contents not shown; diff them, then reinstall)" "$install_step"
 check_report "a non-root owner reports a repair action" "file 501 644" "dir 0 755" 1 \
