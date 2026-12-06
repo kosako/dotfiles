@@ -111,6 +111,19 @@ file_sum() {
   head -c "$2" "$1" 2>/dev/null | cksum | awk '{print $1}'
 }
 
+# rotated_set — the numbered logs (StreamDeck.<n>.log) as name and inode,
+# one per line: taken before and after the reads when the log was
+# replaced, it tells a replacement that ran while they did (a log could
+# then have been missed on its way from one number to the next; Codex
+# review, PR #691).
+rotated_set() {
+  local f
+  for f in "${app_log%.log}".[0-9]*.log; do
+    [[ -e "$f" ]] || continue
+    printf '%s %s\n' "${f##*/}" "$(ls -i "$f" 2>/dev/null | awk '{print $1}')"
+  done
+}
+
 # rotated_failure — whether the logs replaced since the last run hold a
 # failure line it had not read (Codex review, PR #691: a person who
 # restarts the app right after the drop, once or twice, would otherwise
@@ -218,8 +231,10 @@ if [[ ! "$s_inode" =~ $num_re || ! "$s_offset" =~ $num_re || ! "$s_sum" =~ $num_
 fi
 offset="$s_offset"
 old_fail=0
+set_before=""
 if [[ "$s_inode" != "$inode" ]]; then
   # Replaced: the rest of the old log, then the new one from its start.
+  set_before="$(rotated_set)"
   rotated_failure && old_fail=1
   offset=0
 elif [[ "$size" -lt "$offset" ]]; then
@@ -248,6 +263,11 @@ if [[ "$size" -gt "$offset" ]]; then
   # in place while they ran leaves nothing done and the offset where it
   # was; Codex review, PR #691).
   [[ "$next_sum" =~ $num_re && "$(head_sum "$offset")" == "$before_sum" && "$(inode_of)" == "$inode" ]] || exit 0
+fi
+# A replacement while the old logs were read: nothing is done, and the next
+# run starts again from the log the last one read.
+if [[ "$s_inode" != "$inode" ]]; then
+  [[ "$(rotated_set)" == "$set_before" && "$(inode_of)" == "$inode" ]] || exit 0
 fi
 new_fail=0
 # The whole lines go to grep through a pipe (no file holds them).

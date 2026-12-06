@@ -470,6 +470,21 @@ if [ -e $(shell_single_quote "$wstate/cut") ]; then
     i=\$((i + 1))
   done
 fi
+# rot2: read the file first (the rest of the log read last, at .2), then
+# start a replacement: .2 to .3 and .1 to .2, the current log not moved yet.
+if [ -e $(shell_single_quote "$wstate/rot2") ]; then
+  for last in "\$@"; do :; done
+  case "\$last" in
+    *.2.log)
+      rm -f $(shell_single_quote "$wstate/rot2")
+      $(shell_single_quote "$real_tail") "\$@" > $(shell_single_quote "$wstate/tail-out")
+      mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.2.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.3.log")
+      mv $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.1.log") $(shell_single_quote "$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.2.log")
+      cat $(shell_single_quote "$wstate/tail-out")
+      exit 0
+      ;;
+  esac
+fi
 exec $(shell_single_quote "$real_tail") "\$@"
 SH
 chmod +x "$wfake/osascript" "$wfake/sleep" "$wfake/tail"
@@ -484,7 +499,7 @@ ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CO
 wreset() {
   rm -rf "${whome:?}"
   rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" "${wstate:?}/two" \
-    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut"
+    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut" "${wstate:?}/rot2"
   mkdir -p "${wtool%/*}" "${wlog%/*}"
   cat > "$wtool" <<SH
 #!/bin/sh
@@ -1091,6 +1106,38 @@ if ! reenumerated; then
   pass "a log older than the one the last run read is not read"
 else
   flunk "a log older than the one the last run read must not be read"
+fi
+
+# Codex review, PR #691 (round 7): a replacement that runs while the old
+# logs are read. A (read last) is at .2, B (the failure) at .1, C current.
+# Right after A's rest is read, the app starts to replace again: A to .3, B
+# to .2, and .1 is empty for a moment (C not moved yet). Nothing is done
+# that run, the offset stays, and once the replacement is over, B is read
+# and the failure acted on once.
+wreset
+wrun
+saved="$(cat "$wsd/streamdeck-heal.state")"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n%s\n' "$ok_line" "$fail_line" > "$wlog"
+mv "${wlog%.log}.1.log" "${wlog%.log}.2.log"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+: > "$wstate/rot2"
+wrun
+if ! reenumerated && [[ "$(cat "$wsd/streamdeck-heal.state")" == "$saved" && ! -e "$wstate/rot2" ]]; then
+  pass "a replacement while the old logs are read: nothing is acted on, and the offset stays"
+else
+  flunk "a replacement while the old logs are read must leave nothing acted on and the offset as it was"
+fi
+# The app finishes the replacement: C to .1, a new current log.
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "after the replacement, the log between (now .2) is read and its failure acted on once"
+else
+  flunk "after the replacement, the failure of the log between must be acted on exactly once"
 fi
 
 section "unit: report_streamdeck_heal_history"
