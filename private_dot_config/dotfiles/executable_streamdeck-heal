@@ -111,26 +111,42 @@ file_sum() {
   head -c "$2" "$1" 2>/dev/null | cksum | awk '{print $1}'
 }
 
-# rotated_failure — whether the log the last run read, since replaced (the
-# app renames StreamDeck.log to StreamDeck.1.log when it starts again, and
-# shifts the older ones), had a failure line after the saved offset: one the
-# last run had not read yet (Codex review, PR #691: a person who restarts
-# the app right after the drop would otherwise hide it). The file is found
-# among StreamDeck.<n>.log by the saved inode, and read only when it is at
-# least as long as the saved offset and its bytes before the offset have
-# the saved checksum; its last line is read even unfinished (nothing writes
-# to a replaced log).
+# rotated_failure — whether the logs replaced since the last run hold a
+# failure line it had not read (Codex review, PR #691: a person who
+# restarts the app right after the drop, once or twice, would otherwise
+# hide it). The app renames StreamDeck.log to StreamDeck.1.log when it
+# starts again and shifts the older ones up by one, so the log the last run
+# read (found among StreamDeck.<n>.log by the saved inode) is read from the
+# saved offset, and every newer one (StreamDeck.<n-1>.log down to
+# StreamDeck.1.log) whole. The old log is used only when it is at least as
+# long as the saved offset and its bytes before the offset have the saved
+# checksum; when it is gone or is not that file, none is read. Unfinished
+# last lines are read too: nothing writes to a replaced log.
 rotated_failure() {
-  local f
-  for f in "${app_log%.log}".[0-9]*.log; do
+  local base="${app_log%.log}" f found="" n k fail=1
+  for f in "$base".[0-9]*.log; do
     [[ -f "$f" && ! -L "$f" ]] || continue
-    [[ "$(ls -i "$f" 2>/dev/null | awk '{print $1}')" == "$s_inode" ]] || continue
-    [[ "$(wc -c <"$f" 2>/dev/null | tr -d ' ')" -ge "$s_offset" ]] 2>/dev/null || return 1
-    [[ "$(file_sum "$f" "$s_offset")" == "$s_sum" ]] || return 1
-    tail -c +"$((s_offset + 1))" "$f" 2>/dev/null | grep -aFq 'Read FW version: FAILED'
-    return
+    if [[ "$(ls -i "$f" 2>/dev/null | awk '{print $1}')" == "$s_inode" ]]; then
+      found="$f"
+      break
+    fi
   done
-  return 1
+  [[ -n "$found" ]] || return 1
+  n="${found#"$base".}"
+  n="${n%.log}"
+  [[ "$n" =~ $num_re ]] || return 1
+  [[ "$(wc -c <"$found" 2>/dev/null | tr -d ' ')" -ge "$s_offset" ]] 2>/dev/null || return 1
+  [[ "$(file_sum "$found" "$s_offset")" == "$s_sum" ]] || return 1
+  tail -c +"$((s_offset + 1))" "$found" 2>/dev/null | grep -aFq 'Read FW version: FAILED' && fail=0
+  k=$((n - 1))
+  while [[ "$k" -ge 1 ]]; do
+    f="$base.$k.log"
+    if [[ -f "$f" && ! -L "$f" ]] && grep -aFq 'Read FW version: FAILED' "$f" 2>/dev/null; then
+      fail=0
+    fi
+    k=$((k - 1))
+  done
+  return "$fail"
 }
 
 # take OFFSET COUNT INODE — read COUNT bytes from OFFSET (0-based) of the

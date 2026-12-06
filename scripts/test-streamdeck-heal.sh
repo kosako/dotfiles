@@ -1060,6 +1060,39 @@ else
   flunk "a replaced log whose bytes before the offset changed must not be read"
 fi
 
+# Codex review, PR #691 (round 6): two replacements between runs. The log
+# the last run read (A) ends as StreamDeck.2.log, the one between (B, with
+# the only failure line) as StreamDeck.1.log, and the current one (C) has
+# none: B is read whole, and the failure is acted on once.
+wreset
+wrun
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n%s\n' "$ok_line" "$fail_line" > "$wlog"
+mv "${wlog%.log}.1.log" "${wlog%.log}.2.log"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+wrun
+if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  pass "a failure only in the log between two replacements (StreamDeck.1.log, the last read one at .2) is acted on, once"
+else
+  flunk "a failure only in the log between two replacements must be acted on exactly once"
+fi
+# A log older than the one the last run read is not read: its failures were
+# seen before (or are from before the first run).
+wreset
+printf '%s\n' "$fail_line" > "${wlog%.log}.1.log"
+wrun
+mv "${wlog%.log}.1.log" "${wlog%.log}.2.log"
+mv "$wlog" "${wlog%.log}.1.log"
+printf '%s\n' "$ok_line" > "$wlog"
+wrun
+if ! reenumerated; then
+  pass "a log older than the one the last run read is not read"
+else
+  flunk "a log older than the one the last run read must not be read"
+fi
+
 section "unit: report_streamdeck_heal_history"
 hdir="$tmp/history"
 mkdir -p "$hdir"
