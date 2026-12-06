@@ -100,6 +100,28 @@ CI の `bash32` job(macOS の runner)が、`/bin/bash` を PATH の先頭に置�
   `values:` は省略・null か、制御文字を含まない空でない文字列の list であること(map は値を、改行を含む値は 2 つの値を
   許可値として列挙していた。#428。空の値は profile にも `requires:` にも書けない。#438)。
 
+policy の読み取り(#695): 以前は entry ごとに yq の process を 1 つ起動していた。validate-policy の 1 回で約 370 個、doctor の
+1 回で約 540 個になり、macOS では 1 つに 10〜15 ms かかる。今は `lib-policy.sh` の batch の式が、modules・capabilities・
+1 つの profile をそれぞれ 1 つの process で読む。loader はその出力を shell の変数(memo)に持ち、一時 file は作らない。
+reader(`module_paths`・`module_requires`・`capability_type`・`capability_allowed_values`・`capability_implemented`・
+`profile_modules`・`profile_capabilities`・`capability_value`)と、validate-policy の型の検査に使う `*_shape` と `*_is_bool` の
+helper は、memo にある entry には yq と同じ byte を返す。memo に無い entry は、今までと同じ式の yq で 1 つずつ読む。
+
+memo に入るのは、呼び出し側の型の検査をすべて通り、値を 1 行で表せる entry(fast)だけ。alias・merge key・独自の tag・
+制御文字などを含む entry、`!!str` の tag を付けた sequence や map の値(yq の tag は文字列だが、表示はそのままで `tostring`
+は空になる)、ほかの key にも当たる requires の key を持つ module(yq は変数で引く key の `*` と `?` を glob として読む)、
+document の root に merge key のある file の entry(yq は root から読むたびに stderr に warning を出す)は slow で、今までどおり
+1 つずつ読む。失敗する entry の経路と診断、yq の warning は変わらない。出力が全体として読めないとき(yq の失敗、`END` の欠けと
+後の行、名前の順のずれ、知らない行、欄の数が違う行など)は memo を持たない。memo は、読んだ file と profile にだけ答える。boolean の型の検査は、通る判定だけを memo から返し、通らない判定は yq で読み直す(`yq -e` が stderr に出す行を
+変えないため)。実行時の gate(`profile_capability_bool` など)は memo を読まない。doctor と preflight は、policy の gate を
+通った直後に `policy_memo_preload` で modules と対象の profile を読み込む。commit された data では、yq の数は validate-policy
+の personal で 16、work で 22、`--all` で 28、doctor の 1 回で 33、preflight の 1 回で 20 になる。
+
+batch の式には yq 4.54.1 以降が要る(式の `if` / `elif` / `else` / `end` がこの版で入った)。それより古い v4 では batch が
+すべて失敗して memo は空のままになり、すべての entry を今までどおり 1 つずつ読む。結果は同じで、速くならないだけ。CI は
+4.54.1 に pin している。memo と yq の数を確かめる test の case は、古い yq では CI で fail し、手元では版を書いた `[info]` の
+行を出して skip する(test-lib.sh の `yq_batch_ready`)。
+
 ## preflight.sh
 
 導入前の危険検知を行う。確認する内容は次のとおり: system(arch・macOS version・Xcode Command Line Tools)、既存 home file(`~/.gitconfig` / `~/.npmrc`)、shell config の apply impact(`shell-extra` module が active な profile で `~/.zshenv` / `~/.zshrc` / `~/.zprofile` / `~/.config/starship.toml` が既にあれば apply が置換する warn と退避先の案内)、ssh config の apply impact(`ssh-1password` module が active な profile で `~/.ssh/config` が既にあれば apply が置換する warn。`~/.ssh/config.local` は存在のみで中身は読まない)、`~/.config` の権限(0700 でなければ apply が 0700 に変える warn)、既存 Git config(`~/.config/git/config`、context 別 identity file の有無、global identity の設定有無。値は表示しない)、global gitignore(`git-ignore` module が active な profile で `~/.config/git/ignore` が既にあれば apply が置換する warn — git は global excludes を 1 file しか読まないので host 固有 pattern は `.git/info/exclude` へ。`core.excludesFile` が global / system に設定済みなら managed file が読まれない warn、明示的に空なら「global excludes を読まない」warn。値は表示しない、#248)、herdr config の apply impact(`herdr-config` module が active な profile で `~/.config/herdr/config.toml` が既にあれば apply が置換する warn — herdr は config を 1 file しか読まず `.local` が無いので、host 固有の設定は managed file に入れる。中身は読まない、#261)、Lima override の apply impact(`otel-backend` module が active な profile で `~/.colima/_lima/_config/override.yaml` が既にあれば apply が置換する warn — Lima は override を 1 file だけ Colima のすべての VM に重ねる。中身は読まない、#658)、CI runner VM の apply impact(`ci-runner-vm` module が active な profile で `~/.colima/ci/colima.yaml` が既にあれば apply が置換する warn — Colima は profile ごとに 1 file しか読まない。中身は読まない、#656)、CI runner autostart の apply impact(`ci-runner-autostart` module が active な profile で `~/Library/LaunchAgents/local.dotfiles.ci-runner.plist` か `~/.config/dotfiles/ci-runner-autostart` が既にあれば apply が置換する warn — launchd は次の login から plist を読む。中身は読まない、#656)、private-backup auto の apply impact(`private-backup-auto` module が active な profile で `~/Library/LaunchAgents/local.dotfiles.private-backup.plist` か `~/.config/dotfiles/private-backup-auto` が既にあれば apply が置換する warn。launchd は次の login から plist を読み、置き場の file を人が書くまで backup は取らない。中身は読まない、#671)、agent-tools の残量の読み取り口の apply impact(`agent-tools-usage-reader` module が active な profile で `~/.config/agent-tools/usage-reader.json` が既にあれば apply が置換する warn — wrapper は 1 file しか読まず `.local` が無いので diff してから。中身は読まない、#301)、git hook gates の apply impact(`enableGitHookGates=true` の profile で agent-tools deploy の 4 script が揃っているか — 欠けていれば apply は commit gate を武装しない warn — と、global `core.hooksPath` が managed 以外に設定済みかどうか。値は表示しない)、必要 command(catalog に宣言された tool と、catalog 外の前提 git / brew / node / npm / corepack だけ。#259。corepack を同梱しない node(Node 25 以降)では、corepack が無くても install の案内つきの ok。`corepackMode=enable` では warn のまま。#500)、Homebrew、dotfiles root の存在と書き込み可否、標準 project root。
@@ -120,7 +142,7 @@ report の行は端末に安全な形で出す(#335)。`lib-policy.sh` の repor
 出力・他人が付けた名前・この checkout の path に含まれる terminal の escape 列や bidi の制御で、表示を崩したり偽装したり
 できない。`display_safe` は正しい UTF-8 の文字をそのまま残し、制御文字(C0・DEL・C1)、bidi の override / isolate
 (U+202A〜U+202E・U+2066〜U+2069)、UTF-8 として不正な byte を `?` にする(byte 単位で locale に依らない。printable ASCII
-だけの行はそのまま通る)。外部由来の値を読む箇所(agent-tools の `status.sh`・usage reader の理由・herdr の状態・git /
+だけの行はそのまま通り、ほかの行も printable ASCII の並びはまとめて写す。#695)。外部由来の値を読む箇所(agent-tools の `status.sh`・usage reader の理由・herdr の状態・git /
 chezmoi / corepack / npm の版・npm の設定値・`go env`・`core.excludesFile`、repo の dir と git remote、OpenCode の plugin と
 Codex の rules の file 名、backup の marker の欄、Codex の project の key、catalog drift が manager から読む名前と
 `npm root -g`)でも明示的に通し、目印にしている(冪等なので二重でも結果は同じ)。文字列の中身(指示文など)は text の
@@ -271,7 +293,9 @@ node と corepack を除いた hermetic な PATH、#500)/
 git hook gates の deploy 4 本の readiness(完全な deploy は script ごとと武装と hooksPath が ok。hooksPath は `~/.gitconfig` に直接書いた形と、
 apply が配線する形(`~/.gitconfig` の `[include]` が読む `hooks.gitconfig` に書く。読むには `--includes` が要る、#196)の両方で確かめる。identity gate が欠けた旧 deploy は
 その script と「武装しない」の warn、script の path が directory でも不完全とする、#307 / #392)/ global の identity・hooksPath・excludesFile、usage-reader.json、herdr config の
-値を出さないこと(それぞれの warn は出し、canary は出ない、#307)、をカバーする。
+値を出さないこと(それぞれの warn は出し、canary は出ない、#307)/ 空 home の personal の run の yq の数が 24 以下であること
+(#695。preflight の参照は、policy の gate の後に読み込む memo から答える。#695 の時点で 20、memo が無いと 43。前に置いた yq が
+数え、empty home の外に置く。古い yq では CI で fail し、手元では skip する)、をカバーする。
 
 ## test-lib.sh
 
@@ -297,6 +321,13 @@ CI で飛ばしてはいけない case の gate(#484): `ci_gate PROBE...` は、
 1 つの gate には 1 つの道具を渡す(`command -v a b` はどちらかがあれば通る)。`fail` を case の失敗にし、`skip` を報告する
 のは呼び出し側(test-codex-settings.sh の codex は item、test-private-backup.sh と test-starship.sh の python3 は warn)。
 gate 自体は test-policy.sh が 1 回だけ確かめる。
+
+batch の読み取りの case の helper(#695): `yq_batch_ready` は、PATH の yq が 4.54.1 以降か(lib-policy.sh の batch の式が要る版)を
+版の数で比べて答える。memo や yq の数を確かめる case は `gate="$(ci_gate yq_batch_ready)"` で gate し、skip と fail の行に
+`yq_version_text`(yq の版の文字列、`display_safe` 済み)を書く。比較は test-policy.sh が確かめる。`write_count_yq DIR` は、
+今 PATH にある yq を実行する `DIR/yq` を作る。`YQ_CALLS` があればその file に呼び出しごとに 1 byte を足し、`YQ_BATCH_OFF=1` なら
+batch の読み取り(引数に `POLICY_BATCH` を含む呼び出し)を失敗させる。DIR を PATH の先頭に置いた run だけが数えられる
+(test-policy.sh・test-preflight.sh・test-doctor.sh)。
 
 case の行と stub の helper(#485。5 つの suite の写しをまとめた): `pass MESSAGE...` / `miss MESSAGE...` は、case ごとに
 `[ok] test passed: ...` / `[fail] test failed: ...` を出し、`miss` は読み込む側の suite の `status` を 1 にする。全部の case を
@@ -538,6 +569,33 @@ case(#438)から最後まで)に分かれる(#694)。CI の bash32 job は other
   `codexWorkerEffort` の `xhigh`)は、fixture の定義済み profile(personal / work)で許容されること(forbidden 表に
   入っていないことの、その 2 つの kind での pin。case ごとに別の fixture の `--all` で確かめる。ほかの kind の forbidden
   表への追加は、この case では見ない)。`enableBridgeOneHook` の true は personal と sandbox と、commit された work の profile で許容され、work の違反に出ないこと(#512)。forbidden-enum 表の不正行(schema に無い値・`=` の無い行)は fail closed。
+  空の値の行(`npmHardeningMode=`)も fail closed(memo の一覧を here-string で返すと、末尾の空行が空の値を許すため。#695)。
+- batch の読み取り(#695): 読み取りの失敗を注入する case(`fail_fixture_yq_on` と requires の列挙の stub)は batch の yq も
+  失敗させ、1 つずつ読む経路で今までの文言を確かめる。memo の検査は、fixture の lib を読み込んだ別の bash で走らせる
+  (bash32 job では parser を 3.2 で回す)。batch の出力を変えると memo を持たず、先に読み込んだ memo も残さないこと。
+  変え方は、yq の失敗、途中までの出力、`END` の欠けと後の行(どの record の行でも、子の行 `P` / `V` / `L` でも)、
+  頼んでいない名前、名前の変更・入れ替え・欠け(最初の record でも、最後の record とその子の行でも)、知らない種類の行、
+  空の行、fast / slow でない種類、true / false でない判定と implemented、前に record の無い子の行、`R slow`、`R` の欠けと
+  重複、`S` / `N` / `Q` の欠け、状態 `x` に判定のある値、最後の欄の欠けた record と欄の 1 つ多い record(`M` / `P` / `E` /
+  `C` / 値の `V` / profile の `V` / `L` / `A`)。commit された data では、すべての module・capability・値が memo に入ること。
+  memo の答えが 1 つずつの読み取りと、stdout・stderr・終了 code まで一致すること(1 つずつ読む側は memo の名前を空にし、
+  profile の memo も外すので、file と profile の検査に頼らない)。personal の memo を持ったまま work を読んでも work の値を
+  返し、personal と work で値の違う capability があること。別の modules・capabilities・profiles の file を指すと、memo は
+  それぞれ答えず、元の file に戻すとまた答えること。memo の行に改行が無くても `module_requires_is_bool` が戻ること
+  (loader はそういう行を持たないが、行を最後まで読めない walk が止まらないことの pin。10 秒で打ち切る)。
+- `validate-policy.sh` の personal / work / `--all` が、batch ありと、batch をすべて失敗させたときとで、stdout・stderr・
+  終了 code まで一致すること。前に置いた yq が呼び出しを数え、batch ありの数が上限(20 / 26 / 32。#695 の時点で
+  16 / 22 / 28)以下で、1 つずつ読むときより少ないこと(yq の更新などで、1 つずつ読む経路に黙って戻ったら気付ける)。
+  memo の検査と数の上限は、batch が動く yq(4.54.1 以降)でだけ確かめる。古い yq では CI で fail し、手元では版を書いた
+  `[info]` の行を出して skip する(`ci_gate yq_batch_ready`)。`yq_batch_ready` は、版を数として比べて 4.54.1 以降だけを
+  通すこと。
+- batch が 1 つずつ読む側に任せる data(#695): 次の fixture で、batch ありと batch をすべて失敗させたときとで、stdout・
+  stderr(yq の warning の時刻は伏せる)・終了 code が一致し、期待する終了 code と診断の行(1 回だけ)を出すこと
+  (`expect_batch_same`)。`!!str` の tag を付けた sequence と map の profile の値(診断は 1 つずつ読んだ値で出る)、schema が
+  その文字列を挙げる `!!str` の sequence(受け入れる)、glob として読まれる requires の key(`npm*`。診断は 1 回)、module・
+  capability・profile の entry の中の merge key が持ち込む空の path・前後に空白のある requires の値・空の許可値・知らない
+  module(どれも拒否する。merge key は `yq -i` で書けないので text で足す)、3 つの file の root の merge key(yq の
+  warning の数まで一致し、warning が出ていること)。part 1 と part 2 に分けて置く。
 - capability registry(#151): `implemented:` 欠落は fail、`implemented: false` は doctor.sh がその名前に
   言及していなければ fail(undisclosed dormant)。
 - 単一 dash の option は usage error、非 mikefarah yq / v4 未満は fail closed、空の profiles / schema は fail closed。
@@ -664,6 +722,9 @@ part ごとに回す。macOS の bash32 job は doctor-1〜3 の group で 2 つ
   権限の無い dir が在っても消すこと(権限を外す case の途中の中断。cleanup は先に mode を戻す。root では skip。#440)。
 - managed-path orphan: header があり現 profile で管理対象でない file が warning / 管理対象の
   profile では orphan にならない / header 無しは対象外 / 宣言した file の祖先の directory の下に再帰しない(#174 / #207)。
+- policy の memo(#695、part 1): orphan の case の personal の run の yq の数が 45 以下であること。doctor の参照は、policy の
+  gate の後に読み込む memo から答える(#695 の時点で、validate-policy の子と、catalog や CLI の版の読み取りを含めて 33。
+  memo が無いと約 190。host の tool の分岐で増える分の余裕を持たせる)。古い yq では CI で fail し、手元では skip する。
 - Stream Deck heal(#653): work → not managed の item / personal で道具の無い fixture の HOME → 組み立ての手順を添えた item /
   repo の元のコードの sha256 の記録を持つ道具を置く → ok で、doctor は道具を走らせない(走ると印の file を残す道具で確かめる)。
   状態ごとの判定は `test-streamdeck-heal.sh`。job と記録(SDH、PATH の先頭の fake の launchctl): plist と wrapper があり job が読み込まれて

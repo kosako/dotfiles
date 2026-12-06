@@ -25,9 +25,16 @@ trap 'rm -rf "$fixture_home"' EXIT
 #    (5b under env -i; 5c / 5d after the earlier runs on it, so a run that
 #    seeds a config into HOME fails there), and case 7 checks that no run
 #    left anything in it.
+#    The yq in front counts the run's yq processes (kept outside the empty
+#    home): preflight's lookups read the policy memo loaded after its
+#    policy gate (#695), 20 in #695 with its validate-policy child; without
+#    the memo, 43.
 empty_home="$fixture_home/empty"
 mkdir -p "$empty_home"
-if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)"; then
+write_count_yq "$fixture_home/count-yq"
+: > "$fixture_home/yq-calls"
+if pf_out="$(PATH="$fixture_home/count-yq:$PATH" YQ_CALLS="$fixture_home/yq-calls" HOME="$empty_home" \
+  "$SCRIPT_DIR/preflight.sh" personal 2>&1)"; then
   if grep -Fq "preflight profile: personal" <<< "$pf_out" \
     && ! grep -Fq "replaces it" <<< "$pf_out"; then
     pass "empty home: exit 0 and no apply-impact warnings"
@@ -44,6 +51,17 @@ if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)"; then
 else
   printf '%s\n' "$pf_out" >&2
   miss "preflight must exit 0 on an empty home (report-only)"
+fi
+pf_yq_gate="$(ci_gate yq_batch_ready)"
+pf_yq_calls="$(wc -c < "$fixture_home/yq-calls" | tr -d ' ')"
+if [[ "$pf_yq_gate" == fail ]]; then
+  miss "yq $(yq_version_text) is older than 4.54.1 on CI, so preflight's yq count was not checked (#695)"
+elif [[ "$pf_yq_gate" == skip ]]; then
+  item "yq $(yq_version_text) is older than 4.54.1: the batched policy reads fall back to per-entry reads, and preflight's yq count was not checked (#695)"
+elif [[ "$pf_yq_calls" -le 24 ]]; then
+  pass "empty home: preflight personal starts $pf_yq_calls yq processes (at most 24), its lookups reading the policy memo"
+else
+  miss "empty home: preflight personal started $pf_yq_calls yq processes (want at most 24): its lookups did not read the policy memo (#695)"
 fi
 
 # 2. shell-extra apply impact (personal manages the shell files): an existing

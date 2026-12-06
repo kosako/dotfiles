@@ -151,6 +151,53 @@ run_fail_contains() {
   fi
 }
 
+# prepend_text FILE TEXT — TEXT (one or more lines) before the first line
+# of FILE. For YAML yq -i cannot write: an anchor and its merge key (<<).
+prepend_text() {
+  { printf '%s\n' "$2"; cat "$1"; } > "$1.tmp"
+  mv "$1.tmp" "$1"
+}
+
+# expect_batch_same NAME RC LINES ARGS... — in the current fixture,
+# validate-policy ARGS prints the same with the batched reads (#695) and
+# with every batch failing, each entry then read per entry as before #695:
+# stdout, stderr (the time of yq's warnings masked) and the exit code,
+# which must be RC. Each line of LINES is on stderr exactly once. For data
+# the batches must leave to the per-entry reads. Fails the suite.
+expect_batch_same() {
+  local name="$1" want_rc="$2" lines="$3" off rc line
+  shift 3
+  write_count_yq "$fixture/batch-yq"
+  for off in 0 1; do
+    rc=0
+    env PATH="$fixture/batch-yq:$PATH" YQ_BATCH_OFF="$off" \
+      "$fixture/scripts/validate-policy.sh" "$@" > "$fixture/batch-out-$off" 2> "$fixture/batch-raw-$off" || rc=$?
+    printf '%s\n' "$rc" > "$fixture/batch-rc-$off"
+    sed -E 's/^time=[^ ]+ level=WARN /time=T level=WARN /' "$fixture/batch-raw-$off" > "$fixture/batch-err-$off"
+  done
+  if ! cmp -s "$fixture/batch-out-0" "$fixture/batch-out-1" || ! cmp -s "$fixture/batch-err-0" "$fixture/batch-err-1" \
+    || ! cmp -s "$fixture/batch-rc-0" "$fixture/batch-rc-1"; then
+    diff "$fixture/batch-out-0" "$fixture/batch-out-1" >&2 || true
+    diff "$fixture/batch-err-0" "$fixture/batch-err-1" >&2 || true
+    fail "test failed: $name: validate-policy $* differs without the batched reads (exit $(cat "$fixture/batch-rc-0") / $(cat "$fixture/batch-rc-1"))"
+    exit 1
+  fi
+  rc="$(cat "$fixture/batch-rc-0")"
+  if [[ "$rc" != "$want_rc" ]]; then
+    cat "$fixture/batch-out-0" "$fixture/batch-err-0" >&2
+    fail "test failed: $name: validate-policy $* must exit $want_rc (exit $rc)"
+    exit 1
+  fi
+  while IFS= read -r line; do
+    if [[ -n "$line" && "$(grep -Fxc -- "$line" "$fixture/batch-err-0" || true)" != 1 ]]; then
+      cat "$fixture/batch-err-0" >&2
+      fail "test failed: $name: validate-policy $* must print once: $line"
+      exit 1
+    fi
+  done <<< "$lines"
+  ok "test passed: $name (the same with and without the batched reads)"
+}
+
 fixture=""
 
 # ---- part 1 of 2 (TEST_POLICY_PART=1): from here to the requires whitespace
@@ -302,11 +349,13 @@ for empty_requires in absent null '{}'; do
 done
 
 # A yq failure must propagate even when the container is a valid map and
-# the failed enumeration prints a matching condition before exiting.
+# the failed enumeration prints a matching condition before exiting. The
+# batched reads fail too (#695), so the module is read per entry.
 make_fixture
 cat >> "$fixture/scripts/lib-policy.sh" <<'SH'
 yq() {
   case "$*" in
+    *POLICY_BATCH*) return 1 ;;
     *'.modules[strenv(m)].requires'*'to_entries'*)
       printf 'enableRuntimeManagement true\n'
       return 1
@@ -329,6 +378,15 @@ run_fail_contains \
   "rejects unknown capability in module requires" \
   "unknown capability in runtime requires: notACapability" \
   "$fixture/scripts/validate-policy.sh" personal
+# yq looks a key up as a glob (`*` and `?` match any characters): the
+# batched reads' verdict for the key npm* came out once more for
+# npmHardeningMode, and the failure was reported twice. The batch leaves a
+# module whose requires key matches another key to the per-entry reads
+# (#695).
+make_fixture
+insert_once "$fixture/.chezmoidata/modules.yaml" "      npmHardeningMode: enforce" '      "npm*": true'
+expect_batch_same "reports a requires key that yq reads as a glob once" 1 \
+  "[fail] unknown capability in supply-chain-npm requires: npm*" personal
 
 make_fixture
 replace_once "$fixture/.chezmoidata/modules.yaml" "      npmHardeningMode: enforce" "      npmHardeningMode: strict"
@@ -431,6 +489,35 @@ for bad_list in '".claude/settings.json"' true 7 '{p: .claude/settings.json}' '[
     "module paths must be a list of paths (non-empty strings without control characters): claude-settings" \
     "$fixture/scripts/validate-policy.sh" personal
 done
+# A merge key (<<) brings the keys of its map into an entry, which the
+# per-entry reads see and has() does not: the batched reads leave an entry
+# holding one to the per-entry reads (#695), which reject each merged value
+# below. A batch that read the entry as a plain map accepted each: an empty
+# path (#438), a padded requires value (#430), an empty allowed value, an
+# unknown module. yq -i cannot write <<, so the anchors go in as text.
+make_fixture
+prepend_text "$fixture/.chezmoidata/modules.yaml" $'x-anchors:\n  zz: &ZZ {paths: [".zz-merged", ""]}'
+insert_once "$fixture/.chezmoidata/modules.yaml" "modules:" "  zz-merge: {<<: *ZZ, description: merged}"
+expect_batch_same "rejects module paths a merge key brings in" 1 \
+  "[fail] module paths must be a list of paths (non-empty strings without control characters): zz-merge" personal
+make_fixture
+prepend_text "$fixture/.chezmoidata/modules.yaml" $'x-anchors:\n  rq: &RQ {requires: {npmHardeningMode: " enforce"}}'
+insert_once "$fixture/.chezmoidata/modules.yaml" "modules:" "  zz-merge: {<<: *RQ, paths: [.zz-merged]}"
+expect_batch_same "rejects module requires a merge key brings in" 1 \
+  "[fail] module requires must map non-empty capability names without whitespace to values without leading or trailing whitespace: zz-merge" personal
+make_fixture
+yq -i 'del(.capabilities.npmHardeningMode.values)' "$fixture/.chezmoidata/capabilities.schema.yaml"
+prepend_text "$fixture/.chezmoidata/capabilities.schema.yaml" $'x-anchors:\n  vv: &VV {values: ["off", "report", "enforce", ""]}'
+insert_once "$fixture/.chezmoidata/capabilities.schema.yaml" "  npmHardeningMode:" "    <<: *VV"
+expect_batch_same "rejects capability values a merge key brings in" 1 \
+  "[fail] capability registry: npmHardeningMode values must be a list of non-empty strings without control characters" personal
+make_fixture
+merged_modules="$(yq -o=json -I=0 '.profiles.personal.modules + ["no-such-module"]' "$fixture/.chezmoidata/profiles.yaml")"
+yq -i 'del(.profiles.personal.modules)' "$fixture/.chezmoidata/profiles.yaml"
+prepend_text "$fixture/.chezmoidata/profiles.yaml" "x-anchors:"$'\n'"  pm: &PM {modules: $merged_modules}"
+insert_once "$fixture/.chezmoidata/profiles.yaml" "  personal:" "    <<: *PM"
+expect_batch_same "rejects profile modules a merge key brings in" 1 \
+  "[fail] unknown module in personal: no-such-module" personal
 # An element must not hold a control character (#422): the listing prints one
 # line per element, so a newline split one entry into two names that each
 # passed, while .chezmoiignore matches the element itself (`has`) and enables
@@ -480,9 +567,11 @@ run_ok "yaml_string_list takes non-ASCII strings (only control characters are re
 # the listing after a valid shape. Each case fails only its own read, so the
 # run cannot fail through another branch.
 # fail_fixture_yq_on TEXT — the fixture's yq exits 1 with no output for the
-# calls whose arguments contain TEXT (a literal without a single quote).
+# calls whose arguments contain TEXT (a literal without a single quote), and
+# for the batched reads (#695), so every entry is read per entry, with the
+# read the case fails among them.
 fail_fixture_yq_on() {
-  printf "yq() {\n  case \"\$*\" in\n    *'%s'*) return 1 ;;\n  esac\n  command yq \"\$@\"\n}\n" "$1" \
+  printf "yq() {\n  case \"\$*\" in\n    *POLICY_BATCH* | *'%s'*) return 1 ;;\n  esac\n  command yq \"\$@\"\n}\n" "$1" \
     >> "$fixture/scripts/lib-policy.sh"
 }
 # expect_read_failure NAME TEXT MESSAGE — in a fresh fixture whose yq fails
@@ -578,6 +667,20 @@ for bad_value in '"enforce\n"' '"enforce\u009b"'; do
     "profile capability values must not hold control characters: personal" \
     "$fixture/scripts/validate-policy.sh" personal
 done
+# A sequence or a map tagged !!str has yq's string tag, but it prints as
+# itself and its tostring is empty: the batched reads leave it to the
+# per-entry read (#695). A batch that read it took the value for an empty
+# one, a missing capability, instead of the value the checks report, or
+# accept when the schema lists its text.
+make_fixture
+replace_once "$fixture/.chezmoidata/profiles.yaml" "      npmHardeningMode: enforce" "      npmHardeningMode: !!str [enforce]"
+replace_once "$fixture/.chezmoidata/profiles.yaml" "      installPackages: true" "      installPackages: !!str {a: b}"
+expect_batch_same "reports !!str-tagged collections as profile capability values" 1 \
+  "[fail] capability enum invalid: npmHardeningMode=!!str [enforce]"$'\n'"[fail] capability must be boolean: installPackages=!!str {a: b}" personal
+make_fixture
+insert_once "$fixture/.chezmoidata/capabilities.schema.yaml" "      - xhigh" '      - "!!str [x]"'
+replace_once "$fixture/.chezmoidata/profiles.yaml" "      codexReviewEffort: xhigh" "      codexReviewEffort: !!str [x]"
+expect_batch_same "accepts a !!str-tagged sequence whose text the schema lists" 0 "" personal
 make_fixture
 yq -i '.profiles.personal.capabilities = ["installPackages"]' "$fixture/.chezmoidata/profiles.yaml"
 run_fail_contains \
@@ -1057,6 +1160,18 @@ run_fail_contains \
   "forbidden-enum row malformed" \
   "$fixture/scripts/validate-policy.sh" work
 
+# An empty value is not a declared one either (#695): the allowed values
+# come from the batched reads' memo, and a listing served through a
+# here-string would end in an empty line, which allowed the empty value.
+make_fixture
+replace_once "$fixture/scripts/lib-policy.sh" \
+  "      printf '%s\\\\n' 'npmHardeningMode=off'" \
+  "      printf '%s\\\\n' 'npmHardeningMode='"
+run_fail_contains \
+  "a forbidden-enum row with an empty value fails closed" \
+  "forbidden-enum row invalid" \
+  "$fixture/scripts/validate-policy.sh" work
+
 # enforceAiSandbox is a safety-hardening capability (opposite polarity to the
 # install / secret / network / AI-tool capabilities), so it must NOT be in the
 # environmentKind forbidden table: a restrictive kind (work) may set it true.
@@ -1309,6 +1424,411 @@ run_fail_contains \
   "rejects single-dash option as usage error" \
   "unknown option: -x" \
   "$fixture/scripts/validate-policy.sh" -x
+
+# ---- Batched policy reads (#695) ----
+# validate-policy, doctor and preflight read each policy file in one yq
+# process (lib-policy.sh) and answer the per-entry lookups from what it
+# printed (the memo); an entry the memo does not hold is read per entry, as
+# every case above does through its failing data. The memo checks run in a
+# bash of their own with the fixture lib sourced, so the bash32 job runs
+# the parser on 3.2, and print one line per miss.
+# The batches need yq 4.54.1 or later (lib-policy.sh). An older v4 reads
+# every entry per entry with the same results, so the cases that compare
+# the two run on it too, but the memo check and the yq-count bounds do not
+# hold there: on CI (which pins 4.54.1) such a yq fails the suite, and
+# elsewhere they are skipped with a line naming its version (ci_gate and
+# yq_batch_ready in test-lib.sh).
+batch_gate="$(ci_gate yq_batch_ready)"
+if [[ "$batch_gate" == fail ]]; then
+  fail "test failed: yq $(yq_version_text) is older than 4.54.1 on CI, so the batched policy reads (#695) were not checked"
+  exit 1
+elif [[ "$batch_gate" == skip ]]; then
+  item "yq $(yq_version_text) is older than 4.54.1: the batched policy reads fall back to per-entry reads, and their memo check and yq-count bounds were not run (#695)"
+fi
+if [[ "$batch_gate" == run ]]; then
+make_fixture
+cat > "$fixture/memo-check.sh" <<'SH'
+set -euo pipefail
+source "$1"
+work_dir="$2"
+miss() { printf '  %s\n' "$*"; }
+real_mods="$(known_modules)"
+real_caps="$(known_capabilities)"
+mods_count=0
+caps_count=0
+while IFS= read -r name; do [[ -z "$name" ]] || mods_count=$((mods_count + 1)); done <<< "$real_mods"
+while IFS= read -r name; do [[ -z "$name" ]] || caps_count=$((caps_count + 1)); done <<< "$real_caps"
+
+# The batch output reaches the parser changed as memo_mode says: the line
+# chosen is the first whose kind (field 1) is memo_kind (missinglast drops
+# the last one and every line after it but END: a record and its child
+# lines); memo_field and memo_extra are the field and the text a mode sets
+# or adds.
+memo_mode=ok
+memo_kind=""
+memo_field=0
+memo_extra=""
+yq() {
+  local out
+  case "$*" in
+    *POLICY_BATCH*) ;;
+    *)
+      command yq "$@"
+      return
+      ;;
+  esac
+  [[ "$memo_mode" != fail ]] || return 1
+  out="$(command yq "$@")"
+  case "$memo_mode" in
+    ok) printf '%s\n' "$out" ;;
+    partial)
+      printf '%s\n' "$out" | sed -n '1,3p'
+      return 1
+      ;;
+    *)
+      printf '%s\n' "$out" | awk -F '\t' -v mode="$memo_mode" -v k="$memo_kind" -v f="$memo_field" -v extra="$memo_extra" '
+        function join(a, n,   s, j) { s = a[1]; for (j = 2; j <= n; j++) s = s "\t" a[j]; return s }
+        { line[NR] = $0; split($0, a, "\t"); if (a[1] == k) { last = NR; if (!first) first = NR; else if (!second) second = NR; if (a[4] == "true" && !firsttrue) firsttrue = NR }
+          if (a[1] == "E" && a[2] == "true" && !firstetrue) firstetrue = NR
+          if (a[1] == "V" && a[5] != "" && !firstvalue) firstvalue = NR }
+        END {
+          for (i = 1; i <= NR; i++) {
+            l = line[i]
+            if (mode == "cut" && l == "END") continue
+            if (mode == "missing" && i == first) continue
+            if (mode == "tofront" && i == first) continue
+            if (mode == "tofront" && i == 1) print line[first]
+            if (mode == "swap" && i == first) l = line[second]
+            else if (mode == "swap" && i == second) l = line[first]
+            if (mode == "set" && i == first) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
+            if (mode == "settrue" && i == firsttrue) { n = split(l, a, "\t"); a[f] = extra; l = join(a, n) }
+            if (mode == "etruevalue" && i == firstetrue) { n = split(l, a, "\t"); sub(/ .*/, " zz-not-a-bool", a[3]); l = join(a, n) }
+            if (mode == "absentvalue" && i == firstvalue) { n = split(l, a, "\t"); a[3] = "0"; a[4] = "false"; l = join(a, n) }
+            if (mode == "xvalue" && i == firstvalue) { n = split(l, a, "\t"); a[3] = "x"; a[4] = ""; l = join(a, n) }
+            if (mode == "dropfield" && i == first) { n = split(l, a, "\t"); l = join(a, n - 1) }
+            if (mode == "addfield" && i == first) l = l "\tzz"
+            if (mode == "missinglast" && i >= last && l != "END") continue
+            if (mode == "kind" && i == first) l = "Z" substr(l, 2)
+            if (mode == "extra" && l == "END") print extra
+            if (mode == "stray" && i == 1) print extra
+            print l
+            if (mode == "dup" && i == first) print l
+            if (mode == "trail" && l == "END") print line[1]
+            if (mode == "after" && l == "END") print extra
+            if (mode == "emptyline" && i == 1) print ""
+          }
+        }'
+      ;;
+  esac
+}
+memo_alter() { memo_mode="$1" memo_kind="${2:-}" memo_field="${3:-0}" memo_extra="${4:-}"; }
+mods_held() { printf '%s' "${#POLICY_MEMO_MOD_NAMES[@]}"; }
+caps_held() { printf '%s' "${#POLICY_MEMO_CAP_NAMES[@]}"; }
+profile_held() {
+  if [[ "$POLICY_MEMO_PROFILE_SET" == 1 ]]; then printf '%s' "${#POLICY_MEMO_PV_NAMES[@]}"; else printf none; fi
+}
+load_all() {
+  policy_memo_load_modules "$real_mods"
+  policy_memo_load_caps "$real_caps"
+  policy_memo_load_profile personal "$real_caps"
+}
+
+# Unchanged, every entry of the committed data is fast: the memo holds every
+# module, every capability, and the profile with a value for each.
+memo_alter ok
+load_all
+[[ "$(mods_held)" == "$mods_count" ]] || miss "ok: the memo holds $(mods_held) of $mods_count modules"
+[[ "$(caps_held)" == "$caps_count" ]] || miss "ok: the memo holds $(caps_held) of $caps_count capabilities"
+[[ "$(profile_held)" == "$caps_count" ]] || miss "ok: the profile memo holds $(profile_held) of $caps_count values"
+
+# Any other output keeps no memo, and a reload that fails drops the memo
+# loaded before it (each case starts from a full memo).
+# expect_no_memo FAMILY LABEL MODE [KIND FIELD EXTRA]
+expect_no_memo() {
+  local family="$1" label="$2" held
+  shift 2
+  memo_alter ok
+  load_all
+  memo_alter "$@"
+  case "$family" in
+    modules) policy_memo_load_modules "$real_mods"; held="$(mods_held)" ;;
+    caps) policy_memo_load_caps "$real_caps"; held="$(caps_held)" ;;
+    profile) policy_memo_load_profile personal "$real_caps"; held="$(profile_held)" ;;
+  esac
+  memo_alter ok
+  case "$held" in
+    0 | none) ;;
+    *) miss "$family: $label: the memo kept $held entries" ;;
+  esac
+}
+for family in modules caps profile; do
+  case "$family" in
+    modules) key=M extra_record=$'M\tzz-extra\tfast' ;;
+    caps) key=C extra_record=$'C\tzz-extra\tslow' ;;
+    profile) key=V extra_record=$'V\tzz-extra\t0\tfalse\t' ;;
+  esac
+  expect_no_memo "$family" "yq fails" fail
+  expect_no_memo "$family" "partial output, then yq fails" partial
+  expect_no_memo "$family" "END cut off" cut
+  expect_no_memo "$family" "a line after END" trail
+  expect_no_memo "$family" "a record for a name not asked" extra "" 0 "$extra_record"
+  expect_no_memo "$family" "a record renamed" set "$key" 2 zz-renamed
+  expect_no_memo "$family" "two records swapped" swap "$key"
+  expect_no_memo "$family" "a record missing" missing "$key"
+  expect_no_memo "$family" "the last record missing" missinglast "$key"
+  expect_no_memo "$family" "an unknown record kind" kind "$key"
+  expect_no_memo "$family" "an empty line" emptyline
+done
+expect_no_memo modules "a kind neither fast nor slow" set M 3 maybe
+expect_no_memo modules "a verdict neither true nor false" set E 2 maybe
+expect_no_memo modules "a path before any module" stray "" 0 $'P\t.stray'
+expect_no_memo caps "an implemented flag neither true nor false" set C 4 maybe
+expect_no_memo caps "a slow record with fields" set C 3 slow
+expect_no_memo caps "a value before any capability" stray "" 0 $'V\tstray'
+expect_no_memo profile "R slow" set R 2 slow
+expect_no_memo profile "R twice" dup R
+expect_no_memo profile "no S record" missing S
+expect_no_memo profile "no N record" missing N
+expect_no_memo profile "no Q record while N is true" missing Q
+expect_no_memo profile "state x with a bool" set V 3 x
+expect_no_memo profile "no R record" missing R
+# The records come in the batch's order, each of R, S, N and Q once, and a
+# listed name or value is never empty (the shape checks refuse an empty
+# one): anything else is not what the batch prints (Codex review, PR #697).
+expect_no_memo modules "an empty path" set P 2 ""
+expect_no_memo modules "a requires line with an empty key" set E 3 ""
+expect_no_memo caps "an empty allowed value" set V 2 ""
+expect_no_memo profile "S twice" dup S
+expect_no_memo profile "N twice" dup N
+expect_no_memo profile "Q twice" dup Q
+expect_no_memo profile "a value before R" tofront V
+expect_no_memo profile "an N record before S" tofront N
+expect_no_memo profile "a module after S false" set S 2 false
+expect_no_memo profile "a capability key after N false" set N 2 false
+expect_no_memo profile "a true bool with a value other than true or false" settrue V 5 zz-not-a-bool
+expect_no_memo profile "an absent value that carries a value" absentvalue V
+expect_no_memo profile "a value read per entry that carries a value" xvalue V
+expect_no_memo modules "a true verdict with a value other than true or false" etruevalue E
+expect_no_memo modules "a requires line without its value" set E 3 zz-key-only
+expect_no_memo profile "an empty module name" set L 2 ""
+expect_no_memo profile "an empty capability key" set A 2 ""
+# A child line after END would join the last record.
+expect_no_memo modules "a path after END" after "" 0 $'P\t.zz-after'
+expect_no_memo caps "a value after END" after "" 0 $'V\tzz-after'
+expect_no_memo profile "a module after END" after "" 0 $'L\tzz-after'
+# Every record has its number of fields: one missing or one too many would
+# shift the fields left (a fast C record's type read as implemented) or
+# join a tab to the last one.
+for field_case in modules:M modules:P modules:E caps:C caps:V profile:V profile:L profile:A; do
+  expect_no_memo "${field_case%%:*}" "a ${field_case##*:} record without its last field" dropfield "${field_case##*:}"
+  expect_no_memo "${field_case%%:*}" "a ${field_case##*:} record with a field too many" addfield "${field_case##*:}"
+done
+
+# Every answer from the memo is the per-entry read, byte for byte (stdout
+# and stderr) and with its exit code (the per-entry side runs in a subshell
+# with the memo set aside): the modules and capabilities of the committed
+# data, and both profiles. The memo holds personal while work is read, so
+# work must not be answered from personal's memo; the two must differ
+# somewhere for that to show, which is checked too.
+memo_alter ok
+load_all
+# exact CMD... — CMD's exit code, output and a closing `|`: the caller's
+# command substitution then keeps every trailing newline of the output.
+exact() {
+  local __out __rc=0
+  __out="$(__r=0; "$@" 2>&1 || __r=$?; printf x; exit "$__r")" || __rc=$?
+  printf '%s:%s|' "$__rc" "${__out%x}"
+}
+# memo_off — the memo emptied in this shell (each caller runs it in a
+# subshell), so no reader can answer from it even without its file or
+# profile check.
+memo_off() { POLICY_MEMO_MOD_NAMES=(); POLICY_MEMO_CAP_NAMES=(); POLICY_MEMO_PV_NAMES=(); POLICY_MEMO_PROFILE_SET=0; }
+same_read() {
+  local got want
+  got="$(exact "$@")"
+  want="$(memo_off; exact "$@")"
+  [[ "$got" == "$want" ]] || miss "$* from the memo: $(printf '%q' "$got"), per entry: $(printf '%q' "$want")"
+}
+while IFS= read -r module; do
+  [[ -n "$module" ]] || continue
+  same_read module_paths "$module"
+  same_read module_requires "$module"
+  while read -r capability _; do
+    [[ -z "$capability" ]] || same_read module_requires_is_bool "$module" "$capability"
+  done <<< "$(memo_off; module_requires "$module")"
+done <<< "$real_mods"
+while IFS= read -r capability; do
+  [[ -n "$capability" ]] || continue
+  same_read capability_type "$capability"
+  same_read capability_allowed_values "$capability"
+  same_read capability_implemented "$capability"
+done <<< "$real_caps"
+profiles_differ=0
+for profile in personal work; do
+  same_read profile_modules "$profile"
+  same_read profile_capabilities "$profile"
+  while IFS= read -r capability; do
+    [[ -n "$capability" ]] || continue
+    same_read capability_value "$profile" "$capability"
+    same_read profile_capability_is_bool "$profile" "$capability"
+    if [[ "$profile" == work ]] \
+      && [[ "$(memo_off; capability_value personal "$capability")" != "$(memo_off; capability_value work "$capability")" ]]; then
+      profiles_differ=1
+    fi
+  done <<< "$real_caps"
+done
+[[ "$profiles_differ" -eq 1 ]] || miss "personal and work hold the same values, so a memo answering for the wrong profile would not show"
+policy_memo_load_profile work "$real_caps"
+[[ "$POLICY_MEMO_PROFILE" == work ]] || miss "the work profile memo did not load"
+while IFS= read -r capability; do
+  [[ -z "$capability" ]] || same_read capability_value work "$capability"
+done <<< "$real_caps"
+
+# The memo answers only for the file it was read from.
+first_module="${real_mods%%$'\n'*}"
+memo_modules_file="$MODULES_FILE"
+cp "$MODULES_FILE" "$work_dir/other-modules.yaml"
+M="$first_module" command yq -i '.modules[strenv(M)].paths = [".zz-other"]' "$work_dir/other-modules.yaml"
+MODULES_FILE="$work_dir/other-modules.yaml"
+[[ "$(module_paths "$first_module")" == .zz-other ]] || miss "module_paths answered from the memo of another modules file"
+MODULES_FILE="$memo_modules_file"
+policy_memo_mod_index "$first_module" || miss "the memo no longer answers for its own modules file"
+first_cap="${real_caps%%$'\n'*}"
+memo_caps_file="$CAPABILITIES_FILE"
+cp "$CAPABILITIES_FILE" "$work_dir/other-caps.yaml"
+C="$first_cap" command yq -i '.capabilities[strenv(C)].type = "zz-other"' "$work_dir/other-caps.yaml"
+CAPABILITIES_FILE="$work_dir/other-caps.yaml"
+[[ "$(capability_type "$first_cap")" == zz-other ]] || miss "capability_type answered from the memo of another capabilities file"
+CAPABILITIES_FILE="$memo_caps_file"
+policy_memo_cap_index "$first_cap" || miss "the memo no longer answers for its own capabilities file"
+# The profile memo holds work (loaded above).
+memo_profiles_file="$PROFILES_FILE"
+cp "$PROFILES_FILE" "$work_dir/other-profiles.yaml"
+C="$first_cap" command yq -i '.profiles.work.capabilities[strenv(C)] = "zz-other"' "$work_dir/other-profiles.yaml"
+PROFILES_FILE="$work_dir/other-profiles.yaml"
+[[ "$(capability_value work "$first_cap")" == zz-other ]] || miss "capability_value answered from the memo of another profiles file"
+PROFILES_FILE="$memo_profiles_file"
+policy_memo_profile_is work || miss "the profile memo no longer answers for its own profiles file"
+# yq 4.54.1 prints a Q record after N false too: a profile whose
+# capabilities fail their shape (a list here, which validate-policy rejects
+# per entry all the same) keeps its memo, and the memo answers none of
+# their shapes (Codex review, PR #697).
+cp "$PROFILES_FILE" "$work_dir/list-caps-profiles.yaml"
+command yq -i '.profiles.work.capabilities = ["zz-list"]' "$work_dir/list-caps-profiles.yaml"
+PROFILES_FILE="$work_dir/list-caps-profiles.yaml"
+policy_memo_load_profile work "$real_caps"
+policy_memo_profile_is work || miss "a profile whose capabilities are a list kept no memo"
+[[ "$POLICY_MEMO_P_CAPS_SHAPE" == 1 ]] || miss "the memo of a profile whose capabilities are a list holds their shape as $POLICY_MEMO_P_CAPS_SHAPE"
+PROFILES_FILE="$memo_profiles_file"
+policy_memo_load_profile work "$real_caps"
+
+# module_requires_is_bool walks whole lines only: a memo line without its
+# newline (the loader never stores one) ends the walk and yq answers, where
+# the walk used to stay on that line for ever. Bounded at 10 seconds.
+(
+  POLICY_MEMO_MOD_REQ[0]="zz-none true"
+  POLICY_MEMO_MOD_REQBOOL[0]="false"
+  module_requires_is_bool "${POLICY_MEMO_MOD_NAMES[0]}" zz-other > /dev/null 2>&1 || true
+) &
+walk_pid=$!
+walk_ticks=0
+while kill -0 "$walk_pid" 2>/dev/null && ((walk_ticks < 100)); do
+  sleep 0.1
+  walk_ticks=$((walk_ticks + 1))
+done
+if kill -0 "$walk_pid" 2>/dev/null; then
+  kill "$walk_pid" 2>/dev/null || true
+  miss "module_requires_is_bool did not return for a memo line without its newline"
+fi
+wait "$walk_pid" 2>/dev/null || true
+SH
+memo_check_rc=0
+memo_check_out="$(bash "$fixture/memo-check.sh" "$fixture/scripts/lib-policy.sh" "$fixture" 2>&1)" || memo_check_rc=$?
+if [[ "$memo_check_rc" -eq 0 && -z "$memo_check_out" ]]; then
+  ok "test passed: the batched reads keep a memo only from output that parses whole, and every memo answer is the per-entry read"
+else
+  printf '%s\n' "$memo_check_out" >&2
+  fail "test failed: batched read memo (exit $memo_check_rc)"
+  exit 1
+fi
+fi # batch_gate run
+
+# End to end: every line, its stream and the exit code of validate-policy are
+# the same with the batched reads and with every batch failing (each entry
+# then read per entry, as before #695). The yq in front counts its calls, so
+# a silent fall back to the per-entry reads shows (for one, a yq update that
+# changes what a batch expression means): the bounds are the counts of the
+# committed data (16 / 22 / 28 in #695) with a small margin, checked on a
+# yq the batches run on (batch_gate above).
+make_fixture
+write_count_yq "$fixture/count-yq"
+for batch_case in personal:20 work:26 --all:32; do
+  batch_args="${batch_case%:*}"
+  batch_bound="${batch_case##*:}"
+  for batch_off in 0 1; do
+    : > "$fixture/calls-$batch_off"
+    batch_rc=0
+    env PATH="$fixture/count-yq:$PATH" YQ_CALLS="$fixture/calls-$batch_off" YQ_BATCH_OFF="$batch_off" \
+      "$fixture/scripts/validate-policy.sh" "$batch_args" \
+      > "$fixture/out-$batch_off" 2> "$fixture/err-$batch_off" || batch_rc=$?
+    printf '%s' "$batch_rc" > "$fixture/rc-$batch_off"
+  done
+  batch_on_calls="$(wc -c < "$fixture/calls-0" | tr -d ' ')"
+  batch_off_calls="$(wc -c < "$fixture/calls-1" | tr -d ' ')"
+  if cmp -s "$fixture/out-0" "$fixture/out-1" && cmp -s "$fixture/err-0" "$fixture/err-1" \
+    && cmp -s "$fixture/rc-0" "$fixture/rc-1"; then
+    ok "test passed: validate-policy $batch_args prints the same with and without the batched reads"
+  else
+    diff "$fixture/out-0" "$fixture/out-1" >&2 || true
+    diff "$fixture/err-0" "$fixture/err-1" >&2 || true
+    fail "test failed: validate-policy $batch_args differs without the batched reads (exit $(cat "$fixture/rc-0") / $(cat "$fixture/rc-1"))"
+    exit 1
+  fi
+  if [[ "$batch_gate" != run ]]; then
+    :
+  elif [[ "$batch_on_calls" -le "$batch_bound" && "$batch_off_calls" -gt "$batch_on_calls" ]]; then
+    ok "test passed: validate-policy $batch_args starts $batch_on_calls yq processes (at most $batch_bound; $batch_off_calls read per entry)"
+  else
+    fail "test failed: validate-policy $batch_args started $batch_on_calls yq processes (want at most $batch_bound, and fewer than the $batch_off_calls of the per-entry reads)"
+    exit 1
+  fi
+done
+
+# A merge key at the document root makes yq warn on stderr at every read
+# from the root: the batches leave every entry of such a file to the
+# per-entry reads, which print those warnings as before. Each of the three
+# files has one, so a batch that read its file anyway would print fewer.
+make_fixture
+for root_file in profiles modules capabilities.schema; do
+  prepend_text "$fixture/.chezmoidata/$root_file.yaml" $'zzroot: &ZZ {zz: 1}\n<<: *ZZ'
+done
+expect_batch_same "keeps yq's warnings for a merge key at the root of each policy file" 0 "" personal
+# On a yq the batches run on (batch_gate above), the warning must be there,
+# or the case checked nothing; an older v4 may not print it.
+if [[ "$batch_gate" == run ]] && ! grep -q 'level=WARN' "$fixture/batch-err-1"; then
+  fail "test failed: yq printed no warning for a merge key at the root, so the case above checked nothing"
+  exit 1
+fi
+
+# yq_batch_ready (test-lib.sh): 4.54.1 and later only, compared as numbers.
+make_fixture
+mkdir -p "$fixture/fakebin"
+batch_ready_misses=""
+for batch_version in v4.53.6:no v4.54.0:no v4.9.99:no v3.99.99:no v4.54:no unknown:no \
+  v4.54.1:yes 4.54.1:yes v4.54.10:yes v4.55.0:yes v4.100.0:yes v5.0.0:yes; do
+  printf '#!/bin/sh\necho "yq (https://github.com/mikefarah/yq/) version %s"\n' "${batch_version%:*}" > "$fixture/fakebin/yq"
+  chmod +x "$fixture/fakebin/yq"
+  batch_ready=no
+  if (PATH="$fixture/fakebin:$PATH" yq_batch_ready); then
+    batch_ready=yes
+  fi
+  [[ "$batch_ready" == "${batch_version##*:}" ]] || batch_ready_misses+=" ${batch_version%:*}"
+done
+if [[ -n "$batch_ready_misses" ]]; then
+  fail "test failed: yq_batch_ready answered wrongly for:$batch_ready_misses"
+  exit 1
+fi
+ok "test passed: yq_batch_ready takes yq 4.54.1 and later only"
 
 # require_yq must reject a wrong yq, not just a missing one. Shadow yq
 # with a fake earlier in PATH so the test is independent of whatever yq

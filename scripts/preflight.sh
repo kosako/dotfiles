@@ -30,6 +30,9 @@ section "preflight profile: $profile"
 
 section "policy"
 run_policy_validation "$profile" || exit 1
+# One yq process per policy file for the lookups below (#695, lib-policy.sh);
+# what the memo does not hold is read per entry as before.
+policy_memo_preload "$profile"
 
 section "system"
 ok "arch: $(uname -m)"
