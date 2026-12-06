@@ -172,6 +172,12 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
 - CI runner VM(report-only): `ci-runner-vm` module が active な profile で managed `~/.colima/ci/colima.yaml` の presence(無ければ `mkdir -p ~/.colima` → `chezmoi apply` の action で、ほかは見ない)。file があれば、`colima list --json` で profile `ci` の状態を読み、未作成・停止は item、ほかの状態は warn。動いている VM では、`colima ssh --profile ci --` で mount の一覧(virtiofs・9p・sshfs の行が 1 つでもあれば、stop → apply → `--save-config=false` の start の action。root の file system の行が無ければ未確認)、default route(ちょうど 1 つでなければ未確認)、`sudo -n nft list table inet dotfiles_ci_guard`(file の script が書く table と行ごとに同じで、落とす address が今の gateway でなければ同じ action)を読む。値は出さず、読めないときは未確認で ok にしない(#656)。
 - CI runner autostart(report-only): `ci-runner-autostart` module が active な profile で、managed の plist `~/Library/LaunchAgents/local.dotfiles.ci-runner.plist` と wrapper `~/.config/dotfiles/ci-runner-autostart` の presence(無い・wrapper が実行できなければ `chezmoi apply` の action で、job は問い合わせない)、ci-runner-vm module が無ければ warn、runner の本体(`~/.claude/agent-tools/scripts/personal-ci-runner`)が無ければ warn、runner の設定 `~/.config/agent-tools/ci-runner.json` の presence(無ければ item、regular file でない・dir を辿れなければ warn。中身は読まない)。2 つの file があれば `launchctl print gui/<uid>/local.dotfiles.ci-runner` で job の状態を読み、running は ok、exit 113 は item(次の login で読む。今すぐなら bootstrap)、loaded で running でなければ warn(最後の exit code と log の場所)、ほかの失敗・答えない・state の行が無ければ未確認。module の無い profile に plist が残っていれば bootout と `rm -i` の action(#656)。
 - Codex managed requirements(report-only): `codex-requirements` module が active な profile で、人が sudo で置く `/etc/codex/requirements.toml` と置き場の directory の種類・持ち主(root)・mode(group と other が書けない)と、repo の `system/codex/requirements.toml` との byte の一致(中身は出さない)。比べるのは link でない通常の file と directory のときだけで、`cmp` の終了の値 1 だけを「違う」、2 は未確認にする。無い・違うときは install の action(path は引用して出す)、root の持ち物でない・書けるときは chown と chmod の action、file でないときは warn、確かめられないときは未確認の warn。module の無い profile では、file があれば「Codex は読み続ける」の item(#641)。
+- Stream Deck heal(report-only、#653): `streamdeck-heal` module が active な profile で、人が `streamdeck-heal-build.sh` で組み立てた
+  `~/.local/libexec/dotfiles/streamdeck-reenum` と、その隣の元のコードの sha256 の記録を見る(道具は走らせない)。無い → 組み立ての手順を
+  添えた item(組み立ては人の明示の手順なので、warn にしない)、記録が repo の `system/streamdeck-heal/reenum.c` の sha256 と一致する
+  通常の実行 file → ok、違う → 組み立て直す action、link・directory・実行の bit の無い file・記録が無い・読めない・sha256 の形でない
+  → 組み立て直す action、repo の元のコードを読めない・道具の有無を確かめられない → 未確認。非 active profile では「not managed」の
+  item。判定は `lib-policy.sh` の `streamdeck_heal_tool_state` と `report_streamdeck_heal_tool`。
 - Codex review / worker profiles(report-only): `codexReviewEffort` / `codexWorkerEffort` が配る
   `~/.codex/agent-tools-{review,worker}.config.toml` の **presence のみ**(中身は config 値なので出さない)。
   codex-settings が active な profile では、値があるのに file が無い / `off` なのに file が残る(agent-tools は読み続ける)を
@@ -592,6 +598,9 @@ bash32 job は、part ごとの group(doctor-1〜3)で並列に回す。`TEST_DO
   権限の無い dir が在っても消すこと(権限を外す case の途中の中断。cleanup は先に mode を戻す。root では skip。#440)。
 - managed-path orphan: header があり現 profile で管理対象でない file が warning / 管理対象の
   profile では orphan にならない / header 無しは対象外 / 宣言した file の祖先の directory の下に再帰しない(#174 / #207)。
+- Stream Deck heal(#653): work → not managed の item / personal で道具の無い fixture の HOME → 組み立ての手順を添えた item /
+  repo の元のコードの sha256 の記録を持つ道具を置く → ok で、doctor は道具を走らせない(走ると印の file を残す道具で確かめる)。
+  状態ごとの判定は `test-streamdeck-heal.sh`。
 - managed drift: fake chezmoi の status 行ごとに warn、空なら ok、`chezmoi status` の失敗は、chezmoi の config が無ければ
   「not initialized」の item で skip、あれば `chezmoi status` を示す action(#309)、config があり `TMPDIR` が dir でなければ
   `TMPDIR` を挙げる action(#446。いずれも exit 0)/ enforce の `~/.npmrc` は `_authToken` 行を件数だけで warn(値は出さない。
@@ -849,6 +858,21 @@ manager が PATH に無ければ skip + warn(runtime は mise の領分)。
 0 件なら fail)を確認する。installer の run には空の fixture HOME を渡し、実 home の設定を読ませない。
 
 `test-inventory.sh` はこの test から実行する inventory 回帰検証で、単独でも実行できる。fake manager だけを PATH に置き、Go toolchain 自動取得の抑止、GOBIN / GOPATH の PATH 外 executable の再 install 防止、PATH 上にだけある Go の copy は導入済みとみなさず Go の bin dir に入れること(#305)、inventory の取得・解析失敗時に install しないこと、doctor の INCOMPLETE / exit 0 と成功 source の検査継続、track-only / manual entry の skip、manager 不在 source の skip + warn、install 失敗の集計と exit 1(#333)を確認する。成功するはずの run が非 0 で終わったときは、その出力と step 名・exit code を出して止まり、`test-install-packages.sh` も fail の行を出す。実 manager・実 install・実 home は使わない。
+
+## streamdeck-heal-build.sh
+
+`streamdeck-heal` module(#653)の道具を、repo の `system/streamdeck-heal/reenum.c` から `~/.local/libexec/dotfiles/streamdeck-reenum` に
+組み立てる。人が明示して走らせる手順で、chezmoi apply は組み立てない([streamdeck](../docs/streamdeck.md))。macOS だけ。
+Command Line Tools の clang を `xcrun clang` で呼び(SDK の header を渡すため)、`-Wall -Wextra -Werror` と IOKit・CoreFoundation で
+組み立てる。一時 directory で組み立ててから、置き場の directory の中で 1 回の rename で入れ替え、隣に元のコードの sha256 の記録
+(`streamdeck-reenum.source-sha256`)を同じく置く。`~/.local` から置き場までの各段は link でない directory のときだけ使い(無い段は
+1 段ずつ作る)、道具や記録の置き場に directory か link があれば、何も置かずに止まる。入れ替えの前に古い記録を消してから道具、
+記録の順に置き、途中で失敗したら `.new` を消す(途中で止まると記録が無く、doctor は組み立て直しを出す。PR #690 の Codex の review)。
+
+```sh
+./scripts/streamdeck-heal-build.sh          # 組み立てて置く
+./scripts/streamdeck-heal-build.sh --check  # 組み立てるだけで、何も置かない
+```
 
 ## private-backup.sh
 
@@ -1300,6 +1324,22 @@ forwarded を process ごとの action(override の file が無ければ `chezmo
 する(ok にしない)ことを確かめる。判定の変異(port の照合を緩める、command を見ない、exit 1 を通す、空の一覧を clear にする、
 link を辿る、instance の名前を見ない、override の apply を外す、brew services を見ない、一覧の形の検査(pid・command・descriptor・name の値と並び、socket の無い process、最後の socket)を 1 つずつ外す、一覧できない directory を
 none にする、無いと言い切れない path を none にする、自動起動の plist を見ない)で落ちることを確かめてある。
+
+## test-streamdeck-heal.sh
+
+`streamdeck-heal` module(#653)の道具を検証する。実 home には書かない。`system/streamdeck-heal/reenum.c` の 1 行目の managed-by の
+header、module が paths を持たず personal の profile だけが並べること。`streamdeck_heal_tool_state` を fixture の path で確かめる:
+道具が無い → missing(無いと言い切れなければ unchecked)、repo の元のコードを読めない → unchecked、link・directory・実行の bit の
+無い file・記録が無い・link・空・読めない・小文字の sha256 1 つと最後の改行だけでない(2 行目、後ろの文字、NUL。sha256 の直後で終わる NUL も)→ broken、別の sha256 → stale、記録が一致する通常の実行
+file(最後の改行が無くても)→ current。読めない記録で stderr に何も出さないこと。`report_streamdeck_heal_tool` の各状態の段と文言、
+action の組み立ての手順。`streamdeck-heal-build.sh` を、PATH の先頭の fake の `uname` / `xcrun` / `clang` と fixture の HOME で
+確かめる: 組み立てると道具(0755)と記録を置き doctor の判定が current、2 回目は入れ替える、`.new` を残さない、`--check` は何も
+置かない、macOS でない・clang が無い・compiler が失敗する(置いてある道具と記録はそのまま)・置き場に directory か link がある
+(そのまま残り、link の先に書かない)・`~/.local` や置き場の directory が link か file(link の先に何も書かない)→ 何も置かない、
+rename の前の失敗(fake の `chmod`)→ `.new` を残さず、置いてある道具と記録はそのまま、記録の rename の失敗(fake の `mv`)→ `.new` も
+記録も残さず doctor の判定が broken、知らない引数 → usage の誤り。macOS で clang があれば、本物の
+compiler で `--check` をかけ、元のコードが警告なしに組み立つことも確かめる(Linux では skip)。判定と script の検査を 1 つずつ
+外す 18 通りの変異で落ちることを確かめてある(記録を 1 行目だけ読む変異と、長さを byte で数える `LC_ALL=C` を外す変異は、ほかの検査が同じ入力を弾くので落ちない)。
 
 ## test-otel-backend.sh
 
