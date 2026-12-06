@@ -818,6 +818,8 @@ streamdeck_heal_source_sha256() {
 # Nothing is run: TOOL and RECORD are only looked at, the record only read.
 streamdeck_heal_tool_state() {
   local tool="$1" record="$2" want="$3" got="" size sum_re='^[0-9a-f]{64}$'
+  # Bytes, not characters: ${#got} below is compared with the file's size.
+  local LC_ALL=C
   if [[ ! -e "$tool" && ! -L "$tool" ]]; then
     if absence_confirmed "$tool"; then
       printf 'missing\n'
@@ -835,15 +837,20 @@ streamdeck_heal_tool_state() {
     return 0
   fi
   # The whole record: 64 bytes, or 65 with a final newline. read -d '' takes
-  # it all (it stops only at a NUL, which the size and the pattern then
-  # rule out). 2>/dev/null first: a record that cannot be opened is broken,
-  # not noise.
+  # it all, except that it stops at a NUL: a string shorter than the file
+  # means one, and is broken (Codex review, PR #690: the sha256 and one NUL
+  # passed the size). 2>/dev/null first: a record that cannot be opened is
+  # broken, not noise.
   size="$(wc -c 2>/dev/null < "$record" | tr -d ' ')" || size=""
   if [[ "$size" != 64 && "$size" != 65 ]]; then
     printf 'broken\n'
     return 0
   fi
   IFS= read -r -d '' got 2>/dev/null < "$record" || true
+  if [[ "${#got}" != "$size" ]]; then
+    printf 'broken\n'
+    return 0
+  fi
   got="${got%$'\n'}"
   if [[ ! "$got" =~ $sum_re ]]; then
     printf 'broken\n'

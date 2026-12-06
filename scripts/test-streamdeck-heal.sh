@@ -15,7 +15,8 @@ set -euo pipefail
 #     absence it cannot confirm as unchecked), an unreadable source as
 #     unchecked, a link, a directory, a file without the execute bit, a
 #     missing, linked, empty, unreadable or malformed record, or one with
-#     anything after the sha256 but a final newline, as broken,
+#     anything after the sha256 but a final newline (a NUL right after it
+#     too), as broken,
 #     another source's sha256 as stale, and only a regular executable with
 #     the repo source's sha256 (a last line without a newline too) as
 #     current; it runs nothing;
@@ -139,6 +140,10 @@ d="$(fixture trailing)"; tool_in "$d" "$want"; printf '%sx' "$want" > "$d/tool.s
 check_state "a record with a character after the sha256 is broken" "$d" "$want" broken
 d="$(fixture nulrecord)"; tool_in "$d" "$want"; printf '%s\0x\n' "$want" > "$d/tool.source-sha256"
 check_state "a record with a NUL after the sha256 is broken, not current" "$d" "$want" broken
+d="$(fixture nulend)"; tool_in "$d" "$want"; printf '%s\0' "$want" > "$d/tool.source-sha256"
+check_state "a record that ends with a NUL right after the sha256 (65 bytes) is broken, not current" "$d" "$want" broken
+d="$(fixture nulfirst)"; tool_in "$d" "$want"; printf '\0%s' "${want:0:63}" > "$d/tool.source-sha256"
+check_state "a 64-byte record that starts with a NUL is broken" "$d" "$want" broken
 d="$(fixture unreadable)"; tool_in "$d" "$want"; chmod 000 "$d/tool.source-sha256"
 if [[ -r "$d/tool.source-sha256" ]]; then
   ok "test skipped: unreadable record (this user reads a mode-000 file)"

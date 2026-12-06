@@ -1330,7 +1330,7 @@ none にする、無いと言い切れない path を none にする、自動起
 `streamdeck-heal` module(#653)の道具を検証する。実 home には書かない。`system/streamdeck-heal/reenum.c` の 1 行目の managed-by の
 header、module が paths を持たず personal の profile だけが並べること。`streamdeck_heal_tool_state` を fixture の path で確かめる:
 道具が無い → missing(無いと言い切れなければ unchecked)、repo の元のコードを読めない → unchecked、link・directory・実行の bit の
-無い file・記録が無い・link・空・読めない・小文字の sha256 1 つと最後の改行だけでない(2 行目、後ろの文字、NUL)→ broken、別の sha256 → stale、記録が一致する通常の実行
+無い file・記録が無い・link・空・読めない・小文字の sha256 1 つと最後の改行だけでない(2 行目、後ろの文字、NUL。sha256 の直後で終わる NUL も)→ broken、別の sha256 → stale、記録が一致する通常の実行
 file(最後の改行が無くても)→ current。読めない記録で stderr に何も出さないこと。`report_streamdeck_heal_tool` の各状態の段と文言、
 action の組み立ての手順。`streamdeck-heal-build.sh` を、PATH の先頭の fake の `uname` / `xcrun` / `clang` と fixture の HOME で
 確かめる: 組み立てると道具(0755)と記録を置き doctor の判定が current、2 回目は入れ替える、`.new` を残さない、`--check` は何も
@@ -1339,7 +1339,7 @@ action の組み立ての手順。`streamdeck-heal-build.sh` を、PATH の先�
 rename の前の失敗(fake の `chmod`)→ `.new` を残さず、置いてある道具と記録はそのまま、記録の rename の失敗(fake の `mv`)→ `.new` も
 記録も残さず doctor の判定が broken、知らない引数 → usage の誤り。macOS で clang があれば、本物の
 compiler で `--check` をかけ、元のコードが警告なしに組み立つことも確かめる(Linux では skip)。判定と script の検査を 1 つずつ
-外す 17 通りの変異で落ちることを確かめてある(記録を 1 行目だけ読む変異は、大きさの検査が同じ入力を弾くので落ちない)。
+外す 18 通りの変異で落ちることを確かめてある(記録を 1 行目だけ読む変異と、長さを byte で数える `LC_ALL=C` を外す変異は、ほかの検査が同じ入力を弾くので落ちない)。
 
 ## test-otel-backend.sh
 
