@@ -811,12 +811,13 @@ streamdeck_heal_source_sha256() {
 #               whether TOOL is there cannot be told
 #   broken      TOOL is no regular executable file (a link, a directory, no
 #               execute bit), or its record is not a regular file holding
-#               one sha256
+#               exactly one sha256 and at most a final newline (the whole
+#               file is read, not its first line; Codex review, PR #690)
 #   stale       the record names another source than the repo's
 #   current     a regular executable file built from the repo's source
 # Nothing is run: TOOL and RECORD are only looked at, the record only read.
 streamdeck_heal_tool_state() {
-  local tool="$1" record="$2" want="$3" got="" sum_re='^[0-9a-f]{64}$'
+  local tool="$1" record="$2" want="$3" got="" size sum_re='^[0-9a-f]{64}$'
   if [[ ! -e "$tool" && ! -L "$tool" ]]; then
     if absence_confirmed "$tool"; then
       printf 'missing\n'
@@ -833,11 +834,17 @@ streamdeck_heal_tool_state() {
     printf 'broken\n'
     return 0
   fi
-  # 2>/dev/null first: a record that cannot be opened is broken, not noise.
-  if ! IFS= read -r got 2>/dev/null < "$record" && [[ -z "$got" ]]; then
+  # The whole record: 64 bytes, or 65 with a final newline. read -d '' takes
+  # it all (it stops only at a NUL, which the size and the pattern then
+  # rule out). 2>/dev/null first: a record that cannot be opened is broken,
+  # not noise.
+  size="$(wc -c 2>/dev/null < "$record" | tr -d ' ')" || size=""
+  if [[ "$size" != 64 && "$size" != 65 ]]; then
     printf 'broken\n'
     return 0
   fi
+  IFS= read -r -d '' got 2>/dev/null < "$record" || true
+  got="${got%$'\n'}"
   if [[ ! "$got" =~ $sum_re ]]; then
     printf 'broken\n'
   elif [[ "$got" != "$want" ]]; then

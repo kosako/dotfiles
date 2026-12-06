@@ -865,7 +865,9 @@ manager が PATH に無ければ skip + warn(runtime は mise の領分)。
 組み立てる。人が明示して走らせる手順で、chezmoi apply は組み立てない([streamdeck](../docs/streamdeck.md))。macOS だけ。
 Command Line Tools の clang を `xcrun clang` で呼び(SDK の header を渡すため)、`-Wall -Wextra -Werror` と IOKit・CoreFoundation で
 組み立てる。一時 directory で組み立ててから、置き場の directory の中で 1 回の rename で入れ替え、隣に元のコードの sha256 の記録
-(`streamdeck-reenum.source-sha256`)を同じく置く。置き場に directory か link があれば、何も置かずに止まる。
+(`streamdeck-reenum.source-sha256`)を同じく置く。`~/.local` から置き場までの各段は link でない directory のときだけ使い(無い段は
+1 段ずつ作る)、道具や記録の置き場に directory か link があれば、何も置かずに止まる。入れ替えの前に古い記録を消してから道具、
+記録の順に置き、途中で失敗したら `.new` を消す(途中で止まると記録が無く、doctor は組み立て直しを出す。PR #690 の Codex の review)。
 
 ```sh
 ./scripts/streamdeck-heal-build.sh          # 組み立てて置く
@@ -1328,14 +1330,16 @@ none にする、無いと言い切れない path を none にする、自動起
 `streamdeck-heal` module(#653)の道具を検証する。実 home には書かない。`system/streamdeck-heal/reenum.c` の 1 行目の managed-by の
 header、module が paths を持たず personal の profile だけが並べること。`streamdeck_heal_tool_state` を fixture の path で確かめる:
 道具が無い → missing(無いと言い切れなければ unchecked)、repo の元のコードを読めない → unchecked、link・directory・実行の bit の
-無い file・記録が無い・link・空・読めない・小文字の sha256 1 つでない → broken、別の sha256 → stale、記録が一致する通常の実行
+無い file・記録が無い・link・空・読めない・小文字の sha256 1 つと最後の改行だけでない(2 行目、後ろの文字、NUL)→ broken、別の sha256 → stale、記録が一致する通常の実行
 file(最後の改行が無くても)→ current。読めない記録で stderr に何も出さないこと。`report_streamdeck_heal_tool` の各状態の段と文言、
 action の組み立ての手順。`streamdeck-heal-build.sh` を、PATH の先頭の fake の `uname` / `xcrun` / `clang` と fixture の HOME で
 確かめる: 組み立てると道具(0755)と記録を置き doctor の判定が current、2 回目は入れ替える、`.new` を残さない、`--check` は何も
 置かない、macOS でない・clang が無い・compiler が失敗する(置いてある道具と記録はそのまま)・置き場に directory か link がある
-(そのまま残り、link の先に書かない)→ 何も置かない、知らない引数 → usage の誤り。macOS で clang があれば、本物の
+(そのまま残り、link の先に書かない)・`~/.local` や置き場の directory が link か file(link の先に何も書かない)→ 何も置かない、
+rename の前の失敗(fake の `chmod`)→ `.new` を残さず、置いてある道具と記録はそのまま、記録の rename の失敗(fake の `mv`)→ `.new` も
+記録も残さず doctor の判定が broken、知らない引数 → usage の誤り。macOS で clang があれば、本物の
 compiler で `--check` をかけ、元のコードが警告なしに組み立つことも確かめる(Linux では skip)。判定と script の検査を 1 つずつ
-外す 13 通りの変異で落ちることを確かめてある。
+外す 17 通りの変異で落ちることを確かめてある(記録を 1 行目だけ読む変異は、大きさの検査が同じ入力を弾くので落ちない)。
 
 ## test-otel-backend.sh
 

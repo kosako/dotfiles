@@ -63,7 +63,21 @@ if [[ "$check" -eq 1 ]]; then
   exit 0
 fi
 
-mkdir -p "$dest_dir"
+# The place is $HOME/.local/libexec/dotfiles and nowhere else: each step
+# from ~/.local down must be a directory, not a link (a link would send the
+# writes outside it; Codex review, PR #690), and a missing one is made one
+# level at a time.
+step_dir="$HOME"
+for part in .local libexec dotfiles; do
+  step_dir="$step_dir/$part"
+  if [[ -L "$step_dir" || ( -e "$step_dir" && ! -d "$step_dir" ) ]]; then
+    fail "streamdeck-heal build: $step_dir is a link or not a directory; the tool goes only into $dest_dir itself"
+    exit 1
+  fi
+  if [[ ! -d "$step_dir" ]]; then
+    mkdir -- "$step_dir"
+  fi
+done
 # A directory or a link where the tool or its record goes is not replaced
 # (mv would move into it, or follow it): a person looks at it first.
 for target in "$tool" "$record" "$tool.new" "$record.new"; do
@@ -72,11 +86,17 @@ for target in "$tool" "$record" "$tool.new" "$record.new"; do
     exit 1
   fi
 done
-# Into the destination directory first, then one rename each: a tool that
-# is running keeps its file, and nothing half-written is ever in place.
+# The new files go into the destination directory first, then one rename
+# each: a tool that is running keeps its file, and nothing half-written is
+# ever in place. On any failure the .new files go (Codex review, PR #690).
+# The old record goes before the tool is replaced, so a build cut short
+# leaves no record, which doctor reports as broken (build again), never a
+# record that speaks for another tool.
+trap 'rm -rf "$work"; rm -f "$tool.new" "$record.new"' EXIT
 cp "$work/$STREAMDECK_HEAL_TOOL_NAME" "$tool.new"
 chmod 0755 "$tool.new"
 printf '%s\n' "$sum" > "$record.new"
+rm -f "$record"
 mv -f "$tool.new" "$tool"
 mv -f "$record.new" "$record"
 ok "streamdeck-heal build: installed $tool (source sha256 $sum)"

@@ -14,7 +14,8 @@ set -euo pipefail
 #   - streamdeck_heal_tool_state reads nothing at the tool as missing (an
 #     absence it cannot confirm as unchecked), an unreadable source as
 #     unchecked, a link, a directory, a file without the execute bit, a
-#     missing, linked, empty, unreadable or malformed record as broken,
+#     missing, linked, empty, unreadable or malformed record, or one with
+#     anything after the sha256 but a final newline, as broken,
 #     another source's sha256 as stale, and only a regular executable with
 #     the repo source's sha256 (a last line without a newline too) as
 #     current; it runs nothing;
@@ -24,9 +25,12 @@ set -euo pipefail
 #   - the build script installs the compiled tool (mode 0755) and the
 #     record of the source's sha256, replaces both on a second build, and
 #     installs nothing with --check, off macOS, without clang, when the
-#     compiler fails (an installed tool stays), or when a directory or a
-#     link is where the tool goes (it stays as it was); other arguments are
-#     a usage error.
+#     compiler fails (an installed tool stays), when a directory or a link
+#     is where the tool goes (it stays as it was), or when ~/.local or a
+#     directory under it on the way is a link or not a directory (nothing is
+#     written through it); a failure while installing leaves no .new file,
+#     and one after the old record is gone leaves no record (doctor: broken),
+#     never a record for another tool; other arguments are a usage error.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
@@ -129,6 +133,12 @@ d="$(fixture badrecord)"; tool_in "$d" "$(printf '%s' "$want" | tr 'a-f' 'A-F')"
 check_state "a record that is not one lowercase sha256 is broken" "$d" "$want" broken
 d="$(fixture shortrecord)"; tool_in "$d" "${want:0:63}"
 check_state "a record one digit short is broken" "$d" "$want" broken
+d="$(fixture tworecords)"; tool_in "$d" "$want"; printf '%s\n' "$other" >> "$d/tool.source-sha256"
+check_state "a record with a second line after the sha256 is broken, not current" "$d" "$want" broken
+d="$(fixture trailing)"; tool_in "$d" "$want"; printf '%sx' "$want" > "$d/tool.source-sha256"
+check_state "a record with a character after the sha256 is broken" "$d" "$want" broken
+d="$(fixture nulrecord)"; tool_in "$d" "$want"; printf '%s\0x\n' "$want" > "$d/tool.source-sha256"
+check_state "a record with a NUL after the sha256 is broken, not current" "$d" "$want" broken
 d="$(fixture unreadable)"; tool_in "$d" "$want"; chmod 000 "$d/tool.source-sha256"
 if [[ -r "$d/tool.source-sha256" ]]; then
   ok "test skipped: unreadable record (this user reads a mode-000 file)"
@@ -212,7 +222,24 @@ while [ \$# -gt 0 ]; do
 done
 printf '#!/bin/sh\necho built\n' > "\$out"
 SH
-chmod +x "$fake/uname" "$fake/xcrun" "$fake/clang"
+# mv and chmod pass through to the real ones unless the case asks them to
+# fail: mv only for the record's rename, chmod for any call.
+real_mv="$(command -v mv)"
+real_chmod="$(command -v chmod)"
+cat > "$fake/mv" <<SH
+#!/bin/sh
+for last in "\$@"; do :; done
+case "\$last" in
+  *.source-sha256) [ -e $(shell_single_quote "$fstate/mv-record-fail") ] && exit 1 ;;
+esac
+exec $(shell_single_quote "$real_mv") "\$@"
+SH
+cat > "$fake/chmod" <<SH
+#!/bin/sh
+[ -e $(shell_single_quote "$fstate/chmod-fail") ] && exit 1
+exec $(shell_single_quote "$real_chmod") "\$@"
+SH
+chmod +x "$fake/uname" "$fake/xcrun" "$fake/clang" "$fake/mv" "$fake/chmod"
 bhome="$tmp/home"
 btool="$bhome/.local/libexec/dotfiles/streamdeck-reenum"
 brecord="$btool.source-sha256"
@@ -223,7 +250,8 @@ build() {
   build_out="$(env -i PATH="$fake:$PATH" HOME="$bhome" TMPDIR="$tmp" "$build_script" "$@" 2>&1)" || build_rc=$?
 }
 reset_build() {
-  rm -rf "$bhome" "$fstate/clang-fail" "$fstate/no-clang" "$fstate/clang-calls"
+  rm -rf "$bhome" "$fstate/clang-fail" "$fstate/no-clang" "$fstate/clang-calls" \
+    "$fstate/mv-record-fail" "$fstate/chmod-fail" "$tmp/outside"
   printf 'Darwin\n' > "$fstate/uname"
   mkdir -p "$bhome"
 }
@@ -308,6 +336,58 @@ if [[ "$build_rc" -eq 1 && -L "$brecord" && ! -e "$tmp/elsewhere" && ! -e "$btoo
   pass "a link where the record goes stays, and nothing is written through it"
 else
   flunk "a link where the record goes must stay, with nothing written through it (rc $build_rc)"
+fi
+
+reset_build
+mkdir -p "$tmp/outside"
+ln -s "$tmp/outside" "$bhome/.local"
+build
+if [[ "$build_rc" -eq 1 && -z "$(find "$tmp/outside" -mindepth 1 -print)" ]] && grep -Fq "is a link or not a directory" <<< "$build_out"; then
+  pass "a link at ~/.local stops the build, and nothing is written through it"
+else
+  flunk "a link at ~/.local must stop the build with nothing written through it (rc $build_rc)"
+fi
+reset_build
+mkdir -p "$tmp/outside" "$bhome/.local/libexec"
+ln -s "$tmp/outside" "$bhome/.local/libexec/dotfiles"
+build
+if [[ "$build_rc" -eq 1 && -z "$(find "$tmp/outside" -mindepth 1 -print)" ]]; then
+  pass "a link at the tool's directory stops the build, and nothing is written through it"
+else
+  flunk "a link at the tool's directory must stop the build with nothing written through it (rc $build_rc)"
+fi
+reset_build
+: > "$bhome/.local"
+build
+if [[ "$build_rc" -eq 1 && -f "$bhome/.local" && ! -s "$bhome/.local" ]]; then
+  pass "a file at ~/.local stops the build and stays as it was"
+else
+  flunk "a file at ~/.local must stop the build and stay as it was (rc $build_rc)"
+fi
+
+reset_build
+build
+cp "$btool" "$tmp/installed-tool"
+: > "$fstate/chmod-fail"
+build
+if [[ "$build_rc" -ne 0 ]] && cmp -s "$btool" "$tmp/installed-tool" && [[ "$(cat "$brecord")" == "$want" ]] \
+  && [[ -z "$(find "${btool%/*}" -name '*.new' -print)" ]]; then
+  pass "a failure before the rename leaves no .new file, and the installed tool and record stay"
+else
+  find "${btool%/*}" -print >&2
+  flunk "a failure before the rename must leave no .new file and keep the installed tool and record (rc $build_rc)"
+fi
+reset_build
+build
+: > "$fstate/mv-record-fail"
+build
+if [[ "$build_rc" -ne 0 && -f "$btool" && ! -e "$brecord" ]] \
+  && [[ -z "$(find "${btool%/*}" -name '*.new' -print)" ]] \
+  && [[ "$(streamdeck_heal_tool_state "$btool" "$brecord" "$want")" == broken ]]; then
+  pass "a failure after the tool's rename leaves no record and no .new file (doctor: broken, build again)"
+else
+  find "${btool%/*}" -print >&2
+  flunk "a failure after the tool's rename must leave no record and no .new file (rc $build_rc)"
 fi
 
 reset_build
