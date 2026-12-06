@@ -112,6 +112,9 @@ jobs:
       - name: Lima DNS port forward check tests
         run: ./scripts/test-lima-dns-forward.sh
 
+      - name: Stream Deck heal tool tests
+        run: ./scripts/test-streamdeck-heal.sh
+
       - name: gclone helper tests
         run: ./scripts/test-gclone.sh
 
@@ -191,7 +194,7 @@ jobs:
             suites: >-
               test-shell-syntax.sh test-ai-clip.sh test-zshrc-compinit.sh
               test-zshrc-order.sh test-herdr-pane-name.sh test-gclone.sh test-agent-launch-guard.sh
-              test-cli-checked-versions.sh test-codex-requirements.sh test-lima-dns-forward.sh
+              test-cli-checked-versions.sh test-codex-requirements.sh test-lima-dns-forward.sh test-streamdeck-heal.sh
               test-policy.sh test-gitconfig.sh
               test-npmrc.sh test-install-packages.sh test-preflight.sh
           # The render job's suites (test-npmrc again: its rendered-content

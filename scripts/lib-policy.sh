@@ -787,6 +787,86 @@ absence_confirmed() {
   return 1
 }
 
+# The streamdeck-heal module's tool (#653): scripts/streamdeck-heal-build.sh
+# builds the repo's system/streamdeck-heal/reenum.c into
+# ~/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME, next to a record of
+# the source's sha256 (<tool>.source-sha256) that doctor compares with the
+# repo's source. A person builds it; chezmoi apply never does.
+# shellcheck disable=SC2034 # read by doctor.sh and streamdeck-heal-build.sh
+STREAMDECK_HEAL_TOOL_NAME=streamdeck-reenum
+
+# streamdeck_heal_source_sha256 FILE — the sha256 of FILE (64 lowercase
+# hex), as the build records it and doctor compares it.
+streamdeck_heal_source_sha256() {
+  shasum -a 256 < "$1" | awk '{print $1}'
+}
+
+# streamdeck_heal_tool_state TOOL RECORD WANT — the judgment of doctor's
+# "Stream Deck heal" section on the built tool: TOOL the tool's path, RECORD
+# its source record's path, WANT the sha256 of the repo's source (empty when
+# that could not be read). A tool nobody built is the module's resting
+# state, not a fault. Prints one state:
+#   missing     nothing at TOOL, for certain
+#   unchecked   the repo's source could not be read (WANT not a sha256), or
+#               whether TOOL is there cannot be told
+#   broken      TOOL is no regular executable file (a link, a directory, no
+#               execute bit), or its record is not a regular file holding
+#               one sha256
+#   stale       the record names another source than the repo's
+#   current     a regular executable file built from the repo's source
+# Nothing is run: TOOL and RECORD are only looked at, the record only read.
+streamdeck_heal_tool_state() {
+  local tool="$1" record="$2" want="$3" got="" sum_re='^[0-9a-f]{64}$'
+  if [[ ! -e "$tool" && ! -L "$tool" ]]; then
+    if absence_confirmed "$tool"; then
+      printf 'missing\n'
+    else
+      printf 'unchecked\n'
+    fi
+    return 0
+  fi
+  if [[ ! "$want" =~ $sum_re ]]; then
+    printf 'unchecked\n'
+    return 0
+  fi
+  if [[ -L "$tool" || ! -f "$tool" || ! -x "$tool" || -L "$record" || ! -f "$record" ]]; then
+    printf 'broken\n'
+    return 0
+  fi
+  # 2>/dev/null first: a record that cannot be opened is broken, not noise.
+  if ! IFS= read -r got 2>/dev/null < "$record" && [[ -z "$got" ]]; then
+    printf 'broken\n'
+    return 0
+  fi
+  if [[ ! "$got" =~ $sum_re ]]; then
+    printf 'broken\n'
+  elif [[ "$got" != "$want" ]]; then
+    printf 'stale\n'
+  else
+    printf 'current\n'
+  fi
+}
+
+# report_streamdeck_heal_tool STATE TOOL — turn the judgment into doctor's
+# report. The build step is the repo's build script; keep it with the
+# messages so both are tested together.
+report_streamdeck_heal_tool() {
+  local state="$1" tool="$2" build
+  build="\$ $(shell_quote_safe "$DOTFILES_ROOT/scripts/streamdeck-heal-build.sh")"
+  case "$state" in
+    current)
+      ok "Stream Deck heal: $tool is built from the repo's system/streamdeck-heal/reenum.c" ;;
+    missing)
+      item "Stream Deck heal: the tool is not built (a person builds it, never chezmoi apply: ${build#\$ }; docs/streamdeck.md)" ;;
+    stale)
+      action "Stream Deck heal: $tool was built from another source than the repo's system/streamdeck-heal/reenum.c — build it again" "$build" ;;
+    broken)
+      action "Stream Deck heal: $tool is not as the build script leaves it (not a regular executable file, or its source record is missing or unreadable) — build it again" "$build" ;;
+    *)
+      warn "Stream Deck heal not checked: $tool, or the repo's system/streamdeck-heal/reenum.c, could not be looked at" ;;
+  esac
+}
+
 # The policy gate shared by doctor and preflight. Callers print their own
 # section header and keep the exit path (`|| exit 1`) at the call site: it
 # is the only non-zero path in those report-only scripts.

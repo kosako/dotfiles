@@ -75,6 +75,11 @@ profiles:
       # launchd reads ~/Library/LaunchAgents at the next login, and the
       # wrapper does nothing until a person writes the destination file.
       - private-backup-auto
+      # #653: bring a Stream Deck MK.2 back when the app drops it after a wake
+      # (its control channel out of step), by a software re-enumeration. The
+      # tool is built by a person (scripts/streamdeck-heal-build.sh), never by
+      # apply; the module has no paths yet. Personal only.
+      - streamdeck-heal
     capabilities:
       installPackages: true
       installGuiApps: true

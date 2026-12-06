@@ -164,3 +164,25 @@ app 自身も `$SD/BackupV3/` に `.streamDeckProfilesBackup`(zip)を作って�
 ## #653 との関係
 
 #653(Stream Deck のずれを、ソフトからの再認識で自動で戻す module)は機器の接続の回復で、キーの配置とは関わらない。
+
+## 外れた機器を戻す道具(streamdeck-heal、#653)
+
+Stream Deck MK.2(USB の vendor 4057、product 165)は、使っている途中で制御の通信がずれることがある。ずれた機器は、画面の
+消灯からの復帰で版の読みに失敗し(アプリのログに `Preheat` と `Read FW version: FAILED`)、アプリから外れる。挿し直すまで
+使えない。挿し直す代わりに、ソフトから再認識(USB の enumeration のやり直し)をかけても戻る。2026-11-26 と 11-27 に
+試し、2 回とも機器が新しい registry id で認識され、アプリが自分で接続し直した(アプリの再起動は要らない)。
+
+| 対象 | 持ち主 | 入れ方 |
+| --- | --- | --- |
+| 道具の元のコード `system/streamdeck-heal/reenum.c` | dotfiles(`streamdeck-heal` module、personal だけ) | repo に置くだけ(chezmoi は置かない) |
+| 組み立てた道具 `~/.local/libexec/dotfiles/streamdeck-reenum` と、元のコードの sha256 の記録(`streamdeck-reenum.source-sha256`) | 手元(repo に入れない) | 人が `scripts/streamdeck-heal-build.sh` を走らせる |
+
+- 組み立て: `./scripts/streamdeck-heal-build.sh`。Command Line Tools の clang を `xcrun` 経由で使い、警告をすべて error に
+  する。root は要らず、何も download しない。`--check` は組み立てるだけで、何も置かない。chezmoi apply は組み立てない。
+  元のコードを変えたら組み立て直す(doctor が「別の元のコードから組み立てた」と知らせる)。
+- 道具の使い方: 引数なしは、機器を探して registry id を出すだけ(機器を開かない)。`--reenumerate` は機器を開いて再認識を
+  かける。出すのは registry id(IORegistry の識別子)と IOKit の戻り値だけで、機器のシリアル番号は出さない。
+- 引き金(アプリのログに新しい失敗の行が出たら、1 回かける)と launchd の user agent は、次の PR で足す。それまでは、
+  道具は人が手で走らせるときだけ動く。
+- doctor の「Stream Deck heal」の節が、道具の有無と、記録が repo の元のコードの sha256 と一致するかを見る(道具は
+  走らせない)。組み立てていなければ、組み立ての手順を item で出す。

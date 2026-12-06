@@ -4237,6 +4237,30 @@ else
   item "Codex managed requirements not managed for profile $profile (codex-requirements module inactive)"
 fi
 
+section "Stream Deck heal (report-only)"
+# streamdeck-heal module (#653): a Stream Deck MK.2 whose control channel has
+# gone out of step is dropped by its app at the next wake ("Read FW version:
+# FAILED") until it is replugged; a software re-enumeration brings it back
+# (docs/streamdeck.md). The tool for that is built by a person from the
+# repo's system/streamdeck-heal/reenum.c (scripts/streamdeck-heal-build.sh);
+# chezmoi apply never builds. This section looks at the built tool and the
+# sha256 of the source it was built from (streamdeck_heal_tool_state and
+# report_streamdeck_heal_tool in lib-policy.sh, tested on fixtures in
+# test-streamdeck-heal.sh). The tool is never run.
+streamdeck_heal_tool="$HOME/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME"
+if module_active_for_profile "$profile" streamdeck-heal; then
+  streamdeck_heal_src="$DOTFILES_ROOT/system/streamdeck-heal/reenum.c"
+  streamdeck_heal_want=""
+  if [[ -f "$streamdeck_heal_src" && -r "$streamdeck_heal_src" ]]; then
+    streamdeck_heal_want="$(streamdeck_heal_source_sha256 "$streamdeck_heal_src" 2>/dev/null || true)"
+  fi
+  report_streamdeck_heal_tool \
+    "$(streamdeck_heal_tool_state "$streamdeck_heal_tool" "$streamdeck_heal_tool.source-sha256" "$streamdeck_heal_want")" \
+    "$streamdeck_heal_tool"
+else
+  item "Stream Deck heal not managed for profile $profile (streamdeck-heal module inactive)"
+fi
+
 section "Codex review / worker profiles (report-only)"
 # #264 (agent-tools#339 hand-off): codex-settings renders the Codex profile
 # files that agent-tools' personal-codex-review and personal-codex-worker pick

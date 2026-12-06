@@ -208,6 +208,12 @@ else
   fail "test failed: inactive codex-requirements report missing"
   status=1
 fi
+if grep -Fxq '[info] - Stream Deck heal not managed for profile work (streamdeck-heal module inactive)' <<< "$output"; then
+  ok "test passed: inactive streamdeck-heal reports not managed"
+else
+  fail "test failed: inactive streamdeck-heal report missing"
+  status=1
+fi
 if grep -F "$orphan_marker" <<< "$output" | grep -Fq ".npmrc"; then
   ok "test passed: orphan .npmrc reported for work"
 else
@@ -229,6 +235,33 @@ else
   fail "test failed: active codex-requirements heading or state report missing"
   status=1
 fi
+# streamdeck-heal (#653): no tool in the fixture HOME -> the neutral "not
+# built" item naming the build script (the states are in
+# test-streamdeck-heal.sh).
+if grep -Fxq "[info] - Stream Deck heal: the tool is not built (a person builds it, never chezmoi apply: $(printf '%q' "$SCRIPT_DIR/streamdeck-heal-build.sh"); docs/streamdeck.md)" <<< "$output"; then
+  ok "test passed: active streamdeck-heal without a built tool reports the build step"
+else
+  fail "test failed: active streamdeck-heal without a built tool must report the build step"
+  status=1
+fi
+# A tool the build left (its record names the repo's source) -> ok, and
+# doctor never runs it (the tool would leave a marker).
+sh_libexec="$fixture_home/.local/libexec"
+sh_tool="$sh_libexec/dotfiles/streamdeck-reenum"
+mkdir -p "${sh_tool%/*}"
+printf '#!/bin/sh\n: > %s\n' "$(printf '%q' "$fixture_home/streamdeck-tool-ran")" > "$sh_tool"
+chmod 755 "$sh_tool"
+shasum -a 256 < "$DOTFILES_ROOT/system/streamdeck-heal/reenum.c" | awk '{print $1}' > "$sh_tool.source-sha256"
+if sh_out="$(HOME="$fixture_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+  && grep -Fxq "[ok] Stream Deck heal: $sh_tool is built from the repo's system/streamdeck-heal/reenum.c" <<< "$sh_out" \
+  && [[ ! -e "$fixture_home/streamdeck-tool-ran" ]]; then
+  ok "test passed: a tool built from the repo's source reports ok, and doctor does not run it"
+else
+  printf '%s\n' "$sh_out" >&2
+  fail "test failed: a tool built from the repo's source must report ok without being run"
+  status=1
+fi
+rm -rf "$sh_libexec" "$fixture_home/streamdeck-tool-ran"
 if grep -Fq "$orphan_marker" <<< "$output"; then
   printf '%s\n' "$output" >&2
   fail "test failed: personal must not report the fixture .npmrc as orphan"
