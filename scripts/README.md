@@ -242,8 +242,10 @@ CI の job の中で test suite を並べて回す(#694)。
   落ちた扱い。5 分ごとに、走っている suite と経過秒数を 1 行出す。
 - INT / TERM / HUP を受けると、走っている suite の process group に TERM を送り、4 秒待って残りを止める(kill_tree、group への
   KILL、TERM の前に数えた子孫への KILL)。suite を止めるまでは何も書かない(出力を読む側が止まっていても、書き込みで待たずに
-  suite を止めるため)。signal の時点で書いていた行と log の表示は止め、途中で切れた log の group を閉じてから、残りの log を出し、
-  同じ signal で終わる。CI の step は `exec` で起動するので、cancel の SIGINT がここに届く。
+  suite を止めるため)。書き込み(1 行の printf と log の cat)はすべて background の子で行って待つので、signal の時点で書いていた
+  子は止められる(子の pid は控えた後でだけ止め、`$!` を推し量らない)。途中で切れた log は、group を閉じてから丸ごと出し直す。
+  最後の suite が終わった後やまとめを書いている間の signal でも、同じ signal で終わる。CI の step は `exec` で起動するので、
+  cancel の SIGINT がここに届く。
 - 終了コードは、0 が全部 pass、1 が落ちた suite がある、2 が使い方の誤り(何も走らせない。空の一覧、`SUITE@N` の形でない語、
   実行できない file、part の無い suite への `@N`、重複、丸ごとと part の混在)、128+N が signal N で止めた。
 - bash 3.2 には `wait -n` が無いので、0.5 秒ごとに `kill -0` で終わりを調べ、終わった suite の終了コードを `wait` で取る。
@@ -373,7 +375,8 @@ syntax check と validate-policy は others group でだけ走るので、group 
 - INT と TERM で、走っている suite の木を残さず止めること(TERM を無視する suite と子、別の process group に移した子も)。
   走っていない suite を「not run」と出し、runner が同じ signal で終わること。
 - 出力を読む側が止まっている(FIFO を開いたまま読まない)間の INT でも、suite を先に止めること。読み始めると runner が signal で
-  終わり、途中で切れた log の group と workflow command の印が閉じ、書き込みや log の表示の process が残らないこと。
+  終わり、途中で切れた log の group と workflow command の印が閉じ、その log が丸ごと出し直され、書き込みや log の表示の process
+  が残らないこと。走っている suite が無いとき(最後の suite の log の表示中)の INT でも、signal で終わること。
 
 ## test-zshrc-compinit.sh
 

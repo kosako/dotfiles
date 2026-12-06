@@ -32,10 +32,11 @@ set -euo pipefail
 # of 4 s whatever is left is killed (stop_all below). Nothing is written
 # until then: a write blocks while the reader of the output does not read,
 # and that must not keep the suites running. The write or log print in
-# flight at the signal is ended (stop_output), and the log it cut is closed
-# first. Then the logs so far are printed, and the script ends by the same
-# signal, never with 0. A further signal while it stops them only marks it
-# again: the stop goes on.
+# flight at the signal is ended (output_child); the group of a log whose
+# print it cut is closed, and that log is printed again whole. Then the
+# logs so far are printed, and the script ends by the same signal, never
+# with 0, also when the signal comes after the last suite ended. A further
+# signal while it stops them only marks it again: the stop goes on.
 #
 # The suites are polled (kill -0, then wait for the status of one that is
 # gone) every half second: bash 3.2 has no `wait -n`, and xargs -P would
@@ -143,42 +144,64 @@ done
 
 log_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-run-suites.XXXXXX")"
 # signalled: the first signal's name; stopped: 1 once the suites are stopped
-# after it. log_printer: the cat printing a log (print_log), kept as
-# report_write keeps its writer, for stop_output; open_end_mark: the
-# ::stop-commands:: mark of the log being printed, until its group closes.
-signalled="" stopped=0 log_printer="" log_printer_starting=0 open_end_mark=""
+# after it. out_child: the pid of the output command running (output_child)
+# once noted; open_end_mark: the ::stop-commands:: mark of the log being
+# printed, until its group closes.
+signalled="" stopped=0 out_child="" open_end_mark=""
 
-# stop_output — end the output in flight: a bash 3.2 report writer
-# (report_write_stop) or the cat printing a log. Both run in the background
-# and are waited for, as bash runs a trap only after a foreground child
-# ends, and either one blocks while the reader of the output does not read.
-# A pid is trusted only as a live child of this shell, and one taken from $!
-# right after the fork too (the form of report_write_stop). Returns 0.
+# output_child CMD... — run CMD, a write to the output (the printf of one
+# line, the cat of a log), as a child in the background and wait for it.
+# Every write of this script after the traps below goes through here. A
+# write blocks while the reader of the output does not read, and bash runs
+# a trap only after a foreground child ends, while `wait` returns at once on
+# a trapped signal; a child with no children of its own also gets no
+# SIGCHLD that could cut its write short (bash 3.2's printf can, #378).
+# Until the suites are stopped a signal ends the child: the trap kills it
+# once its pid is noted, and the check before the wait kills it when the
+# signal came before (the trap never guesses a pid). After the stop a signal
+# does not end it, and the wait goes on. Returns CMD's status (128+N for a
+# child a signal ended).
+output_child() {
+  local rc=0
+  out_child=""
+  "$@" &
+  out_child=$!
+  [[ -z "$signalled" || "$stopped" == 1 ]] || kill -KILL "$out_child" 2>/dev/null || true
+  wait "$out_child" 2>/dev/null || rc=$?
+  while kill -0 "$out_child" 2>/dev/null; do
+    rc=0
+    wait "$out_child" 2>/dev/null || rc=$?
+  done
+  # bash reports a background child a signal ended ("Killed: 9") on its own
+  # stderr, which may be the output that does not drain: the report is taken
+  # here, by a wait whose stderr goes nowhere (127 once it was taken).
+  wait "$out_child" 2>/dev/null || true
+  out_child=""
+  return "$rc"
+}
+
+# stop_output — from the traps: until the suites are stopped, end the
+# output child whose pid is noted.
 stop_output() {
-  local pid="$log_printer" children
-  report_write_stop
-  if [[ -z "$pid" && "$log_printer_starting" == 1 ]]; then
-    pid="$( ( set +u; printf '%s' "$!" ) 2>/dev/null || true)"
-  fi
-  if [[ -n "$pid" ]]; then
-    children="$(pgrep -P $$ 2>/dev/null || true)"
-    case $'\n'"$children"$'\n' in
-      *$'\n'"$pid"$'\n'*) kill -KILL "$pid" 2>/dev/null || true ;;
-    esac
-  fi
-  return 0
+  [[ "$stopped" == 1 || -z "$out_child" ]] || kill -KILL "$out_child" 2>/dev/null || true
 }
 
-# say FD LINE — a line of this script, through report_write. After a signal
-# nothing is written until the suites are stopped, and a write the signal
-# cut short (stop_output ended its writer) does not end this script under
-# set -e: the stop must still run. Any other failed write still ends it.
+# say FD LINE — a line of this script. After a signal nothing is written
+# until the suites are stopped, and a write the signal cut short does not
+# end this script under set -e: the stop must still run. Any other failed
+# write still ends it.
 say() {
+  local rc=0
   [[ -z "$signalled" || "$stopped" == 1 ]] || return 0
-  report_write "$1" "$2" || [[ -n "$signalled" ]]
+  if [[ "$1" == 2 ]]; then
+    output_child printf '%s\n' "$2" >&2 || rc=$?
+  else
+    output_child printf '%s\n' "$2" || rc=$?
+  fi
+  [[ "$rc" -eq 0 || -n "$signalled" ]]
 }
 
-# The traps mark the signal and end the output in flight, nothing more: the
+# The traps mark the signal and end the output child, nothing more: the
 # loop below acts on the signal at a point where the state above is whole
 # (not between a start and the note of its pid).
 trap 'signalled=${signalled:-INT}; stop_output' INT
@@ -196,7 +219,7 @@ kill_group() {
 # suite is left running, and the logs go.
 on_exit() {
   local i
-  stop_output
+  [[ -z "$out_child" ]] || kill -KILL "$out_child" 2>/dev/null || true
   for ((i = 0; i < total; i++)); do
     [[ -z "${pids[i]}" ]] || kill_group "$i"
   done
@@ -243,29 +266,26 @@ end_suite() {
   print_log "$i"
 }
 
-# print_log I — suite I's log as a group titled with its result and time.
-# cat writes it: a child of this script whose writes no SIGCHLD of ours can
-# cut short (bash 3.2's printf can, #378; the lines here go through
-# report_write for the same reason), in the background and waited for (see
-# stop_output). ::stop-commands:: keeps a line of the log from acting as a
-# workflow command (::endgroup:: would end the group). After a signal a log
-# waits for stop_all, which prints it once the suites are stopped, and
-# closes first the one whose print the signal cut short.
+# print_log I — suite I's log as a group titled with its result and time,
+# written by cat through output_child. ::stop-commands:: keeps a line of the
+# log from acting as a workflow command (::endgroup:: would end the group).
+# After a signal a log waits for stop_all, which prints it once the suites
+# are stopped. A print the signal cut short is marked "cut": stop_all closes
+# its group and prints the log again, whole.
 print_log() {
-  local i="$1" rc=0
+  local i="$1" rc=0 again=""
   [[ -z "$signalled" || "$stopped" == 1 ]] || return 0
+  [[ "${printed[i]}" != cut ]] || again=" (again, whole: the signal cut its print above)"
   printed[i]=1
   open_end_mark="ci-run-suites-$RANDOM$RANDOM$RANDOM$RANDOM"
-  say 1 "::group::${specs[i]}: ${results[i]}, ${took[i]}s"
+  say 1 "::group::${specs[i]}: ${results[i]}, ${took[i]}s$again"
   say 1 "::stop-commands::$open_end_mark"
-  log_printer_starting=1
-  cat "$log_dir/$i.log" &
-  log_printer=$!
-  log_printer_starting=0
-  wait "$log_printer" || rc=$?
-  log_printer=""
-  [[ "$rc" -eq 0 || -n "$signalled" ]] || return "$rc"
-  [[ -z "$signalled" || "$stopped" == 1 ]] || return 0
+  output_child cat "$log_dir/$i.log" || rc=$?
+  if [[ -n "$signalled" && "$stopped" != 1 ]]; then
+    [[ "$rc" -eq 0 ]] || printed[i]="cut"
+    return 0
+  fi
+  [[ "$rc" -eq 0 ]] || return "$rc"
   if [[ -s "$log_dir/$i.log" && -n "$(tail -c 1 "$log_dir/$i.log")" ]]; then
     say 1 ""
   fi
@@ -317,8 +337,9 @@ descendants() {
 # fixture); after up to 4 s what is left is killed: each tree (kill_tree),
 # each group, and every process listed before the TERM (a child a suite
 # moved into a group of its own, then left behind). Only then is anything
-# written: the log the signal cut short is closed, the logs not printed yet
-# are printed, and the script ends by the signal.
+# written: the group of a log the signal cut short is closed, the logs not
+# printed yet (and a cut one, again) are printed, and the script ends by
+# the signal.
 stop_all() {
   local sig="$signalled" i t alive running="" at_signal=" " listed="" pid rc
   for ((i = 0; i < total; i++)); do
@@ -407,6 +428,13 @@ while [[ "$ended" -lt "$total" ]]; do
   [[ "$any_ended" -eq 1 || "$ended" -ge "$total" ]] || sleep 0.5
 done
 
+# A signal after the loop's last look at it (while the last log printed, or
+# the summary) still ends the script by the signal, with the logs and the
+# summary a skipped write left out.
+[[ -z "$signalled" ]] || stop_all
+summary_rc=0
+summary || summary_rc=$?
+[[ -z "$signalled" ]] || stop_all
 trap - EXIT
 rm -rf "$log_dir"
-summary
+exit "$summary_rc"

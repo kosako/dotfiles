@@ -246,59 +246,93 @@ for sig in INT TERM; do
   fi
 done
 
-# 9) A reader that stopped reading the output (a FIFO held open, never
-#    read): INT while the runner prints a long log stops the suites all the
-#    same, before anything more is written; once the output is read again
-#    the runner ends by the signal, with the cut log's group and its
-#    workflow commands closed, and no writer or log print left behind.
-reset_state
-mkdir -p "$fixture/rtmp"
-mkfifo "$fixture/out.fifo"
-# shellcheck disable=SC2217 # the read end is held open and never read, on purpose
-sleep "3009.$sleep_digits" < "$fixture/out.fifo" &
-hold_pid=$!
+# stall_run SUITE... — run the runner on SUITE... (at most 2 at a time) with
+# its output into a FIFO whose read end is held open and never read, send it
+# INT once test-loud.sh has ended (the runner then prints its 1 MiB log, and
+# blocks there once the pipe is full), wait up to 10 s for the held suite,
+# if any, to be stopped while the output is still not read, then read the
+# output. Sets rc, out, held_left (a held suite still running after the 10
+# s) and left (a writer or log print of the runner left behind).
 fake test-loud.sh 'head -c 1048576 /dev/zero | tr "\0" x; : > "$FAKE_STATE/loud-done"'
 fake test-held-sleep.sh ': > "$FAKE_STATE/held-up"; exec sleep "3005.$FAKE_SLEEP"'
-set -m
-TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs 2 test-held-sleep.sh test-loud.sh \
-  > "$fixture/out.fifo" 2>&1 < /dev/null &
-stall_pid=$!
-set +m
-for ((t = 0; t < 200; t++)); do
-  [[ -e "$st/held-up" && -e "$st/loud-done" ]] && break
-  sleep 0.05
-done
-# The loud suite has ended, so the runner prints its log, and blocks there
-# once the pipe is full.
-sleep 1
-kill -INT "$stall_pid"
-held_left=""
-for ((t = 0; t < 100; t++)); do
-  held_left="$(pgrep -f "^sleep 3005[.]$sleep_digits\$" 2>/dev/null | tr '\n' ' ' || true)"
-  [[ -n "${held_left// /}" ]] || break
-  sleep 0.1
-done
-cat "$fixture/out.fifo" > "$fixture/stall.out" &
-drain_pid=$!
-rc=0
-{ wait "$stall_pid" || rc=$?; } 2>/dev/null
-wait "$drain_pid" || true
-kill -KILL "$hold_pid" 2>/dev/null || true
-{ wait "$hold_pid" || true; } 2>/dev/null
-left="$(pgrep -f "$fixture/(rtmp|scripts/ci-run-suites)" 2>/dev/null | tr '\n' ' ' || true)"
-out="$(cat "$fixture/stall.out")"
-marks_open="$(sed -n 's/^::stop-commands::\(.*\)$/\1/p' <<< "$out" | sort)"
-marks_closed="$(grep -E '^::ci-run-suites-[0-9]+::$' <<< "$out" | sed 's/^::\(.*\)::$/\1/' | sort || true)"
-if [[ "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" && -n "$marks_open" && "$marks_open" == "$marks_closed" ]] \
-  && [[ "$(grep -c '^::group::' <<< "$out")" -eq "$(grep -c '^::endgroup::$' <<< "$out")" ]] \
-  && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
-  && grep -Eq '^::group::test-loud\.sh: ok, [0-9]+s$' <<< "$out" \
-  && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
-  ok "test passed: INT while the output is not read stops the suites first, then closes the cut log and ends by the signal"
-else
+stall_run() {
+  local hold_pid stall_pid drain_pid t
+  reset_state
+  rm -rf "$fixture/rtmp" "$fixture/out.fifo"
+  mkdir -p "$fixture/rtmp"
+  mkfifo "$fixture/out.fifo"
+  # shellcheck disable=SC2217 # the read end is held open and never read, on purpose
+  sleep "3009.$sleep_digits" < "$fixture/out.fifo" &
+  hold_pid=$!
+  set -m
+  TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs 2 "$@" \
+    > "$fixture/out.fifo" 2>&1 < /dev/null &
+  stall_pid=$!
+  set +m
+  for ((t = 0; t < 200; t++)); do
+    [[ -e "$st/loud-done" ]] && break
+    sleep 0.05
+  done
+  sleep 1
+  kill -INT "$stall_pid"
+  held_left=""
+  for ((t = 0; t < 100; t++)); do
+    held_left="$(pgrep -f "^sleep 3005[.]$sleep_digits\$" 2>/dev/null | tr '\n' ' ' || true)"
+    [[ -n "${held_left// /}" ]] || break
+    sleep 0.1
+  done
+  cat "$fixture/out.fifo" > "$fixture/stall.out" &
+  drain_pid=$!
+  rc=0
+  { wait "$stall_pid" || rc=$?; } 2>/dev/null
+  wait "$drain_pid" || true
+  kill -KILL "$hold_pid" 2>/dev/null || true
+  { wait "$hold_pid" || true; } 2>/dev/null
+  left="$(pgrep -f "$fixture/(rtmp|scripts/ci-run-suites)" 2>/dev/null | tr '\n' ' ' || true)"
+  out="$(cat "$fixture/stall.out")"
+}
+# stall_output_closed — every log group in out is closed, every
+# ::stop-commands:: mark resumed, and test-loud.sh's log is there whole
+# (a line of its 1 MiB), printed again after its cut print.
+stall_output_closed() {
+  local marks_open marks_closed
+  marks_open="$(sed -n 's/^::stop-commands::\(.*\)$/\1/p' <<< "$out" | sort)"
+  marks_closed="$(grep -E '^::ci-run-suites-[0-9]+::$' <<< "$out" | sed 's/^::\(.*\)::$/\1/' | sort || true)"
+  [[ -n "$marks_open" && "$marks_open" == "$marks_closed" ]] \
+    && [[ "$(grep -c '^::group::' <<< "$out")" -eq "$(grep -c '^::endgroup::$' <<< "$out")" ]] \
+    && grep -Eq '^::group::test-loud\.sh: ok, [0-9]+s \(again, whole: the signal cut its print above\)$' <<< "$out" \
+    && [[ "$(awk 'length($0) == 1048576' <<< "$out" | wc -l | tr -d ' ')" -eq 1 ]]
+}
+stall_failed() {
   printf 'held left: %s, left: %s\n' "${held_left:-none}" "${left:-none}" >&2
-  out="$(tail -20 <<< "$out")"
-  case_failed "INT while the output is not read (want exit 130)"
+  out="$(cut -c 1-200 <<< "$out" | tail -30)"
+  case_failed "$1"
+}
+
+# 9) A reader that stopped reading the output: INT while the runner prints a
+#    long log stops the other suite all the same, before anything more is
+#    written; once the output is read again the runner ends by the signal,
+#    the cut log's group and workflow commands closed and the log printed
+#    again whole, and no writer or log print left behind.
+stall_run test-held-sleep.sh test-loud.sh
+if [[ "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] && stall_output_closed \
+  && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
+  && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
+  ok "test passed: INT while the output is not read stops the suites first, then prints the cut log again and ends by the signal"
+else
+  stall_failed "INT while the output is not read (want exit 130)"
+fi
+
+# 10) The same INT while the log of the last suite to end prints (no suite
+#     left running): the runner still ends by the signal, not with the
+#     summary's 0 and the writes the signal skipped left out.
+stall_run test-loud.sh
+if [[ "$rc" -eq 130 && -z "${left// /}" ]] && stall_output_closed \
+  && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped nothing' <<< "$out" \
+  && grep -Eq '^\[ok\] test-loud\.sh: [0-9]+s$' <<< "$out"; then
+  ok "test passed: INT while the last log prints still ends the runner by the signal, with the log whole"
+else
+  stall_failed "INT while the last log prints (want exit 130)"
 fi
 
 ok "ci-run-suites tests passed"
