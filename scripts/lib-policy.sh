@@ -531,11 +531,12 @@ report_codex_requirements_state() {
 #               53 is a limactl process's
 #   unchecked   no answer in time, a non-zero exit, no process listed, a
 #               line that is none of the four fields, or a record with a
-#               field missing (Codex review, PR #689: a process without its
-#               command line would pass a port-53 socket for clear)
-# Every process must bring its command line before any socket, and every
-# socket is a descriptor line followed by exactly one name line; lsof prints
-# them in that order.
+#               field missing or out of place (Codex review, PR #689: a
+#               process without a readable command would pass a port-53
+#               socket for clear)
+# Every process must bring exactly one command line, not empty, before any
+# socket, and every socket is a descriptor line followed by exactly one name
+# line; lsof prints them in that order.
 lima_dns_forward_state() {
   local rc="$1" lines="$2" line pid="" cmd="" has_cmd=0 in_file=0 procs=0 i at
   local pids=() addrs=()
@@ -570,7 +571,14 @@ lima_dns_forward_state() {
         fi
         case "$line" in
           c*)
+            # Once per process, not empty, and before any descriptor (a
+            # second command line, one inside a socket's record or an empty
+            # one leaves the command unknown; Codex review, PR #689).
             cmd="${line#c}"
+            if [[ "$has_cmd" -eq 1 || -z "$cmd" ]]; then
+              printf 'unchecked\n'
+              return 0
+            fi
             has_cmd=1
             continue
             ;;

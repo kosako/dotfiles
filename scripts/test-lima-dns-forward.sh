@@ -14,8 +14,10 @@ set -euo pipefail
 #     answer, a non-zero exit (lsof's 1 is both "nothing" and "failed"),
 #     nothing listed, a line that is no lsof field, a field before any
 #     process, a pid that is not a number, and a record with a field
-#     missing (a process without its command line, a name without its
-#     descriptor line, a descriptor without its name; Codex review, PR #689);
+#     missing or out of place (a process without its command line, an empty
+#     command line, a second one or one inside a socket's record, a name
+#     without its descriptor line, a descriptor without its name; Codex
+#     review, PR #689);
 #   - lima_instance_presence finds an instance directory, reads an absent
 #     Lima directory or one without an instance as none, and a directory it
 #     cannot list, a file in its place or an absence it cannot confirm as
@@ -96,6 +98,11 @@ check_state "a descriptor without its name is unchecked" 0 \
 check_state "a last process without its command line is unchecked" 0 "$rapportd"$'\np999' unchecked
 check_state "a last descriptor without its name is unchecked" 0 "$rapportd"$'\np999\ncfoo\nf3' unchecked
 check_state "a process before its command line ends is unchecked" 0 $'p4242\np1057\ncrapportd\nf13\nn*:5353' unchecked
+check_state "an empty command line is unchecked, not clear" 0 "$rapportd"$'\np4242\nc\nf12\nn*:53' unchecked
+check_state "a command line inside a socket's record is unchecked, not clear" 0 \
+  "$rapportd"$'\np4242\nclimactl\nf12\ncother\nn*:53' unchecked
+check_state "a second command line after a socket is unchecked" 0 \
+  $'p4242\nclimactl\nf11\nn*:5000\ncother\nf12\nn*:53\n'"$rapportd" unchecked
 
 section "unit: lima_instance_presence"
 # check_presence NAME HOME WANT
