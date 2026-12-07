@@ -11,6 +11,7 @@ set -euo pipefail
 # 実 ~/.zshrc.local には触れない。固定する契約:
 #   - ~/.zshenv は ~/.local/bin を mise の shims より前に置く (非対話 shell でも
 #     native の claude が shim より勝つ);
+#   - ~/.zshenv は E2E_TELEMETRY_DISABLED=1 を export し、子 process に届く (#698);
 #   - ~/.zshrc は `mise activate` の後、~/.zshrc.local の前に ~/.local/bin を再前置する
 #     (brew shellenv / mise activate が埋めた native の claude を対話 shell でも勝たせる);
 #   - ~/.zshrc.local が PATH に足した entry はそれでも勝つ;
@@ -60,8 +61,9 @@ for dir in "$home/.local/bin" "$home/.local/share/mise/shims" "$brew/bin" "$mise
 done
 
 # 隔離 zsh の PATH は fixture/bin だけ: fake の mise と、dot_zshrc の compinit が使う
-# touch (dump の mtime 更新) / mv (compdump の書き込み) の symlink。
-for tool in touch mv; do
+# touch (dump の mtime 更新) / mv (compdump の書き込み)、子 process から export を見る
+# env の symlink。
+for tool in touch mv env; do
   tool_path="$(command -v "$tool" || true)"
   [[ -n "$tool_path" ]] || { fail "required tool not found: $tool"; exit 1; }
   ln -s "$tool_path" "$fixture/bin/$tool"
@@ -100,6 +102,7 @@ cat > "$fixture/driver.zsh" <<'ZSH'
 source "$ZSHRC_TEST_SOURCE/dot_zshenv"
 print -r -- "$PATH" > "$ZSHRC_TEST_OUT/path-after-zshenv"
 whence -p claude > "$ZSHRC_TEST_OUT/claude-after-zshenv"
+env > "$ZSHRC_TEST_OUT/env-after-zshenv"
 export PATH="$HOMEBREW_PREFIX/bin:$HOMEBREW_PREFIX/sbin:$PATH"
 whence -p claude > "$ZSHRC_TEST_OUT/claude-before-zshrc"
 source "$ZSHRC_TEST_SOURCE/dot_zshrc"
@@ -131,6 +134,16 @@ elif [[ "$(read_out claude-after-zshenv)" == "$home/.local/bin/claude" ]]; then
   ok "test passed: .zshenv puts ~/.local/bin ahead of the mise shims"
 else
   fail "test failed: .zshenv must put ~/.local/bin ahead of the mise shims (got $(read_out claude-after-zshenv))"
+  status=1
+fi
+
+# 1b. 非対話: ~/.zshenv だけで E2E_TELEMETRY_DISABLED=1 が export され、子 process に
+#     届く (#698。e2e の MCP server は起動した agent の env を引き継ぐ)。driver は env -i で
+#     起動するので、値は継承ではなく ~/.zshenv から来る。
+if grep -Fxq 'E2E_TELEMETRY_DISABLED=1' "$out/env-after-zshenv" 2>/dev/null; then
+  ok "test passed: .zshenv exports E2E_TELEMETRY_DISABLED=1 to child processes"
+else
+  fail "test failed: .zshenv must export E2E_TELEMETRY_DISABLED=1 to child processes"
   status=1
 fi
 

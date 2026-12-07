@@ -428,6 +428,8 @@ plugin)を持つ隔離 zsh(`zsh -f`、`env -i`)で対話 login shell の起動�
 
 - 非対話(`~/.zshenv` のみ): `~/.local/bin` が mise の shims より前(shims が PATH に届いていることを先に確かめ、
   shims 不在での空振りを防ぐ)。
+- 非対話(`~/.zshenv` のみ): `E2E_TELEMETRY_DISABLED=1` が export され、子 process の `env` に出ること(#698)。
+  driver は `env -i` で起動するので、値は継承ではなく `~/.zshenv` から来る。
 - 対話: `brew shellenv` の前置で `~/.local/bin` が埋もれる対照を確かめたうえで、`~/.zshrc` が `mise activate` の後・
   `~/.zshrc.local` の前に `~/.local/bin` を再前置すること(fake mise の前置が PATH に届いていることを先に確かめる)。
 - `~/.zshrc.local` が足した PATH entry はそれでも勝つこと。
@@ -1226,6 +1228,7 @@ chezmoi で各 profile を throwaway destination に render(apply)し、managed 
   home に書いた entry がすべて managed target 一覧に含まれること(work では `~/.config/opencode` が作られない、など。
   空に render される managed target は書かれないので、一致ではなく包含を見る)。
 - render した mise config が `go.set_gobin = false`(GOBIN を設定させない)で、`.zshenv` が `~/go/bin` を PATH の末尾に足すこと(#305)。
+- render した `.zshenv` が `export E2E_TELEMETRY_DISABLED=1` の行を持つこと(#698)。
 - render した mise config が `auto_install`・`exec_auto_install`・`task.run_auto_install`・`not_found_auto_install` をすべて false にし、入っていない runtime を勝手に install しないこと(#333、#626)。
 - allowlist 契約(#207): source の複製に未宣言の root file / subtree / 宣言済み directory 配下の
   sibling を置いても、全 profile で managed set が期待値のままで、apply がそれらを作らず、
