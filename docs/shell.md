@@ -212,7 +212,7 @@ cd のたびに付け直す。zoom 中もペインを見分けられ、agent に
 - プロンプトの見た目:`~/.config/starship.toml`(managed。変更は source 経由で apply)。
 - `Ctrl-O`(出力コピー)で `pbcopy` が無い remote / container セッション(Linux など)では、`~/.zshrc.local` に `export AI_CLIPBOARD_OSC52=1` を置くと OSC 52 経由で端末にコピーさせる(端末対応・サイズ制限に注意。既定は off)。`pbcopy` が PATH にあると常にそちらが優先されるため、SSH 先が macOS の場合はこの設定を置いても remote 側の clipboard に入る(または `pbcopy` が失敗する)だけで、手元にはコピーされない。
 
-## `~/.zshenv`(非対話 shell の PATH)
+## `~/.zshenv`(非対話 shell の PATH と固定の env)
 
 `~/.zshenv` は **すべての zsh 起動**(対話/非対話・login/非login)で読まれる。ここに mise の shims(`$HOME/.local/share/mise/shims`)を PATH 前置し、子プロセスが spawn する非対話 shell でも mise 管理 runtime(`node` 等)が解決するようにする。`~/.zshrc` の `mise activate` は対話 shell でしか走らないため、非対話側は shims が拾う(両者は併用、削除不要)。詳細は [docs/runtime.md](runtime.md)。
 
@@ -220,7 +220,11 @@ cd のたびに付け直す。zoom 中もペインを見分けられ、agent に
 
 あわせて `$HOME/go/bin`(`go install` の行き先。managed な mise config が GOBIN を設定させない、#305)を PATH の**末尾**に足す。software catalog の go_install の tool を名前で実行できるようにするためで、末尾なので system や package manager の command を隠さない。詳細は [docs/runtime.md](runtime.md)。
 
-- **最小限に保つ**: 全 zsh 起動で走るので、`.zshenv` には PATH 以外の重い処理・副作用を入れない。
+あわせて `E2E_TELEMETRY_DISABLED=1` を export する(#698)。E2E test の framework の e2e(npm の `e2e`)が既定で送る匿名の利用データを止めるため。e2e を使わない machine では何も起きない。repo の e2e の設定(`telemetry: false`)や、保存した `e2e telemetry disable` では止まらない経路があり、`e2e feedback` は env でしか止まらない。coding agent が使う e2e の MCP server は、agent を起動した shell の env を引き継ぐ。すべての zsh が読む `.zshenv` に置くので、対話 shell のほか、`zsh -lc` や GUI のアプリが起動した shell でも効く。範囲を e2e に限るため、ほかの tool にも効く `DO_NOT_TRACK` は使わない。この env があると、e2e は新しい版の確認もしない。
+
+apply の前から開いている shell と、そこから起動した session(Claude Code や Codex と、その MCP server)は、古い env のままになる。apply の後に新しい shell を開き、そこから起動し直す。file の効きは `env -i HOME="$HOME" zsh -c 'printenv E2E_TELEMETRY_DISABLED'` が `1` を出すかで見る。e2e の側では、`E2E_TELEMETRY_DEBUG=1` を付けて実行すると、送る内容を stderr に出すだけで送らない。
+
+- **最小限に保つ**: 全 zsh 起動で走るので、`.zshenv` には PATH と固定の値の export だけを置く。command の実行・重い処理・副作用は入れない。machine 固有の値と secret も置かない(`~/.zshrc.local` に置く)。
 - **local override は無し**: `.zshenv` は `~/.zshenv.local` を source しない(副作用を避けるため)。machine 固有 PATH は `~/.zshrc.local`(対話)に置く。
 - `MISE_DATA_DIR` を変更している場合は、shims パスをその値に合わせる(既定 `$HOME/.local/share/mise/shims`)。
 

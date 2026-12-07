@@ -1,8 +1,8 @@
 # Managed by chezmoi from kosako/dotfiles.
 # Read by every zsh (interactive and non-interactive, login and non-login),
-# so keep this minimal: PATH only, no heavy work or side effects. Machine
-# -specific PATH, tool env, and secrets belong in ~/.zshrc.local. See
-# docs/shell.md and docs/runtime.md.
+# so keep this minimal: PATH and static exports only, no commands, heavy work
+# or side effects. Machine-specific PATH, tool env, and secrets belong in
+# ~/.zshrc.local. See docs/shell.md and docs/runtime.md.
 
 # Put the mise shims on PATH so mise-managed runtimes (node, etc.) resolve
 # in non-interactive shells too. `mise activate` lives in ~/.zshrc and only
@@ -25,3 +25,10 @@ export PATH="$HOME/.local/bin:$PATH"
 # No-op when the dir does not exist.
 # ${HOME%/}: a HOME with a trailing slash must not yield "//go/bin".
 export PATH="$PATH:${HOME%/}/go/bin"
+
+# Opt out of the anonymous usage telemetry of the e2e CLI (npm `e2e`) on every
+# path it can start from, including the e2e MCP server, which inherits the env
+# of the agent that launched it. Only the env stops `e2e feedback`; a saved
+# `e2e telemetry disable` does not. It also skips e2e's update check. Scoped to
+# e2e on purpose: DO_NOT_TRACK would switch off other tools too (#698).
+export E2E_TELEMETRY_DISABLED=1

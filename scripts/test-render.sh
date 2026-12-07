@@ -149,6 +149,14 @@ while IFS= read -r profile; do
       fail "test failed: .zshenv does not append ~/go/bin to PATH for $profile"
       status=1
     fi
+    # #698: the e2e CLI's telemetry (and `e2e feedback`, which only the env
+    # stops) is switched off for every zsh, so the e2e MCP server inherits it.
+    if grep -Fxq 'export E2E_TELEMETRY_DISABLED=1' "$root/home/.zshenv"; then
+      ok "test passed: .zshenv exports E2E_TELEMETRY_DISABLED=1 for $profile"
+    else
+      fail "test failed: .zshenv does not export E2E_TELEMETRY_DISABLED=1 for $profile"
+      status=1
+    fi
   fi
 done < <(known_profiles)
 
