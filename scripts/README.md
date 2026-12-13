@@ -413,11 +413,11 @@ syntax check と validate-policy は others group でだけ走るので、group 
   終わり、途中で切れた log の group と workflow command の印が閉じ、その log が丸ごと出し直され、書き込みや log の表示の process
   が残らないこと。走っている suite が無いとき(最後の suite の log の表示中)の INT でも、signal で終わること。
 - 起動した suite の行が、読まれない出力で待っている間の INT で、残りの suite を起動せずに「not run」と出すこと(出力の FIFO を
-  改行だけの書き手で先に満たす、#700)。
+  改行だけの書き手で先に満たし、満ちたのを python3 の非ブロッキングの書き込みで確かめる。python3 が要り、CI では無ければ fail、#700)。
 - log を出した後、その group を閉じる前の signal でも、group が閉じて workflow command が戻ること(cat の後に print_log が呼ぶ
   fake の `tail` が INT を送る、#702)。
 - 出力が読まれない間に kill_tree が警告を出しても、次の suite も先に止め、警告は止めた後に出すこと(1 つ目の suite の process だけで
-  失敗する fake の `ps` と、TERM を無視する 2 つの suite。bash の `Killed: 9` の報告でも待たない、#701)。
+  失敗する fake の `ps` と、TERM を無視する 2 つの suite。INT の前に出力の pipe が満ちたのを python3 で確かめる。bash の `Killed: 9` の報告でも待たない、#701)。
 - stderr を閉じて起動した runner への INT でも、先に TERM を送って suite の trap を走らせ、走っていない suite を stdout に「not run」と
   出し、signal で終わること(止める間に stderr を退避できなくても、そこで終わらない、#701)。
 

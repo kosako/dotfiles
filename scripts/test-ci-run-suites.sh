@@ -257,6 +257,22 @@ done
 # not read, then read the output. Sets rc, out, held_left (a held suite still
 # running after the wait) and left (a writer or log print of the runner left
 # behind). The stall_* settings are reset to their defaults after each run.
+# fifo_full FIFO — a non-blocking write of one newline to FIFO fails with
+# EAGAIN: the pipe is full. A newline it does write is one more line break in
+# the output. Needs python3 (have_python3).
+have_python3=0
+if command -v python3 > /dev/null 2>&1; then
+  have_python3=1
+fi
+fifo_full() {
+  python3 -I -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
+try:
+    os.write(fd, b"\n")
+except BlockingIOError:
+    sys.exit(0)
+sys.exit(1)' "$1"
+}
 fake test-loud.sh 'head -c 1048576 /dev/zero | tr "\0" x; : > "$FAKE_STATE/loud-done"'
 fake test-held-sleep.sh ': > "$FAKE_STATE/held-up"; exec sleep "3005.$FAKE_SLEEP"'
 stall_defaults() {
@@ -272,7 +288,7 @@ stall_is_ready() {
 }
 stall_defaults
 stall_run() {
-  local hold_pid stall_pid drain_pid t
+  local hold_pid stall_pid drain_pid t cat_pid=""
   reset_state
   rm -rf "$fixture/rtmp" "$fixture/out.fifo"
   mkdir -p "$fixture/rtmp"
@@ -286,18 +302,36 @@ stall_run() {
   stall_pid=$!
   set +m
   # The INT goes once the runner prints test-loud.sh's log: its cat, a child
-  # of the runner, is there (the 1 MiB log fills the pipe, so the cat stays
-  # until the output is read). A wait that runs out is a failed setup, told
-  # apart from a failed stop (Codex review, PR #705).
+  # of the runner, is there, and with python3 the FIFO is full (fifo_full;
+  # the 1 MiB log fills it, and the cat stays until the output is read).
+  # stall_full tells whether the full pipe was confirmed. A wait that runs
+  # out is a failed setup, told apart from a failed stop (Codex review, PR
+  # #705).
+  stall_full=0
   for ((t = 0; t < 400; t++)); do
-    stall_is_ready && pgrep -P "$stall_pid" -x cat > /dev/null 2>&1 && break
+    cat_pid="$(pgrep -P "$stall_pid" -x cat 2>/dev/null | head -n 1 || true)"
+    if stall_is_ready && [[ -n "$cat_pid" ]]; then
+      if [[ "$have_python3" -eq 0 ]]; then
+        break
+      elif fifo_full "$fixture/out.fifo"; then
+        stall_full=1
+        break
+      fi
+    fi
     sleep 0.05
   done
-  if ! stall_is_ready || ! pgrep -P "$stall_pid" -x cat > /dev/null 2>&1; then
+  if ! stall_is_ready || [[ -z "$cat_pid" ]] || [[ "$have_python3" -eq 1 && "$stall_full" -eq 0 ]]; then
     rc="" out="" held_left="" left=""
-    stall_failed "setup: 20 s after the start, the runner was not printing test-loud.sh's log (or a file of \$stall_ready is missing)"
+    stall_failed "setup: 20 s after the start, the runner was not printing test-loud.sh's log into a full pipe (or a file of \$stall_ready is missing)"
   fi
   kill -INT "$stall_pid"
+  # The runner ends the print it was in (it kills that cat) before the output
+  # is read: a read that began first could let the cat write the log whole,
+  # and no print would be cut (Codex review, PR #705).
+  for ((t = 0; t < 100; t++)); do
+    kill -0 "$cat_pid" 2>/dev/null || break
+    sleep 0.05
+  done
   held_left=""
   for ((t = 0; t < stall_wait; t++)); do
     held_left="$(pgrep -f "$stall_held_re" 2>/dev/null | tr '\n' ' ' || true)"
@@ -364,9 +398,8 @@ fi
 #     shown as not run, and the runner ends by the signal. The FIFO is filled
 #     first by a writer of newlines only (wherever its writes and the
 #     runner's meet, the runner's lines stay whole). The runner starts once
-#     a non-blocking write of one newline fails (python3: the pipe is full;
-#     a newline it does write is one more blank line), so its first line,
-#     written once test-held-sleep.sh started, blocks.
+#     the pipe is full (fifo_full, python3), so its first line, written
+#     once test-held-sleep.sh started, blocks.
 gate="$(ci_gate command -v python3)"
 if [[ "$gate" == run ]]; then
   reset_state
@@ -379,13 +412,7 @@ if [[ "$gate" == run ]]; then
   start_fill_pid=$!
   start_full=0
   for ((t = 0; t < 200; t++)); do
-    if python3 -I -c 'import os, sys
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
-try:
-    os.write(fd, b"\n")
-except BlockingIOError:
-    sys.exit(0)
-sys.exit(1)' "$fixture/start.fifo"; then
+    if fifo_full "$fixture/start.fifo"; then
       start_full=1
       break
     fi
@@ -484,16 +511,27 @@ printf '%s\n' '#!/bin/sh' \
   '[ -n "$deaf" ] && [ "$last" = "$deaf" ] && exit 1' \
   "exec $(printf '%q' "$real_ps") \"\$@\"" > "$fixture/psbin/ps"
 chmod +x "$fixture/psbin/ps"
-stall_jobs=3 stall_path="$fixture/psbin:$PATH" stall_wait=600 stall_ready="loud-done deaf-1.pid deaf-2-up"
-stall_held_re="^sleep 300[67][.]$sleep_digits\$"
-stall_run test-deaf-1.sh test-deaf-2.sh test-loud.sh
-deaf_warns="$(grep -Ec '^\[warn\] kill_tree: could not read the state of process [0-9]+; a child it starts now may be missed$' <<< "$out" || true)"
-if [[ "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" && "$deaf_warns" -eq 1 ]] && stall_output_closed \
-  && grep -Eq '^::group::test-deaf-1\.sh: stopped by SIGINT \(exit 137\), [0-9]+s$' <<< "$out" \
-  && grep -Eq '^::group::test-deaf-2\.sh: stopped by SIGINT \(exit 137\), [0-9]+s$' <<< "$out"; then
-  ok "test passed: kill_tree's warning waits until the suites are stopped, so a stalled output does not keep a suite running"
+# The pipe must be full at the INT (stall_full, python3): with room left, the
+# warning would get written and the case would pass without the fix.
+gate="$(ci_gate command -v python3)"
+if [[ "$gate" == run ]]; then
+  stall_jobs=3 stall_path="$fixture/psbin:$PATH" stall_wait=600 stall_ready="loud-done deaf-1.pid deaf-2-up"
+  stall_held_re="^sleep 300[67][.]$sleep_digits\$"
+  stall_run test-deaf-1.sh test-deaf-2.sh test-loud.sh
+  deaf_warns="$(grep -Ec '^\[warn\] kill_tree: could not read the state of process [0-9]+; a child it starts now may be missed$' <<< "$out" || true)"
+  if [[ "$stall_full" -eq 1 && "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" && "$deaf_warns" -eq 1 ]] \
+    && stall_output_closed \
+    && grep -Eq '^::group::test-deaf-1\.sh: stopped by SIGINT \(exit 137\), [0-9]+s$' <<< "$out" \
+    && grep -Eq '^::group::test-deaf-2\.sh: stopped by SIGINT \(exit 137\), [0-9]+s$' <<< "$out"; then
+    ok "test passed: kill_tree's warning waits until the suites are stopped, so a stalled output does not keep a suite running"
+  else
+    stall_failed "kill_tree warns while the output is not read (want every suite stopped first)"
+  fi
+elif [[ "$gate" == fail ]]; then
+  fail "test failed: python3 is required on CI for the case of kill_tree's warning"
+  exit 1
 else
-  stall_failed "kill_tree warns while the output is not read (want every suite stopped first)"
+  warn "skipped the case of kill_tree's warning: python3 not found"
 fi
 
 # 14) A runner started with stderr closed (Codex review, PR #705): the stop
