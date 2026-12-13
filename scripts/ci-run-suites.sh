@@ -377,13 +377,18 @@ descendants() {
 # printed yet (and a cut one, again) are printed, and the script ends by
 # the signal.
 stop_all() {
-  local sig="$signalled" i t alive running="" at_signal=" " listed="" pid rc
+  local sig="$signalled" i t alive running="" at_signal=" " listed="" pid rc kept_stderr=0
   # Besides this script's own writes (say, warn), bash itself reports a suite
   # a signal ended ("Killed: 9") on stderr when it reaps it during a later
   # command (the ps of kill_tree for the next suite), and that write would
   # keep the next suite running while the output is not read (#701). Until
-  # the suites are stopped, stderr goes nowhere; fd 9 keeps it.
-  exec 9>&2 2>/dev/null
+  # the suites are stopped, stderr goes nowhere; fd 9 keeps it. A stderr that
+  # is closed cannot be kept (the exec fails, which must not end this script
+  # under set -e before the stop; Codex review, PR #705) and blocks nothing:
+  # it stays as it is.
+  if exec 9>&2 2>/dev/null; then
+    kept_stderr=1
+  fi
   for ((i = 0; i < total; i++)); do
     if [[ -n "${pids[i]}" ]] && kill -0 "${pids[i]}" 2>/dev/null; then
       running+=" ${specs[i]}"
@@ -422,7 +427,7 @@ stop_all() {
     esac
   done
   stopped=1
-  exec 2>&9 9>&-
+  [[ "$kept_stderr" -eq 0 ]] || exec 2>&9 9>&-
   if [[ -n "$open_end_mark" ]]; then
     say 1 ""
     close_group

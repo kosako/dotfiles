@@ -267,7 +267,7 @@ CI の job の中で test suite を並べて回す(#694)。
   suite を止めるため)。書き込み(1 行の printf と log の cat)はすべて background の子で行って待つので、signal の時点で書いていた
   子は止められる(子の pid は控えた後でだけ止め、`$!` を推し量らない)。途中で切れた log は、group を閉じてから丸ごと出し直す。
   suite を起動している途中の signal では、それ以上 suite を起動しない(#700)。止める間に kill_tree が出す警告は溜めておき、止めた後に
-  出す。止める間は stderr を捨て、bash が出す suite の終わりの報告(`Killed: 9`)で待たない(#701)。log の group を閉じる行を signal が
+  出す。止める間は stderr を捨て、bash が出す suite の終わりの報告(`Killed: 9`)で待たない。stderr が閉じていれば、そのまま止める(#701)。log の group を閉じる行を signal が
   省いたときは、止めた後に閉じ直す(#702)。閉じた後に signal が来たときは、閉じる行が 2 回出る。
   最後の suite が終わった後やまとめを書いている間の signal でも、同じ signal で終わる。CI の step は `exec` で起動するので、
   cancel の SIGINT がここに届く。
@@ -418,6 +418,8 @@ syntax check と validate-policy は others group でだけ走るので、group 
   fake の `tail` が INT を送る、#702)。
 - 出力が読まれない間に kill_tree が警告を出しても、次の suite も先に止め、警告は止めた後に出すこと(1 つ目の suite の process だけで
   失敗する fake の `ps` と、TERM を無視する 2 つの suite。bash の `Killed: 9` の報告でも待たない、#701)。
+- stderr を閉じて起動した runner への INT でも、先に TERM を送って suite の trap を走らせ、走っていない suite を stdout に「not run」と
+  出し、signal で終わること(止める間に stderr を退避できなくても、そこで終わらない、#701)。
 
 ## test-zshrc-compinit.sh
 
