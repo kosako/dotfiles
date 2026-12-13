@@ -249,8 +249,9 @@ done
 # stall_run SUITE... — run the runner on SUITE... (at most $stall_jobs at a
 # time, with PATH=$stall_path) with its output into a FIFO whose read end is
 # held open and never read, send it INT once every file named in
-# $stall_ready is in the state dir (test-loud.sh's loud-done by default: the
-# runner then prints its 1 MiB log, and blocks there once the pipe is full),
+# $stall_ready is in the state dir (test-loud.sh's loud-done by default) and
+# the runner prints test-loud.sh's 1 MiB log (its cat, blocked once the pipe
+# is full, is there),
 # wait up to $stall_wait tenths of a second for the held suites, if any (a
 # process matching $stall_held_re), to be stopped while the output is still
 # not read, then read the output. Sets rc, out, held_left (a held suite still
@@ -284,11 +285,18 @@ stall_run() {
     > "$fixture/out.fifo" 2>&1 < /dev/null &
   stall_pid=$!
   set +m
-  for ((t = 0; t < 200; t++)); do
-    stall_is_ready && break
+  # The INT goes once the runner prints test-loud.sh's log: its cat, a child
+  # of the runner, is there (the 1 MiB log fills the pipe, so the cat stays
+  # until the output is read). A wait that runs out is a failed setup, told
+  # apart from a failed stop (Codex review, PR #705).
+  for ((t = 0; t < 400; t++)); do
+    stall_is_ready && pgrep -P "$stall_pid" -x cat > /dev/null 2>&1 && break
     sleep 0.05
   done
-  sleep 1
+  if ! stall_is_ready || ! pgrep -P "$stall_pid" -x cat > /dev/null 2>&1; then
+    rc="" out="" held_left="" left=""
+    stall_failed "setup: 20 s after the start, the runner was not printing test-loud.sh's log (or a file of \$stall_ready is missing)"
+  fi
   kill -INT "$stall_pid"
   held_left=""
   for ((t = 0; t < stall_wait; t++)); do
