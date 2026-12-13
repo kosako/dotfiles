@@ -266,6 +266,9 @@ CI の job の中で test suite を並べて回す(#694)。
   KILL、TERM の前に数えた子孫への KILL)。suite を止めるまでは何も書かない(出力を読む側が止まっていても、書き込みで待たずに
   suite を止めるため)。書き込み(1 行の printf と log の cat)はすべて background の子で行って待つので、signal の時点で書いていた
   子は止められる(子の pid は控えた後でだけ止め、`$!` を推し量らない)。途中で切れた log は、group を閉じてから丸ごと出し直す。
+  suite を起動している途中の signal では、それ以上 suite を起動しない(#700)。止める間に kill_tree が出す警告は溜めておき、止めた後に
+  出す。止める間は stderr を捨て、bash が出す suite の終わりの報告(`Killed: 9`)で待たない。stderr が閉じていれば、そのまま止める(#701)。log の group を閉じる行を signal が
+  省いたときは、止めた後に閉じ直す(#702)。閉じた後に signal が来たときは、閉じる行が 2 回出る。
   最後の suite が終わった後やまとめを書いている間の signal でも、同じ signal で終わる。CI の step は `exec` で起動するので、
   cancel の SIGINT がここに届く。
 - 終了コードは、0 が全部 pass、1 が落ちた suite がある、2 が使い方の誤り(何も走らせない。空の一覧、`SUITE@N` の形でない語、
@@ -409,6 +412,14 @@ syntax check と validate-policy は others group でだけ走るので、group 
 - 出力を読む側が止まっている(FIFO を開いたまま読まない)間の INT でも、suite を先に止めること。読み始めると runner が signal で
   終わり、途中で切れた log の group と workflow command の印が閉じ、その log が丸ごと出し直され、書き込みや log の表示の process
   が残らないこと。走っている suite が無いとき(最後の suite の log の表示中)の INT でも、signal で終わること。
+- 起動した suite の行が、読まれない出力で待っている間の INT で、残りの suite を起動せずに「not run」と出すこと(出力の FIFO を
+  改行だけの書き手で先に満たし、満ちたのを python3 の非ブロッキングの書き込みで確かめる。python3 が要り、CI では無ければ fail、#700)。
+- log を出した後、その group を閉じる前の signal でも、group が閉じて workflow command が戻ること(cat の後に print_log が呼ぶ
+  fake の `tail` が INT を送る、#702)。
+- 出力が読まれない間に kill_tree が警告を出しても、次の suite も先に止め、警告は止めた後に出すこと(1 つ目の suite の process だけで
+  失敗する fake の `ps` と、TERM を無視する 2 つの suite。INT の前に出力の pipe が満ちたのを python3 で確かめる。bash の `Killed: 9` の報告でも待たない、#701)。
+- stderr を閉じて起動した runner への INT でも、先に TERM を送って suite の trap を走らせ、走っていない suite を stdout に「not run」と
+  出し、signal で終わること(止める間に stderr を退避できなくても、そこで終わらない、#701)。
 
 ## test-zshrc-compinit.sh
 

@@ -216,6 +216,22 @@ say() {
   [[ "$rc" -eq 0 || -n "$signalled" ]]
 }
 
+# warn MESSAGE — lib-policy.sh's kill_tree warns through this when it cannot
+# confirm a process stopped. Until the suites are stopped nothing is written
+# (a write blocks while the output is not read, and that must not keep the
+# other suites running), so a warning then is kept, and stop_all writes it
+# once they are (#701). Any other warning is written through say.
+deferred_warnings=""
+warn() {
+  local __runner_warn_line
+  display_safe_into __runner_warn_line "$*"
+  if [[ -n "$signalled" && "$stopped" != 1 ]]; then
+    deferred_warnings+="[warn] $__runner_warn_line"$'\n'
+  else
+    say 2 "[warn] $__runner_warn_line"
+  fi
+}
+
 # The traps mark the signal and end the output child, nothing more: the
 # loop below acts on the signal at a point where the state above is whole
 # (not between a start and the note of its pid).
@@ -307,11 +323,16 @@ print_log() {
   close_group
 }
 
-# close_group — workflow commands back on, and the log's group ended.
+# close_group — workflow commands back on, and the log's group ended. A
+# signal before or while these lines are written may leave them out (say
+# writes nothing after a signal until the suites are stopped, and a write
+# the signal cut short counts as done): the mark is then kept, and stop_all
+# closes the group again (#702). A signal that came after both lines were
+# written makes stop_all write them twice, which closes nothing more.
 close_group() {
   say 1 "::$open_end_mark::"
   say 1 "::endgroup::"
-  open_end_mark=""
+  [[ -n "$signalled" && "$stopped" != 1 ]] || open_end_mark=""
 }
 
 # summary — one line per suite, in the order given, and the failed ones.
@@ -356,7 +377,18 @@ descendants() {
 # printed yet (and a cut one, again) are printed, and the script ends by
 # the signal.
 stop_all() {
-  local sig="$signalled" i t alive running="" at_signal=" " listed="" pid rc
+  local sig="$signalled" i t alive running="" at_signal=" " listed="" pid rc kept_stderr=0
+  # Besides this script's own writes (say, warn), bash itself reports a suite
+  # a signal ended ("Killed: 9") on stderr when it reaps it during a later
+  # command (the ps of kill_tree for the next suite), and that write would
+  # keep the next suite running while the output is not read (#701). Until
+  # the suites are stopped, stderr goes nowhere; fd 9 keeps it. A stderr that
+  # is closed cannot be kept (the exec fails, which must not end this script
+  # under set -e before the stop; Codex review, PR #705) and blocks nothing:
+  # it stays as it is.
+  if exec 9>&2 2>/dev/null; then
+    kept_stderr=1
+  fi
   for ((i = 0; i < total; i++)); do
     if [[ -n "${pids[i]}" ]] && kill -0 "${pids[i]}" 2>/dev/null; then
       running+=" ${specs[i]}"
@@ -395,10 +427,17 @@ stop_all() {
     esac
   done
   stopped=1
+  [[ "$kept_stderr" -eq 0 ]] || exec 2>&9 9>&-
   if [[ -n "$open_end_mark" ]]; then
     say 1 ""
     close_group
   fi
+  # The warnings kept while the suites were stopped (warn above), one line
+  # each.
+  while [[ -n "$deferred_warnings" ]]; do
+    say 2 "${deferred_warnings%%$'\n'*}"
+    deferred_warnings="${deferred_warnings#*$'\n'}"
+  done
   say 2 "[fail] $TOOL_NAME: SIG$sig: stopped${running:- nothing}"
   for ((i = 0; i < total; i++)); do
     [[ -z "${results[i]}" || "${printed[i]}" == 1 ]] || print_log "$i"
@@ -416,7 +455,9 @@ stop_all() {
 next=0 running=0 ended=0 beat=$SECONDS
 while [[ "$ended" -lt "$total" ]]; do
   [[ -z "$signalled" ]] || stop_all
-  while [[ "$running" -lt "$jobs" && "$next" -lt "$total" ]]; do
+  # A signal while a suite starts (its line waits while the output is not
+  # read) starts no further suite: the stop below comes first (#700).
+  while [[ -z "$signalled" && "$running" -lt "$jobs" && "$next" -lt "$total" ]]; do
     start_suite "$next"
     next=$((next + 1))
     running=$((running + 1))

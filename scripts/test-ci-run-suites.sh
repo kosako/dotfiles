@@ -246,17 +246,49 @@ for sig in INT TERM; do
   fi
 done
 
-# stall_run SUITE... — run the runner on SUITE... (at most 2 at a time) with
-# its output into a FIFO whose read end is held open and never read, send it
-# INT once test-loud.sh has ended (the runner then prints its 1 MiB log, and
-# blocks there once the pipe is full), wait up to 10 s for the held suite,
-# if any, to be stopped while the output is still not read, then read the
-# output. Sets rc, out, held_left (a held suite still running after the 10
-# s) and left (a writer or log print of the runner left behind).
+# stall_run SUITE... — run the runner on SUITE... (at most $stall_jobs at a
+# time, with PATH=$stall_path) with its output into a FIFO whose read end is
+# held open and never read, send it INT once every file named in
+# $stall_ready is in the state dir (test-loud.sh's loud-done by default) and
+# the runner prints test-loud.sh's 1 MiB log (its cat, blocked once the pipe
+# is full, is there),
+# wait up to $stall_wait tenths of a second for the held suites, if any (a
+# process matching $stall_held_re), to be stopped while the output is still
+# not read, then read the output. Sets rc, out, held_left (a held suite still
+# running after the wait) and left (a writer or log print of the runner left
+# behind). The stall_* settings are reset to their defaults after each run.
+# fifo_full FIFO — a non-blocking write of one newline to FIFO fails with
+# EAGAIN: the pipe is full. A newline it does write is one more line break in
+# the output. Needs python3 (have_python3).
+have_python3=0
+if command -v python3 > /dev/null 2>&1; then
+  have_python3=1
+fi
+fifo_full() {
+  python3 -I -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
+try:
+    os.write(fd, b"\n")
+except BlockingIOError:
+    sys.exit(0)
+sys.exit(1)' "$1"
+}
 fake test-loud.sh 'head -c 1048576 /dev/zero | tr "\0" x; : > "$FAKE_STATE/loud-done"'
 fake test-held-sleep.sh ': > "$FAKE_STATE/held-up"; exec sleep "3005.$FAKE_SLEEP"'
+stall_defaults() {
+  stall_jobs=2 stall_path="$PATH" stall_wait=100 stall_ready="loud-done"
+  stall_held_re="^sleep 3005[.]$sleep_digits\$"
+}
+# stall_is_ready — every file named in $stall_ready is in the state dir.
+stall_is_ready() {
+  local f
+  for f in $stall_ready; do
+    [[ -e "$st/$f" ]] || return 1
+  done
+}
+stall_defaults
 stall_run() {
-  local hold_pid stall_pid drain_pid t
+  local hold_pid stall_pid drain_pid t cat_pid=""
   reset_state
   rm -rf "$fixture/rtmp" "$fixture/out.fifo"
   mkdir -p "$fixture/rtmp"
@@ -265,19 +297,44 @@ stall_run() {
   sleep "3009.$sleep_digits" < "$fixture/out.fifo" &
   hold_pid=$!
   set -m
-  TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs 2 "$@" \
+  PATH="$stall_path" TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs "$stall_jobs" "$@" \
     > "$fixture/out.fifo" 2>&1 < /dev/null &
   stall_pid=$!
   set +m
-  for ((t = 0; t < 200; t++)); do
-    [[ -e "$st/loud-done" ]] && break
+  # The INT goes once the runner prints test-loud.sh's log: its cat, a child
+  # of the runner, is there, and with python3 the FIFO is full (fifo_full;
+  # the 1 MiB log fills it, and the cat stays until the output is read).
+  # stall_full tells whether the full pipe was confirmed. A wait that runs
+  # out is a failed setup, told apart from a failed stop (Codex review, PR
+  # #705).
+  stall_full=0
+  for ((t = 0; t < 400; t++)); do
+    cat_pid="$(pgrep -P "$stall_pid" -x cat 2>/dev/null | head -n 1 || true)"
+    if stall_is_ready && [[ -n "$cat_pid" ]]; then
+      if [[ "$have_python3" -eq 0 ]]; then
+        break
+      elif fifo_full "$fixture/out.fifo"; then
+        stall_full=1
+        break
+      fi
+    fi
     sleep 0.05
   done
-  sleep 1
+  if ! stall_is_ready || [[ -z "$cat_pid" ]] || [[ "$have_python3" -eq 1 && "$stall_full" -eq 0 ]]; then
+    rc="" out="" held_left="" left=""
+    stall_failed "setup: 20 s after the start, the runner was not printing test-loud.sh's log into a full pipe (or a file of \$stall_ready is missing)"
+  fi
   kill -INT "$stall_pid"
-  held_left=""
+  # The runner ends the print it was in (it kills that cat) before the output
+  # is read: a read that began first could let the cat write the log whole,
+  # and no print would be cut (Codex review, PR #705).
   for ((t = 0; t < 100; t++)); do
-    held_left="$(pgrep -f "^sleep 3005[.]$sleep_digits\$" 2>/dev/null | tr '\n' ' ' || true)"
+    kill -0 "$cat_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  held_left=""
+  for ((t = 0; t < stall_wait; t++)); do
+    held_left="$(pgrep -f "$stall_held_re" 2>/dev/null | tr '\n' ' ' || true)"
     [[ -n "${held_left// /}" ]] || break
     sleep 0.1
   done
@@ -290,6 +347,7 @@ stall_run() {
   { wait "$hold_pid" || true; } 2>/dev/null
   left="$(pgrep -f "$fixture/(rtmp|scripts/ci-run-suites)" 2>/dev/null | tr '\n' ' ' || true)"
   out="$(cat "$fixture/stall.out")"
+  stall_defaults
 }
 # stall_output_closed — every log group in out is closed, every
 # ::stop-commands:: mark resumed, and test-loud.sh's log is there whole
@@ -333,6 +391,183 @@ if [[ "$rc" -eq 130 && -z "${left// /}" ]] && stall_output_closed \
   ok "test passed: INT while the last log prints still ends the runner by the signal, with the log whole"
 else
   stall_failed "INT while the last log prints (want exit 130)"
+fi
+
+# 11) INT while the line of a suite that just started waits on an output that
+#     is not read (#700): no further suite starts, so the ones after it are
+#     shown as not run, and the runner ends by the signal. The FIFO is filled
+#     first by a writer of newlines only (wherever its writes and the
+#     runner's meet, the runner's lines stay whole). The runner starts once
+#     the pipe is full (fifo_full, python3), so its first line, written
+#     once test-held-sleep.sh started, blocks.
+gate="$(ci_gate command -v python3)"
+if [[ "$gate" == run ]]; then
+  reset_state
+  rm -rf "$fixture/start.fifo"
+  mkfifo "$fixture/start.fifo"
+  # shellcheck disable=SC2217 # the read end is held open and never read, on purpose
+  sleep "3009.$sleep_digits" < "$fixture/start.fifo" &
+  start_hold_pid=$!
+  head -c 1048576 /dev/zero | tr '\0' '\n' > "$fixture/start.fifo" &
+  start_fill_pid=$!
+  start_full=0
+  for ((t = 0; t < 200; t++)); do
+    if fifo_full "$fixture/start.fifo"; then
+      start_full=1
+      break
+    fi
+    sleep 0.05
+  done
+  set -m
+  FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs 3 test-held-sleep.sh test-never.sh test-ok-b.sh \
+    > "$fixture/start.fifo" 2>&1 < /dev/null &
+  start_pid=$!
+  set +m
+  for ((t = 0; t < 200; t++)); do
+    [[ -e "$st/held-up" ]] && break
+    sleep 0.05
+  done
+  sleep 1
+  kill -INT "$start_pid"
+  sleep 0.5
+  cat "$fixture/start.fifo" > "$fixture/start.out" &
+  start_drain_pid=$!
+  rc=0
+  { wait "$start_pid" || rc=$?; } 2>/dev/null
+  wait "$start_drain_pid" || true
+  wait "$start_fill_pid" || true
+  kill -KILL "$start_hold_pid" 2>/dev/null || true
+  { wait "$start_hold_pid" || true; } 2>/dev/null
+  out="$(grep -v '^$' "$fixture/start.out" || true)"
+  if [[ "$start_full" -eq 1 && "$rc" -eq 130 && ! -e "$st/ran-never" && ! -e "$st/ran-b" ]] \
+    && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
+    && grep -Fxq '[fail] test-never.sh: not run' <<< "$out" \
+    && grep -Fxq '[fail] test-ok-b.sh: not run' <<< "$out"; then
+    ok "test passed: INT while a starting suite's line waits on the output starts no further suite"
+  else
+    printf 'pipe full before the start: %s\n' "$start_full" >&2
+    case_failed "INT while a starting suite's line waits on the output (want exit 130, the rest not run)"
+  fi
+elif [[ "$gate" == fail ]]; then
+  fail "test failed: python3 is required on CI for the case of a starting suite's line"
+  exit 1
+else
+  warn "skipped the case of a starting suite's line: python3 not found"
+fi
+
+# 12) A signal after a log is printed and before its group closes (#702): the
+#     group still closes and workflow commands resume, written by the stop.
+#     A fake tail (print_log runs tail once the log's cat ended) sends the
+#     INT the first time, then answers as the real tail does.
+real_tail="$(command -v tail)"
+mkdir -p "$fixture/tailbin"
+printf '%s\n' '#!/bin/sh' \
+  'if [ -e "$FAKE_STATE/tail-cue" ] && [ ! -e "$FAKE_STATE/tail-fired" ]; then' \
+  '  : > "$FAKE_STATE/tail-fired"' \
+  '  i=0; while [ ! -s "$FAKE_STATE/runner.pid" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done' \
+  '  kill -INT "$(cat "$FAKE_STATE/runner.pid")"' \
+  'fi' \
+  "exec $(printf '%q' "$real_tail") \"\$@\"" > "$fixture/tailbin/tail"
+chmod +x "$fixture/tailbin/tail"
+reset_state
+: > "$st/tail-cue"
+set -m
+PATH="$fixture/tailbin:$PATH" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" test-ok-b.sh \
+  > "$fixture/tail.out" 2>&1 < /dev/null &
+tail_run_pid=$!
+set +m
+printf '%s\n' "$tail_run_pid" > "$st/runner.pid"
+rc=0
+{ wait "$tail_run_pid" || rc=$?; } 2>/dev/null
+out="$(cat "$fixture/tail.out")"
+tail_marks_open="$(sed -n 's/^::stop-commands::\(.*\)$/\1/p' <<< "$out" | sort)"
+tail_marks_closed="$(grep -E '^::ci-run-suites-[0-9]+::$' <<< "$out" | sed 's/^::\(.*\)::$/\1/' | sort || true)"
+if [[ "$rc" -eq 130 && -e "$st/tail-fired" && -n "$tail_marks_open" && "$tail_marks_open" == "$tail_marks_closed" ]] \
+  && [[ "$(grep -c '^::group::' <<< "$out")" -eq 1 && "$(grep -c '^::endgroup::$' <<< "$out")" -eq 1 ]] \
+  && [[ "$(group_of test-ok-b.sh)" == "b out" ]] \
+  && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped nothing' <<< "$out"; then
+  ok "test passed: a signal between a log's print and its group's close still closes the group and resumes workflow commands"
+else
+  case_failed "a signal before a printed log's group closes (want the group closed and the commands resumed)"
+fi
+
+# 13) A suite the stop cannot confirm stopped, while the output is not read
+#     (#701): kill_tree's warning waits until the suites are stopped, so the
+#     next suite is stopped all the same, and the warning comes after. Both
+#     suites ignore TERM, so the stop reaches kill_tree for each. A fake ps
+#     fails for test-deaf-1.sh's process only, by the pid it noted (kill_tree
+#     then cannot read the state of a process that is there, and warns after
+#     its 5 s wait), and is the real ps for the rest, so test-deaf-2.sh stops
+#     at once when reached. The fake reads no process list: ps can take
+#     longer than the wait's 250 rounds allow. The INT waits until both
+#     suites ignore TERM (the files they write after the trap).
+fake test-deaf-1.sh 'trap "" TERM; echo $$ > "$FAKE_STATE/deaf-1.pid"; exec sleep "3006.$FAKE_SLEEP"'
+fake test-deaf-2.sh 'trap "" TERM; : > "$FAKE_STATE/deaf-2-up"; exec sleep "3007.$FAKE_SLEEP"'
+real_ps="$(command -v ps)"
+mkdir -p "$fixture/psbin"
+printf '%s\n' '#!/bin/sh' \
+  'for arg in "$@"; do last=$arg; done' \
+  'deaf=""; read -r deaf < "$FAKE_STATE/deaf-1.pid" 2>/dev/null || true' \
+  '[ -n "$deaf" ] && [ "$last" = "$deaf" ] && exit 1' \
+  "exec $(printf '%q' "$real_ps") \"\$@\"" > "$fixture/psbin/ps"
+chmod +x "$fixture/psbin/ps"
+# The pipe must be full at the INT (stall_full, python3): with room left, the
+# warning would get written and the case would pass without the fix.
+gate="$(ci_gate command -v python3)"
+if [[ "$gate" == run ]]; then
+  stall_jobs=3 stall_path="$fixture/psbin:$PATH" stall_wait=600 stall_ready="loud-done deaf-1.pid deaf-2-up"
+  stall_held_re="^sleep 300[67][.]$sleep_digits\$"
+  stall_run test-deaf-1.sh test-deaf-2.sh test-loud.sh
+  deaf_warns="$(grep -Ec '^\[warn\] kill_tree: could not read the state of process [0-9]+; a child it starts now may be missed$' <<< "$out" || true)"
+  if [[ "$stall_full" -eq 1 && "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" && "$deaf_warns" -eq 1 ]] \
+    && stall_output_closed \
+    && grep -Eq '^::group::test-deaf-1\.sh: stopped by SIGINT \(exit 137\), [0-9]+s$' <<< "$out" \
+    && grep -Eq '^::group::test-deaf-2\.sh: stopped by SIGINT \(exit 137\), [0-9]+s$' <<< "$out"; then
+    ok "test passed: kill_tree's warning waits until the suites are stopped, so a stalled output does not keep a suite running"
+  else
+    stall_failed "kill_tree warns while the output is not read (want every suite stopped first)"
+  fi
+elif [[ "$gate" == fail ]]; then
+  fail "test failed: python3 is required on CI for the case of kill_tree's warning"
+  exit 1
+else
+  warn "skipped the case of kill_tree's warning: python3 not found"
+fi
+
+# 14) A runner started with stderr closed (Codex review, PR #705): the stop
+#     cannot keep stderr aside then, and must not end the runner before it
+#     sends TERM: the suite's trap runs, the suite not started is shown on
+#     stdout as not run, and the runner ends by the signal. Under bash 3.2
+#     (the bash32 job) fd 2 stays closed in the runner; bash 5 opens the
+#     script itself on fd 2, so the case passes there either way.
+reset_state
+set -m
+FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" test-trapper.sh test-never.sh \
+  > "$fixture/closed.out" 2>&- < /dev/null &
+closed_pid=$!
+set +m
+for ((t = 0; t < 200; t++)); do
+  [[ -e "$st/trapper-up" ]] && break
+  sleep 0.05
+done
+kill -INT "$closed_pid"
+rc=0
+{ wait "$closed_pid" || rc=$?; } 2>/dev/null
+left=""
+for ((t = 0; t < 50; t++)); do
+  left="$(pgrep -f "$sleep_match" 2>/dev/null | tr '\n' ' ' || true)"
+  [[ -n "${left// /}" ]] || break
+  sleep 0.1
+done
+out="$(cat "$fixture/closed.out")"
+if [[ "$rc" -eq 130 && -e "$st/trapped" && ! -e "$st/ran-never" && -z "${left// /}" ]] \
+  && grep -Eq '^::group::test-trapper\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
+  && grep -Fxq '[fail] test-never.sh: not run' <<< "$out"; then
+  ok "test passed: with stderr closed, INT still stops the suites by TERM first and ends the runner by the signal"
+else
+  printf 'left: %s\n' "${left:-none}" >&2
+  pkill -KILL -f "$sleep_match" 2>/dev/null || true
+  case_failed "INT to a runner with stderr closed (want the TERM trap run and exit 130)"
 fi
 
 ok "ci-run-suites tests passed"
