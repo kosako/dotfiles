@@ -622,7 +622,10 @@ pf_br_case() {
 pf_br_warn="[warn] brew prefix: 'brew --prefix' failed or printed nothing; the Homebrew install may be broken"
 pf_br_case "a prefix -> ok with it" 'printf "%s\n" /opt/fake-brew' \
   "[ok] brew prefix: /opt/fake-brew" ! "$pf_br_warn"
-pf_br_case "a failing brew --prefix -> warn" 'exit 1' "$pf_br_warn" ! "[ok] brew prefix:"
+# The failing brew prints a prefix too: the exit status alone must make the
+# warn, not an empty output (Codex review, PR #704).
+pf_br_case "a failing brew --prefix -> warn" 'printf "%s\n" /opt/fake-brew-failed; exit 1' \
+  "$pf_br_warn" ! "[ok] brew prefix:"
 pf_br_case "an empty prefix -> warn" 'exit 0' "$pf_br_warn" ! "[ok] brew prefix:"
 
 # Commands section (#259): every tool preflight checks is declared in the
