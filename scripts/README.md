@@ -290,6 +290,7 @@ catalog 外の前提(git / brew / node / npm / corepack)であること(catalog 
 corepack が PATH に無いとき、Node 26 の node なら install の案内つきの ok で warn を出さず、Node 24 と版を読めない node なら
 not found の warn、`corepackMode=enable` なら Node 26 でも install と `corepack enable` の案内つきの warn(fake の node と、
 node と corepack を除いた hermetic な PATH、#500)/
+Homebrew の節が、`brew --prefix` の出した prefix を ok で出し、失敗や空の出力は warn にして ok を出さないこと(fake の brew と同じ hermetic な PATH、#703)/
 git hook gates の deploy 4 本の readiness(完全な deploy は script ごとと武装と hooksPath が ok。hooksPath は `~/.gitconfig` に直接書いた形と、
 apply が配線する形(`~/.gitconfig` の `[include]` が読む `hooks.gitconfig` に書く。読むには `--includes` が要る、#196)の両方で確かめる。identity gate が欠けた旧 deploy は
 その script と「武装しない」の warn、script の path が directory でも不完全とする、#307 / #392)/ global の identity・hooksPath・excludesFile、usage-reader.json、herdr config の
