@@ -595,6 +595,36 @@ else
   pf_cp_preflight="$SCRIPT_DIR/preflight.sh"
 fi
 
+# Homebrew section (#703): a brew on PATH whose `brew --prefix` fails or
+# prints nothing is a warn, not an ok with an empty prefix. Same hermetic
+# PATH as the corepack cases, with a fake brew in a bin of its own.
+pf_br_bin="$fixture_home/brew-bin"
+mkdir -p "$pf_br_bin"
+ln -sf "$(command -v yq)" "$pf_br_bin/yq"
+ln -sf "$(command -v git)" "$pf_br_bin/git"
+# pf_br_case LABEL BREW_BODY EXPECT... [! ABSENT...] — one preflight run with
+# a fake brew whose script body is BREW_BODY.
+pf_br_case() {
+  local label="$1" out rc=0
+  printf '#!/bin/sh\n%s\n' "$2" > "$pf_br_bin/brew"
+  chmod +x "$pf_br_bin/brew"
+  shift 2
+  out="$(env -i PATH="$pf_br_bin:$pf_cp_sysbin" HOME="$pf_cp_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf '%s\n' "$out" >&2
+    miss "homebrew: $label: preflight must stay exit 0, exited $rc"
+  elif expect_report "$out" "$@"; then
+    pass "homebrew: $label"
+  else
+    miss "homebrew: $label"
+  fi
+}
+pf_br_warn="[warn] brew prefix: 'brew --prefix' failed or printed nothing; the Homebrew install may be broken"
+pf_br_case "a prefix -> ok with it" 'printf "%s\n" /opt/fake-brew' \
+  "[ok] brew prefix: /opt/fake-brew" ! "$pf_br_warn"
+pf_br_case "a failing brew --prefix -> warn" 'exit 1' "$pf_br_warn" ! "[ok] brew prefix:"
+pf_br_case "an empty prefix -> warn" 'exit 0' "$pf_br_warn" ! "[ok] brew prefix:"
+
 # Commands section (#259): every tool preflight checks is declared in the
 # software catalog (name / pkg / bin) or is one of the named prerequisites
 # outside it, so a tool dropped from the catalog (shfmt, #53) cannot keep

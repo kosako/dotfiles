@@ -377,7 +377,13 @@ done
 
 section "Homebrew"
 if command -v brew >/dev/null 2>&1; then
-  ok "brew prefix: $(brew --prefix)"
+  # The prefix is taken first: a substitution inside ok's argument would
+  # report a failed `brew --prefix` as ok (#703).
+  if brew_prefix="$(brew --prefix)" && [[ -n "$brew_prefix" ]]; then
+    ok "brew prefix: $brew_prefix"
+  else
+    warn "brew prefix: 'brew --prefix' failed or printed nothing; the Homebrew install may be broken"
+  fi
 else
   warn "brew unavailable"
 fi
