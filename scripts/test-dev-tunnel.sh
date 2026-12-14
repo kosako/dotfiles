@@ -138,13 +138,17 @@ cat >"$fakebin/ssh" <<'EOF'
 #!/usr/bin/env bash
 # The fake ssh of test-dev-tunnel.sh. FAKE_SSH_DIR keeps the master's state:
 # master (its pid), forwards (one -L spec per line), calls (every argv).
-# Flags in the same directory: connect_fail, no_socket_answer, probe_fail,
-# busy (binds in use, "127.0.0.1:PORT" or "[::1]:PORT"), apps (ports that
-# answer on the remote).
+# Flags in the same directory: connect_fail, probe_fail (a remote command
+# fails), no_socket_answer (the master's
+# socket is made but never answers), check_garbage (-O check fails with an
+# unknown message), exit_keeps_socket (-O exit answers but the socket
+# stays), cancel_refuse (binds whose cancel is refused, "127.0.0.1:PORT" or
+# "[::1]:PORT"), busy (binds in use, same form), apps (ports that answer on
+# the remote, for the fake nc).
 set -u
 f="$FAKE_SSH_DIR"
 printf '%s\n' "$*" >>"$f/calls"
-ctl="" op="" master=0 host="" specs=()
+ctl="" op="" master=0 specs=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -S) ctl="$2"; shift 2 ;;
@@ -154,11 +158,17 @@ while [[ $# -gt 0 ]]; do
     -M) master=1; shift ;;
     -f | -N | -T | -n) shift ;;
     -*) printf 'fake ssh: unexpected option %s\n' "$1" >&2; exit 254 ;;
-    *) host="$1"; shift; break ;;
+    *) break ;;
   esac
 done
+host="${1-}"
+shift || true
 alive() {
   [[ -f "$f/master" && -S "$ctl" ]]
+}
+dead_socket() {
+  printf 'Control socket connect(%s): %s\r\n' "$ctl" "$1" >&2
+  exit 255
 }
 if [[ "$master" -eq 1 ]]; then
   if [[ -f "$f/connect_fail" ]]; then
@@ -178,17 +188,18 @@ if [[ "$master" -eq 1 ]]; then
   : >"$f/forwards"
   exit 0
 fi
+[[ -e "$ctl" ]] || dead_socket "No such file or directory"
+if [[ -f "$f/check_garbage" ]]; then
+  printf 'command-line line 0: garbage\r\n' >&2
+  exit 255
+fi
+alive || dead_socket "Connection refused"
 case "$op" in
   check)
-    if alive; then
-      printf 'Master running (pid=%s)\r\n' "$(cat "$f/master")" >&2
-      exit 0
-    fi
-    printf 'Control socket connect(%s): No such file or directory\r\n' "$ctl" >&2
-    exit 255
+    printf 'Master running (pid=%s)\r\n' "$(cat "$f/master")" >&2
+    exit 0
     ;;
   forward)
-    alive || exit 255
     for spec in "${specs[@]}"; do
       if grep -Fxq "${spec%%:localhost:*}" "$f/busy" 2>/dev/null; then
         printf 'mux_client_forward: forwarding request failed: Port forwarding failed\r\n' >&2
@@ -200,9 +211,11 @@ case "$op" in
     exit 0
     ;;
   cancel)
-    alive || exit 255
     for spec in "${specs[@]}"; do
-      if grep -Fxq "$spec" "$f/forwards"; then
+      if grep -Fxq "${spec%%:localhost:*}" "$f/cancel_refuse" 2>/dev/null; then
+        printf 'mux_client_forward: forwarding request failed: Unable to cancel\r\n' >&2
+        printf 'muxclient: master cancel forward request failed\r\n' >&2
+      elif grep -Fxq "$spec" "$f/forwards"; then
         grep -Fxv "$spec" "$f/forwards" >"$f/forwards.new" || true
         mv "$f/forwards.new" "$f/forwards"
       else
@@ -213,31 +226,34 @@ case "$op" in
     exit 0
     ;;
   exit)
-    alive || exit 255
-    rm -f "$f/master" "$f/forwards" "$ctl"
+    rm -f "$f/master" "$f/forwards"
+    [[ -f "$f/exit_keeps_socket" ]] || rm -f "$ctl"
     printf 'Exit request sent.\r\n' >&2
     exit 0
     ;;
   "")
-    # A remote command through the master: dev-tunnel status's check.
-    alive || exit 255
+    # A remote command through the master (dev-tunnel status's check): run
+    # by a shell as the remote end would, with the fake nc first on PATH.
     [[ -f "$f/probe_fail" ]] && exit 255
-    ports="${1#*for p in }"
-    ports="${ports%%;*}"
-    for p in $ports; do
-      if grep -Fxq "$p" "$f/apps" 2>/dev/null; then
-        printf '%s up\n' "$p"
-      else
-        printf '%s down\n' "$p"
-      fi
-    done
-    exit 0
+    PATH="$FAKE_NC_DIR:/usr/bin:/bin" /bin/sh -c "$1"
+    exit
     ;;
 esac
 printf 'fake ssh: unexpected -O %s\n' "$op" >&2
 exit 254
 EOF
 chmod +x "$fakebin/ssh"
+ncbin="$base/ncbin"
+mkdir -p "$ncbin"
+cat >"$ncbin/nc" <<'EOF'
+#!/bin/sh
+# The fake nc on the "remote": only nc -z localhost PORT is expected; a port
+# listed in FAKE_SSH_DIR/apps answers.
+printf '%s\n' "$*" >>"$FAKE_SSH_DIR/nc-calls"
+[ "$#" -eq 3 ] && [ "$1" = -z ] && [ "$2" = localhost ] || exit 9
+grep -Fxq "$3" "$FAKE_SSH_DIR/apps" 2>/dev/null
+EOF
+chmod +x "$ncbin/nc"
 
 dt_home="$base/h"
 cfg="$dt_home/.config/dotfiles/dev-tunnel.local"
@@ -255,7 +271,7 @@ fresh() {
 # stderr, rc the exit code.
 dt_bin="$dt_on"
 dt() {
-  out="$(HOME="$dt_home" FAKE_SSH_DIR="$fake" FAKE_PY="$python3_bin" PATH="$fakebin:/usr/bin:/bin" "$dt_bin" "$@" 2>&1)" && rc=0 || rc=$?
+  out="$(HOME="$dt_home" FAKE_SSH_DIR="$fake" FAKE_PY="$python3_bin" FAKE_NC_DIR="$ncbin" PATH="$fakebin:/usr/bin:/bin" "$dt_bin" "$@" 2>&1)" && rc=0 || rc=$?
 }
 calls() {
   cat "$fake/calls" 2>/dev/null || true
@@ -366,6 +382,18 @@ if grep -v -- "-S $ctl " "$fake/calls" >/dev/null; then
 else
   pass "every ssh run goes through the dedicated control socket"
 fi
+# Only the master reads the SSH configuration; every other run has -F none
+# (no LocalForward of the configuration rides along) and ProxyCommand=false
+# (no connection of its own if the socket is gone).
+ctl_prefix="-F none -S $ctl -o ControlMaster=no -o ProxyCommand=false "
+if ! grep -Fq -- "-F none" <<<"$master_line" \
+  && ! grep -v '^-f -N -M ' "$fake/calls" | grep -Fv -- "$ctl_prefix" >/dev/null \
+  && ! grep -v '^-f -N -M ' "$fake/calls" | grep -v ' dev-tunnel$' >/dev/null; then
+  pass "every run but the master's has -F none and ProxyCommand=false and names no host"
+else
+  out="$(calls)"
+  failed "every run but the master's must have -F none, ProxyCommand=false and the fixed destination"
+fi
 if [[ "$(LC_ALL=C ls -ld "$state" | cut -c1-10)" == "drwx------" ]]; then
   pass "the state directory is private (0700)"
 else
@@ -375,7 +403,7 @@ fi
 dt up
 if [[ "$rc" -eq 0 ]] && [[ "$(masters_started)" -eq 1 ]] \
   && grep -Fq "already connected to mini (master pid 4001)" <<<"$out" \
-  && [[ "$(grep -c '^-S .* -O forward ' "$fake/calls")" -eq 6 ]]; then
+  && [[ "$(grep -c -- ' -O forward ' "$fake/calls")" -eq 6 ]]; then
   pass "a second up keeps the one connection and forwards nothing again"
 else
   failed "a second up must not start another master or forward again"
@@ -388,8 +416,10 @@ printf '3000\n' >"$fake/apps"
 dt status
 if [[ "$rc" -eq 0 ]] && grep -Fq "connection: up (master pid 4001)" <<<"$out" \
   && grep -Eq '^  3000  fixed +forwarded +responding$' <<<"$out" \
-  && grep -Eq '^  3001  fixed +forwarded +not responding$' <<<"$out"; then
-  pass "status shows each port's forward and whether the app answers on the remote"
+  && grep -Eq '^  3001  fixed +forwarded +not responding$' <<<"$out" \
+  && [[ "$(cat "$fake/nc-calls")" == $'-z localhost 3000\n-z localhost 3001\n-z localhost 5173' ]] \
+  && grep -Fq -- "${ctl_prefix}-o BatchMode=yes -T dev-tunnel sh -c " "$fake/calls"; then
+  pass "status shows each port's forward and whether the app answers on the remote (nc -z localhost there, through the master)"
 else
   failed "status must show the forward and the remote app separately"
 fi
@@ -459,7 +489,7 @@ section "dev-tunnel: down"
 dt add 4321
 dt down
 if [[ "$rc" -eq 0 ]] && grep -Fq "closed the dev-tunnel connection to mini" <<<"$out" \
-  && grep -Fq -- "-S $ctl -o ControlMaster=no -O exit mini" "$fake/calls" \
+  && grep -Fxq -- "${ctl_prefix}-O exit dev-tunnel" "$fake/calls" \
   && [[ ! -e "$ctl" && ! -e "$state/forwards" && ! -e "$fake/master" ]]; then
   pass "down asks its own master to exit and removes its state"
 else
@@ -559,15 +589,162 @@ fresh
 dt up
 printf 'garbage\n' >"$state/forwards"
 dt status
-if grep -Fq "ignoring $state/forwards" <<<"$out" && grep -Eq '^  3000  fixed +not forwarded' <<<"$out"; then
-  pass "a state file of another form is ignored"
+if [[ "$rc" -eq 1 ]] && [[ "$(grep -c "ignoring $state/forwards" <<<"$out")" -eq 1 ]] \
+  && grep -Fq "but its state is missing or from another connection" <<<"$out"; then
+  pass "a state file of another form is ignored, and status says the connection's state is not known"
 else
-  failed "a state file of another form must be ignored"
+  failed "a state file of another form must be ignored (reported once) and status must say the state is not known"
 fi
+
+# 12) The state is another master's (its pid differs): up and add refuse
+#     (the host and forwards of this master are not known), down still
+#     closes it.
+fresh
+dt up
+sed 's/^master .*/master 9999/' "$state/forwards" >"$base/other-state"
+cp "$base/other-state" "$state/forwards"
+dt up
+up_rc="$rc"
+up_out="$out"
+dt add 4321
+add_rc="$rc"
+add_out="$out"
+dt down
+if [[ "$up_rc" -eq 1 && "$add_rc" -eq 1 && "$rc" -eq 0 ]] \
+  && grep -Fq "state is missing or from another connection; run dev-tunnel down, then dev-tunnel up" <<<"$up_out" \
+  && grep -Fq "state is missing or from another connection" <<<"$add_out" \
+  && [[ "$(fwd_lines 4321)" -eq 0 && "$(masters_started)" -eq 1 && ! -e "$ctl" ]]; then
+  pass "a state of another master stops up and add; down closes the connection"
+else
+  out="$up_out"$'\n'"$add_out"$'\n'"$out"
+  failed "a state of another master must stop up and add, and down must still close it"
+fi
+
+# 13) A check that fails for another reason than "no master" removes nothing:
+#     the master may be alive.
+fresh
+dt up
+: >"$fake/check_garbage"
+dt up
+up_rc="$rc"
+up_out="$out"
+dt down
+down_rc="$rc"
+down_out="$out"
+dt status
+if [[ "$up_rc" -eq 1 && "$down_rc" -eq 1 && "$rc" -eq 1 ]] \
+  && grep -Fq "could not check the dev-tunnel connection: ssh -O check failed" <<<"$up_out" \
+  && grep -Fq "could not check the dev-tunnel connection" <<<"$down_out" \
+  && grep -Fq "connection: unknown (ssh -O check failed" <<<"$out" \
+  && [[ -S "$ctl" && -e "$state/forwards" && "$(masters_started)" -eq 1 ]]; then
+  pass "a check that fails for another reason removes neither the socket nor the state"
+else
+  out="$up_out"$'\n'"$down_out"$'\n'"$out"
+  failed "an unknown check failure must leave the socket and the state"
+fi
+rm -f "$fake/check_garbage"
+
+# 14) down whose master answers but leaves its socket is not a success.
+: >"$fake/exit_keeps_socket"
+dt down
+if [[ "$rc" -eq 1 ]] && grep -Fq "its control socket is still there" <<<"$out" && [[ -e "$state/forwards" ]]; then
+  pass "down reports a socket that stayed after the exit request and keeps the state"
+else
+  failed "down must fail when the socket stays after the exit request"
+fi
+rm -f "$fake/exit_keeps_socket"
+
+# 15) Pending: a half that could not be cancelled leaves the port pending,
+#     never forwarded; remove clears it once the cancel goes through.
+fresh
+printf '[::1]:3001\n' >"$fake/busy"
+printf '127.0.0.1:3001\n' >"$fake/cancel_refuse"
+dt up
+up_rc="$rc"
+up_out="$out"
+dt status
+if [[ "$up_rc" -eq 1 ]] && grep -Fq "its 127.0.0.1 half could not be cancelled" <<<"$up_out" \
+  && grep -Fq "run  dev-tunnel remove 3001" <<<"$up_out" && grep -Fxq "pending 3001" "$state/forwards" \
+  && grep -Eq '^  3001  fixed +pending +-$' <<<"$out" && grep -Fq "pending: cut short" <<<"$out"; then
+  pass "a forward whose first half could not be undone is pending, not forwarded"
+else
+  out="$up_out"$'\n'"$out"
+  failed "a half left bound must leave the port pending"
+fi
+rm -f "$fake/busy"
+dt remove 3001
+if [[ "$rc" -eq 1 ]] && grep -Fq "it stays pending: run  dev-tunnel remove 3001  again" <<<"$out" && grep -Fxq "pending 3001" "$state/forwards"; then
+  pass "remove whose cancel is refused keeps the port pending (exit 1)"
+else
+  failed "a refused cancel must keep the port pending"
+fi
+rm -f "$fake/cancel_refuse"
+dt remove 3001
+if [[ "$rc" -eq 0 ]] && ! grep -Fq " 3001" "$state/forwards" && [[ "$(fwd_lines 3001)" -eq 0 ]]; then
+  pass "remove clears a pending port once the cancel goes through"
+else
+  failed "remove must clear a pending port"
+fi
+# A remove cut short after one half: the port stays pending, add forwards
+# it again (the half still bound is accepted again), and remove then works.
+dt add 4321
+printf '[::1]:4321\n' >"$fake/cancel_refuse"
+dt remove 4321
+remove_rc="$rc"
+dt status
+status_out="$out"
+dt add 4321
+if [[ "$remove_rc" -eq 1 ]] && grep -Eq '^  4321  temporary +pending ' <<<"$status_out" \
+  && [[ "$rc" -eq 0 && "$(fwd_lines 4321)" -eq 2 ]] && grep -Fxq "temp 4321" "$state/forwards"; then
+  pass "a port left pending by a partial remove is forwarded again by add"
+else
+  out="$status_out"$'\n'"$out"
+  failed "add must forward a pending port again"
+fi
+rm -f "$fake/cancel_refuse"
+
+# 16) Symlinks in the state directory are not followed.
+fresh
+dt up
+"$python3_bin" -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$base/other.sock"
+mv "$ctl" "$base/ctl.real"
+ln -s "$base/other.sock" "$ctl"
+dt status
+status_rc="$rc"
+status_out="$out"
+dt down
+if [[ "$status_rc" -eq 1 && "$rc" -eq 1 ]] && grep -Fq "is a symlink, not dev-tunnel's socket" <<<"$status_out" \
+  && ! grep -Fq -- "-O exit" "$fake/calls"; then
+  pass "a symlinked control socket is not used: status says unknown and down sends no exit"
+else
+  out="$status_out"$'\n'"$out"
+  failed "a symlinked control socket must not be used"
+fi
+rm -f "$ctl"
+mv "$base/ctl.real" "$ctl"
+cp "$state/forwards" "$base/forwards.real"
+rm -f "$state/forwards"
+ln -s "$base/forwards.real" "$state/forwards"
+dt status
+if grep -Fq "ignoring $state/forwards" <<<"$out"; then
+  pass "a symlinked state file is ignored"
+else
+  failed "a symlinked state file must be ignored"
+fi
+fresh
+mkdir -p "$base/elsewhere" "$dt_home/.local/state/dotfiles"
+ln -s "$base/elsewhere" "$state"
+dt up
+if [[ "$rc" -eq 1 ]] && grep -Fq "must be a directory of this user, not a symlink" <<<"$out" && [[ "$(masters_started)" -eq 0 ]]; then
+  pass "a symlinked state directory is refused before ssh connects"
+else
+  failed "a symlinked state directory must be refused"
+fi
+rm -f "$state"
 
 section "dev-tunnel: policy, lock, paths, usage"
 
-# 12) allowNetworkTunnels=false: up and add connect nothing; status and down
+# 17) allowNetworkTunnels=false: up and add connect nothing; status and down
 #     still work.
 fresh
 dt_bin="$dt_off"
@@ -590,29 +767,37 @@ else
 fi
 dt_bin="$dt_on"
 
-# 13) The lock: a live holder stops the command; a dead one is taken over.
+# 18) The lock: an flock held by another process stops the command; once
+#     that process is gone, the next run takes it, and it is free again when
+#     the run ends.
 fresh
 mkdir -p "$state"
 chmod 700 "$state"
-sleep 30 &
+perl -e 'use Fcntl qw(:flock); open(my $fh, ">>", $ARGV[0]) or die; flock($fh, LOCK_EX) or die; $| = 1; print "locked\n"; sleep 30' \
+  "$state/lock" >"$base/holder.out" &
 holder=$!
-ln -s "$holder" "$state/lock"
+for _ in $(seq 1 100); do
+  grep -Fxq locked "$base/holder.out" 2>/dev/null && break
+  sleep 0.1
+done
 dt up
-if [[ "$rc" -eq 1 ]] && grep -Fq "another dev-tunnel (pid $holder) is running" <<<"$out" && [[ "$(masters_started)" -eq 0 ]]; then
-  pass "a running dev-tunnel holds the lock"
+if [[ "$rc" -eq 1 ]] && grep -Fq "another dev-tunnel is running" <<<"$out" && [[ "$(masters_started)" -eq 0 ]]; then
+  pass "a running dev-tunnel (an flock on the lock) stops up"
 else
-  failed "a live lock must stop up"
+  failed "a held lock must stop up"
 fi
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 dt up
-if [[ "$rc" -eq 0 ]] && [[ "$(masters_started)" -eq 1 ]] && [[ ! -e "$state/lock" && ! -L "$state/lock" ]]; then
-  pass "a lock whose holder is gone is taken over and released"
+if [[ "$rc" -eq 0 ]] && [[ "$(masters_started)" -eq 1 ]] \
+  && perl -e 'use Fcntl qw(:flock); open(my $fh, ">>", $ARGV[0]) or exit 2; flock($fh, LOCK_EX | LOCK_NB) or exit 1' "$state/lock"; then
+  pass "the lock of a process that is gone is taken, and free again when the run ends"
 else
-  failed "a stale lock must be taken over, and the lock released at the end"
+  failed "the lock must be taken once its holder is gone, and released at the end"
 fi
 
-# 14) A control socket path longer than a unix socket can hold.
+# 19) A control socket path longer than a unix socket can hold, counted in
+#     bytes: a home whose name is short in characters but long in UTF-8.
 fresh
 long_home="$base/$(printf 'x%.0s' $(seq 1 60))"
 mkdir -p "$long_home/.config/dotfiles"
@@ -623,8 +808,18 @@ if [[ "$rc" -eq 1 ]] && grep -Fq "the control socket path is too long" <<<"$out"
 else
   failed "a control socket path over the limit must be refused"
 fi
+utf8_locale="$(locale -a 2>/dev/null | grep -i -m 1 -E '^(c|en_us)\.utf-?8$' || true)"
+wide_home="$base/$(printf '\343\201\202%.0s' $(seq 1 15))"
+mkdir -p "$wide_home/.config/dotfiles"
+cp "$cfg" "$wide_home/.config/dotfiles/dev-tunnel.local"
+out="$(LC_ALL="${utf8_locale:-C}" HOME="$wide_home" FAKE_SSH_DIR="$fake" FAKE_PY="$python3_bin" PATH="$fakebin:/usr/bin:/bin" "$dt_on" up 2>&1)" && rc=0 || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -Fq "the control socket path is too long" <<<"$out" && grep -Fq "bytes" <<<"$out" && [[ -z "$(calls)" ]]; then
+  pass "the socket path limit counts bytes (a UTF-8 home within 86 characters is still refused)"
+else
+  failed "the socket path limit must count bytes, not characters"
+fi
 
-# 15) Usage.
+# 20) Usage.
 dt
 usage_rc="$rc"
 dt up extra

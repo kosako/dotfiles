@@ -47,9 +47,10 @@ dev-tunnel down          # dev-tunnel の接続だけを閉じる
 
 - `up` をもう一度実行しても、接続は増えない。すでに転送しているポートはそのままで、まだのポートだけを足す。
 - `add` は接続しているときだけ使える。接続が無ければ、先に `up` を求める。`down` してから `up` し直すと、一時のポートは消える。
-- `remove` で外せるのは一時のポートだけ。固定のポートは `down` まで残る。
+- `remove` で外せるのは一時のポートと、`pending` のポートだけ。固定のポートは `down` まで残る。
 - `status` は、転送の有無(FORWARD)と、相手の Mac でそのポートにアプリが応答するか(APP)を分けて出す。転送していても、
-  アプリが止まっていれば `not responding` になる。
+  アプリが止まっていれば `not responding` になる。転送か解除の途中で止まったポートは `pending` と出る。
+  `remove` で消すか、`add`(固定のポートは `up`)で転送し直す。
 
 ```text
 host: mini
@@ -70,6 +71,9 @@ connection: up (master pid 41797)
   制御ソケットを持ち、ポートの追加と取り消しはそのソケットを通して行う(`ssh -O forward` / `-O cancel`)。
   `down` は、このソケットに終了を頼むだけ(`ssh -O exit`)。ほかの SSH の session は、別の接続と別の制御ソケットを
   使うので、`up`、`remove`、`down` の影響を受けない。
+- SSH の設定を読むのは master の起動だけ(alias を解決するため)。制御とアプリの確認の ssh は `-F none` で起動する。
+  設定を読むと、alias の `LocalForward` まで master に頼んでしまうため(2026-12-14 に実測)。同じ ssh に
+  `ProxyCommand=false` を付け、ソケットが使えないときに自分で新しい接続を作らないようにする。
 - master は `-f -N -M` で起動する。SSH の設定にある `LocalForward` などは引き継がず(`ClearAllForwardings=yes`)、
   session も開かない。`ServerAliveInterval=15` と `ServerAliveCountMax=3` で、相手が約 45 秒応答しなければ master は
   終わる。ネットワークが切れたときや Mac がスリープしたときは、`status` が `down` と出し、`up` を求める。
@@ -79,14 +83,24 @@ connection: up (master pid 41797)
   待ち受けるアプリにも届く(2026-12-14 に macOS の sshd で実測)。どちらの側もループバックの外には出ない。
 - ssh には、master が持つ転送の一覧を返す command が無い(`-O channels` にも listener は出ない。2026-12-14 に
   OpenSSH 10.5 で実測)。そのため、固定と一時のポートは `forwards` に記録し、master の pid と結びつける。別の pid の
-  master の記録は使わない。
-- 制御ソケットの path は 86 文字まで。unix socket の path の上限(macOS で 103 byte)から、ssh が作成中に足す
-  17 文字を引いた値で、home が長すぎる環境では起動の前に止める。
+  master の記録は使わない。動いている master の pid と記録が合わないときは、接続先と転送が分からないので、`up`、
+  `add`、`remove` は止まり、`down` してから `up` するよう案内する。
+- 転送も解除も、ssh に頼む前に state に `pending` と書き、両方の半分を ssh が確かめたときだけ `fixed` / `temp` に
+  進めるか、消す。ssh は master が拒んだ取り消しでも 0 で終わることがあるので、取り消しの結果は文言でも見る。
+  途中で止まっても、転送できたと誤って数えることはない。
+- 制御ソケットの path は 86 byte まで。unix socket の path の上限(macOS で 103 byte)から、ssh が作成中に足す
+  17 文字を引いた値で、home が長すぎる環境では起動の前に止める。UTF-8 の名前は文字数より多くの byte を使うので、
+  byte で数える。
 - 前の master が残したソケット(強制終了や再起動の後)は、`up` が起動の前に消す。残っていると、ssh は制御ソケットを
-  作らずに接続を続け、dev-tunnel から制御できない接続ができるため(実測)。
-- `up`、`add`、`remove`、`down` は同時に 1 つだけ動く(`lock`)。持ち主の process がいない lock は引き継ぐ。
+  作らずに接続を続け、dev-tunnel から制御できない接続ができるため(実測)。消すのは、ソケットが無いか、ssh が
+  `Connection refused` と答えて master がいないと分かったときだけ。それ以外の理由で確かめられないときは、生きた
+  master を制御できなくしないよう、何も消さずに止まる。`down` も、終了を頼んだ後にソケットが残れば失敗にする。
+- `up`、`add`、`remove`、`down` は同時に 1 つだけ動く。lock は `lock` の file の flock で、process が終わると外れるので、
+  古い lock を片付ける手順は無い。ssh はすべて lock の descriptor を閉じて起動し、master は lock を持たない。
+- `ctl`、`forwards`、`lock` の symlink と、自分のものでない state の directory は受け付けない。state は新しい file に
+  書いてから置き換える。
 - `status` の APP 列は、master を通して相手の Mac で `nc -z localhost <port>` を実行して決める。10 秒で区切り
-  (perl の alarm)、確かめられなければ `unknown` と出す。
+  (perl の alarm)、確かめられなければ `unknown` と出す。perl は lock にも使う(macOS と Linux に標準で入っている)。
 - `allowNetworkTunnels` が false の profile では、`up` と `add` は接続しない(値は render のときに埋め込む)。`status`、
   `remove`、`down` は見るか閉じるだけなので動く。apply、shell の起動、doctor は接続しない。
 
