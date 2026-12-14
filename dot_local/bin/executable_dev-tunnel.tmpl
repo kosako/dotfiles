@@ -1,0 +1,693 @@
+#!/bin/bash
+# Managed by chezmoi from kosako/dotfiles (dev-tunnel module, #706).
+#
+# dev-tunnel: forward the development servers of another Mac, reached over
+# SSH (for example through Tailscale), to the same localhost ports here, so
+# a URL such as http://localhost:5173 that an agent prints over there opens
+# in this Mac's browser unchanged. No app's bind address or OAuth callback
+# has to change, and nothing is published beyond the two Macs.
+#
+#   dev-tunnel up             connect and forward the fixed ports
+#   dev-tunnel add PORT...    forward PORT for this connection only
+#   dev-tunnel remove PORT... stop forwarding a temporary PORT
+#   dev-tunnel status         the connection and each port
+#   dev-tunnel down           close the dev-tunnel connection
+#
+# - The configuration is ~/.config/dotfiles/dev-tunnel.local (not managed,
+#   one per Mac): "host <ssh alias>" and "ports <port> ...". The alias, its
+#   HostName and user live in ~/.ssh/config.local (docs/ssh.md).
+# - One SSH connection of its own carries every forward: a master started
+#   with a control socket in ~/.local/state/dotfiles/dev-tunnel/ (0700), and
+#   each port added and cancelled through that socket (ssh -O). Other SSH
+#   sessions to the same host use their own connections and control paths,
+#   so up, remove and down never touch them.
+# - Each port listens on this Mac's loopback only, 127.0.0.1 and ::1 both
+#   (a browser may try either for "localhost"), and goes to "localhost" on
+#   the remote end, so the remote sshd reaches an app on 127.0.0.1 or ::1.
+#   A port counts as forwarded only when both binds succeeded.
+# - ssh has no command that lists the forwards of a master, so the fixed
+#   and temporary ports are kept in a state file next to the socket, tied to
+#   the master's pid: a new connection starts with no temporary port.
+# - Nothing connects unless allowNetworkTunnels is true for the profile
+#   (rendered below); status, remove and down still work, as they only look
+#   or close. Installing, a shell start and doctor never connect.
+# See docs/dev-tunnel.md.
+set -u
+{{ template "require-profile" . -}}
+{{ $caps := index .profiles .profile "capabilities" -}}
+allow_tunnels={{ if $caps.allowNetworkTunnels }}true{{ else }}false{{ end }}
+
+config="$HOME/.config/dotfiles/dev-tunnel.local"
+state_dir="$HOME/.local/state/dotfiles/dev-tunnel"
+ctl="$state_dir/ctl"
+forwards_file="$state_dir/forwards"
+lock="$state_dir/lock"
+# A unix socket path holds at most 103 bytes on macOS (104 with the NUL), and
+# ssh first creates the master's socket under the path plus 17 characters
+# (".<16 random>") before renaming it.
+ctl_max=86
+port_re='^[1-9][0-9]{0,4}$'
+host_re='^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$'
+pid_re='^[1-9][0-9]{0,9}$'
+
+usage() {
+  cat <<'EOF'
+usage: dev-tunnel <command> [PORT...]
+  up              connect and forward the fixed ports of the configuration
+  add PORT...     forward PORT for this connection only (temporary)
+  remove PORT...  stop forwarding a temporary PORT
+  status          show the connection and each port
+  down            close the dev-tunnel connection (other SSH sessions stay)
+configuration: ~/.config/dotfiles/dev-tunnel.local ("host <ssh alias>",
+"ports <port> ..."). See docs/dev-tunnel.md in the dotfiles repo.
+exit: 0 done / 1 failed or not connected / 2 usage or configuration
+EOF
+}
+
+err() {
+  printf 'dev-tunnel: %s\n' "$*" >&2
+}
+
+# visible TEXT — TEXT with control characters shown as "?", for text this
+# script did not write (an argument, a line of the configuration, ssh's
+# messages).
+visible() {
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037\177' '?'
+}
+
+# in_list NEEDLE [ITEM...] — whether NEEDLE is one of the ITEMs.
+in_list() {
+  local needle="$1" item
+  shift
+  for item in "$@"; do
+    [[ "$item" == "$needle" ]] && return 0
+  done
+  return 1
+}
+
+# port_ok WORD — a port: 1-65535, decimal, no leading zero.
+port_ok() {
+  [[ "$1" =~ $port_re ]] && (($1 <= 65535))
+}
+
+held=0
+tmp_state=""
+cleanup() {
+  [[ -n "$tmp_state" ]] && rm -f "$tmp_state"
+  if [[ "$held" -eq 1 ]]; then
+    rm -f "$lock"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---- configuration
+
+cfg_host=""
+cfg_ports=()
+# load_config — read the configuration into cfg_host and cfg_ports. Lines are
+# "host <alias>" (once) and "ports <port> ..." (any number); a line starting
+# with "#" is a comment. Anything else is refused with the line's number,
+# and nothing in the file is ever run.
+load_config() {
+  local line n=0 key rest extra word
+  if [[ ! -e "$config" && ! -L "$config" ]]; then
+    err "not configured: $config is absent"
+    err "write \"host <ssh alias>\" and \"ports <port> ...\" there (docs/dev-tunnel.md)"
+    return 2
+  fi
+  if [[ -L "$config" || ! -f "$config" || ! -r "$config" ]]; then
+    err "$config must be a readable regular file (not a symlink)"
+    return 2
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    line="${line//$'\t'/ }"
+    if [[ "$line" == *[[:cntrl:]]* ]]; then
+      err "$config line $n: a control character"
+      return 2
+    fi
+    read -r key rest <<<"$line"
+    [[ -z "$key" || "$key" == \#* ]] && continue
+    case "$key" in
+      host)
+        read -r word extra <<<"$rest"
+        if [[ -n "$cfg_host" ]]; then
+          err "$config line $n: host is given twice"
+          return 2
+        fi
+        if [[ -z "$word" || -n "$extra" || ! "$word" =~ $host_re ]]; then
+          err "$config line $n: host must be one SSH alias (letters, digits, \".\", \"_\", \"-\"): $(visible "$rest")"
+          return 2
+        fi
+        cfg_host="$word"
+        ;;
+      ports)
+        set -f
+        for word in $rest; do
+          if ! port_ok "$word"; then
+            set +f
+            err "$config line $n: not a port (1-65535): $(visible "$word")"
+            return 2
+          fi
+          if in_list "$word" ${cfg_ports[@]+"${cfg_ports[@]}"}; then
+            set +f
+            err "$config line $n: port $word is listed twice"
+            return 2
+          fi
+          cfg_ports+=("$word")
+        done
+        set +f
+        ;;
+      *)
+        err "$config line $n: unknown key: $(visible "$key") (host / ports)"
+        return 2
+        ;;
+    esac
+  done <"$config"
+  if [[ -z "$cfg_host" ]]; then
+    err "$config has no \"host <ssh alias>\" line"
+    return 2
+  fi
+}
+
+# ports_from_args PORT... — validate the command line's ports into arg_ports
+# (decimal, no repeats). Nothing is done when one is not a port.
+arg_ports=()
+ports_from_args() {
+  local word
+  if [[ $# -eq 0 ]]; then
+    err "give at least one port (1-65535)"
+    return 2
+  fi
+  for word in "$@"; do
+    if ! port_ok "$word"; then
+      err "not a port (1-65535): $(visible "$word")"
+      return 2
+    fi
+    in_list "$word" ${arg_ports[@]+"${arg_ports[@]}"} || arg_ports+=("$word")
+  done
+}
+
+# ---- state
+
+# ensure_state_dir — the 0700 directory of the socket, the state and the
+# lock, created when missing and refused when it is a symlink or not ours.
+ensure_state_dir() {
+  if [[ ! -e "$state_dir" ]]; then
+    (umask 077 && mkdir -p "$state_dir") || {
+      err "could not create $state_dir"
+      return 1
+    }
+  fi
+  if [[ -L "$state_dir" || ! -d "$state_dir" || ! -O "$state_dir" ]]; then
+    err "$state_dir must be a directory of this user, not a symlink"
+    return 1
+  fi
+  chmod 700 "$state_dir" || {
+    err "could not make $state_dir private (0700)"
+    return 1
+  }
+  if [[ ${#ctl} -gt $ctl_max ]]; then
+    err "the control socket path is too long for a unix socket (${#ctl} > $ctl_max characters): $ctl"
+    return 1
+  fi
+}
+
+# take_lock — one up / add / remove / down at a time. The lock is a symlink
+# whose target is the holder's pid (made in one step); a lock whose holder
+# is gone is taken over.
+take_lock() {
+  local holder
+  if ln -s "$$" "$lock" 2>/dev/null; then
+    held=1
+    return 0
+  fi
+  holder="$(readlink "$lock" 2>/dev/null)" || holder=""
+  if [[ "$holder" =~ $pid_re ]] && kill -0 "$holder" 2>/dev/null; then
+    err "another dev-tunnel (pid $holder) is running; try again when it has finished"
+    return 1
+  fi
+  rm -f "$lock"
+  if ln -s "$$" "$lock" 2>/dev/null; then
+    held=1
+    return 0
+  fi
+  err "could not take the lock $lock"
+  return 1
+}
+
+st_host=""
+st_pid=""
+st_fixed=()
+st_temp=()
+state_warned=0
+# read_state — the state file into st_*. A file of any other form is
+# ignored (reported once): it only describes the connection, and status
+# then shows what the configuration says.
+read_state() {
+  local key value line ok=1
+  st_host=""
+  st_pid=""
+  st_fixed=()
+  st_temp=()
+  [[ -e "$forwards_file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" != *" "* ]]; then
+      ok=0
+      continue
+    fi
+    key="${line%% *}"
+    value="${line#* }"
+    case "$key" in
+      host) [[ "$value" =~ $host_re ]] && st_host="$value" || ok=0 ;;
+      master) [[ "$value" =~ $pid_re ]] && st_pid="$value" || ok=0 ;;
+      fixed) port_ok "$value" && st_fixed+=("$value") || ok=0 ;;
+      temp) port_ok "$value" && st_temp+=("$value") || ok=0 ;;
+      *) ok=0 ;;
+    esac
+  done <"$forwards_file"
+  if [[ "$ok" -ne 1 || -z "$st_host" || -z "$st_pid" ]]; then
+    [[ "$state_warned" -eq 1 ]] || err "ignoring $forwards_file: not in the form dev-tunnel writes"
+    state_warned=1
+    st_host=""
+    st_pid=""
+    st_fixed=()
+    st_temp=()
+  fi
+}
+
+# write_state — st_* to the state file (a new file renamed over the old).
+write_state() {
+  local p
+  tmp_state="$forwards_file.tmp.$$"
+  if ! {
+    printf 'host %s\n' "$st_host"
+    printf 'master %s\n' "$st_pid"
+    for p in ${st_fixed[@]+"${st_fixed[@]}"}; do
+      printf 'fixed %s\n' "$p"
+    done
+    for p in ${st_temp[@]+"${st_temp[@]}"}; do
+      printf 'temp %s\n' "$p"
+    done
+  } >"$tmp_state" || ! mv -f "$tmp_state" "$forwards_file"; then
+    err "could not write $forwards_file; status may not show this change"
+    return 1
+  fi
+  tmp_state=""
+}
+
+# drop_port PORT — PORT out of st_fixed and st_temp.
+drop_port() {
+  local p kept=()
+  for p in ${st_fixed[@]+"${st_fixed[@]}"}; do
+    [[ "$p" == "$1" ]] || kept+=("$p")
+  done
+  st_fixed=(${kept[@]+"${kept[@]}"})
+  kept=()
+  for p in ${st_temp[@]+"${st_temp[@]}"}; do
+    [[ "$p" == "$1" ]] || kept+=("$p")
+  done
+  st_temp=(${kept[@]+"${kept[@]}"})
+}
+
+# ---- ssh
+
+# ctl_ssh HOST ARG... — ssh to the dedicated master through its socket.
+ctl_ssh() {
+  local host="$1"
+  shift
+  ssh -S "$ctl" -o ControlMaster=no "$@" "$host"
+}
+
+master_pid=""
+# master_running HOST — whether the dedicated master answers; sets
+# master_pid from "Master running (pid=N)".
+master_running() {
+  local out
+  master_pid=""
+  [[ -S "$ctl" ]] || return 1
+  out="$(ctl_ssh "$1" -O check 2>&1 </dev/null)" || return 1
+  out="${out##*pid=}"
+  out="${out%%)*}"
+  [[ "$out" =~ $pid_re ]] || return 1
+  master_pid="$out"
+}
+
+# start_master HOST — a master of its own: in the background once
+# authenticated, no session, no forward from the SSH configuration (each
+# port is added through the socket), and gone within about 45 seconds of the
+# remote no longer answering, so a lost network shows as "down".
+start_master() {
+  ssh -f -N -M -S "$ctl" \
+    -o ControlPersist=no \
+    -o ClearAllForwardings=yes \
+    -o ExitOnForwardFailure=yes \
+    -o GatewayPorts=no \
+    -o RemoteCommand=none \
+    -o RequestTTY=no \
+    -o PermitLocalCommand=no \
+    -o ForwardAgent=no \
+    -o ForwardX11=no \
+    -o ConnectTimeout=15 \
+    -o ServerAliveInterval=15 \
+    -o ServerAliveCountMax=3 \
+    "$1"
+}
+
+fwd_reason=""
+# forward_port HOST PORT — 127.0.0.1:PORT and [::1]:PORT here to
+# localhost:PORT there. Both or neither: when the second bind fails, the
+# first is cancelled. Sets fwd_reason on failure.
+forward_port() {
+  local host="$1" p="$2" out bind shown
+  fwd_reason=""
+  for bind in "127.0.0.1" "[::1]"; do
+    if ! out="$(ctl_ssh "$host" -O forward -L "$bind:$p:localhost:$p" 2>&1 </dev/null)"; then
+      if [[ "$out" == *"Port forwarding failed"* ]]; then
+        shown="${bind#\[}"
+        shown="${shown%\]}"
+        fwd_reason="port $p is in use here on $shown: see what listens with  lsof -nP -iTCP:$p -sTCP:LISTEN  and stop it, or choose another port"
+      else
+        fwd_reason="ssh refused the forward: $(visible "$out")"
+      fi
+      if [[ "$bind" == "[::1]" ]]; then
+        ctl_ssh "$host" -O cancel -L "127.0.0.1:$p:localhost:$p" </dev/null >/dev/null 2>&1
+      fi
+      return 1
+    fi
+  done
+}
+
+# cancel_port HOST PORT — both binds of PORT. ssh exits 0 even when the
+# master refuses a cancel, so its message is read: a forward that is already
+# gone is not a failure.
+cancel_port() {
+  local host="$1" p="$2" out bind failed=0
+  for bind in "127.0.0.1" "[::1]"; do
+    out="$(ctl_ssh "$host" -O cancel -L "$bind:$p:localhost:$p" 2>&1 </dev/null)" || failed=1
+    if [[ "$out" == *"failed"* && "$out" != *"not forwarded"* ]]; then
+      failed=1
+    fi
+  done
+  if [[ "$failed" -ne 0 ]]; then
+    fwd_reason="ssh could not cancel the forward: $(visible "$out")"
+    return 1
+  fi
+}
+
+# ---- commands
+
+refuse_unless_allowed() {
+  if [[ "$allow_tunnels" != true ]]; then
+    err "not connecting: allowNetworkTunnels is false for this profile (.chezmoidata/profiles.yaml)"
+    return 1
+  fi
+}
+
+# adopt_master HOST — read the state of the running master. State left by
+# an earlier master (another pid) describes no forward of this one.
+adopt_master() {
+  read_state
+  if [[ "$st_pid" != "$master_pid" ]]; then
+    st_host="$1"
+    st_pid="$master_pid"
+    st_fixed=()
+    st_temp=()
+  fi
+}
+
+cmd_up() {
+  local p failed=0
+  load_config || return
+  refuse_unless_allowed || return 1
+  command -v ssh >/dev/null 2>&1 || {
+    err "ssh is not on PATH"
+    return 1
+  }
+  ensure_state_dir || return 1
+  take_lock || return 1
+  if master_running "$cfg_host"; then
+    adopt_master "$cfg_host"
+    if [[ "$st_host" != "$cfg_host" ]]; then
+      err "connected to $st_host, not $cfg_host: run dev-tunnel down first"
+      return 1
+    fi
+    printf 'already connected to %s (master pid %s)\n' "$cfg_host" "$master_pid"
+  else
+    # A socket or state left by a master that is gone (killed, or the Mac
+    # restarted): ssh would refuse to make a socket over it and run without
+    # one, a connection nothing could control.
+    rm -f "$ctl" "$forwards_file"
+    printf 'connecting to %s ...\n' "$cfg_host"
+    if ! start_master "$cfg_host"; then
+      err "could not connect to $cfg_host (see ssh's message above)"
+      err "check that  ssh $cfg_host  works on its own, and that the network to it (Tailscale) is up"
+      return 1
+    fi
+    if ! master_running "$cfg_host"; then
+      err "connected to $cfg_host, but its control socket does not answer; run dev-tunnel down, then up again"
+      return 1
+    fi
+    st_host="$cfg_host"
+    st_pid="$master_pid"
+    st_fixed=()
+    st_temp=()
+    write_state || failed=1
+    printf 'connected to %s (master pid %s)\n' "$cfg_host" "$master_pid"
+  fi
+  if [[ ${#cfg_ports[@]} -eq 0 ]]; then
+    printf 'no fixed port in %s; add one with  dev-tunnel add PORT\n' "$config"
+  fi
+  for p in ${cfg_ports[@]+"${cfg_ports[@]}"}; do
+    if in_list "$p" ${st_fixed[@]+"${st_fixed[@]}"}; then
+      printf '  %-5s fixed      forwarded (already)\n' "$p"
+      continue
+    fi
+    if in_list "$p" ${st_temp[@]+"${st_temp[@]}"}; then
+      # Forwarded as a temporary port before it was in the configuration.
+      drop_port "$p"
+      st_fixed+=("$p")
+      write_state || failed=1
+      printf '  %-5s fixed      forwarded (already, was temporary)\n' "$p"
+      continue
+    fi
+    if forward_port "$cfg_host" "$p"; then
+      st_fixed+=("$p")
+      write_state || failed=1
+      printf '  %-5s fixed      forwarded: http://localhost:%s\n' "$p" "$p"
+    else
+      failed=1
+      printf '  %-5s fixed      NOT forwarded\n' "$p"
+      err "$fwd_reason"
+    fi
+  done
+  return "$failed"
+}
+
+cmd_add() {
+  local p failed=0
+  load_config || return
+  ports_from_args "$@" || return
+  refuse_unless_allowed || return 1
+  ensure_state_dir || return 1
+  take_lock || return 1
+  if ! master_running "$cfg_host"; then
+    err "not connected: run dev-tunnel up first"
+    return 1
+  fi
+  adopt_master "$cfg_host"
+  for p in "${arg_ports[@]}"; do
+    if in_list "$p" ${st_fixed[@]+"${st_fixed[@]}"}; then
+      printf '  %-5s fixed      forwarded (already)\n' "$p"
+    elif in_list "$p" ${st_temp[@]+"${st_temp[@]}"}; then
+      printf '  %-5s temporary  forwarded (already)\n' "$p"
+    elif forward_port "$st_host" "$p"; then
+      st_temp+=("$p")
+      write_state || failed=1
+      printf '  %-5s temporary  forwarded: http://localhost:%s\n' "$p" "$p"
+    else
+      failed=1
+      printf '  %-5s temporary  NOT forwarded\n' "$p"
+      err "$fwd_reason"
+    fi
+  done
+  return "$failed"
+}
+
+cmd_remove() {
+  local p failed=0 host
+  ports_from_args "$@" || return
+  ensure_state_dir || return 1
+  take_lock || return 1
+  read_state
+  host="$st_host"
+  if [[ -z "$host" ]]; then
+    load_config || return
+    host="$cfg_host"
+  fi
+  if ! master_running "$host"; then
+    err "not connected: nothing to remove"
+    return 1
+  fi
+  adopt_master "$host"
+  for p in "${arg_ports[@]}"; do
+    if in_list "$p" ${st_temp[@]+"${st_temp[@]}"}; then
+      if cancel_port "$st_host" "$p"; then
+        drop_port "$p"
+        write_state || failed=1
+        printf '  %-5s temporary  removed\n' "$p"
+      else
+        failed=1
+        err "$fwd_reason"
+      fi
+    elif in_list "$p" ${st_fixed[@]+"${st_fixed[@]}"}; then
+      failed=1
+      err "$p is a fixed port of the configuration; it stays forwarded until dev-tunnel down"
+    else
+      failed=1
+      err "$p is not forwarded by dev-tunnel"
+    fi
+  done
+  return "$failed"
+}
+
+cmd_down() {
+  local host i
+  if [[ ! -d "$state_dir" ]]; then
+    printf 'not connected\n'
+    return 0
+  fi
+  ensure_state_dir || return 1
+  take_lock || return 1
+  read_state
+  host="$st_host"
+  if [[ -z "$host" ]]; then
+    load_config || return
+    host="$cfg_host"
+  fi
+  if ! master_running "$host"; then
+    rm -f "$ctl" "$forwards_file"
+    printf 'not connected\n'
+    return 0
+  fi
+  if ! ctl_ssh "$host" -O exit </dev/null >/dev/null 2>&1; then
+    err "the dev-tunnel connection to $host did not accept the exit request"
+    return 1
+  fi
+  # The master exits just after it answers; wait for its socket to go.
+  for ((i = 0; i < 50; i++)); do
+    [[ -S "$ctl" ]] || break
+    sleep 0.1
+  done
+  rm -f "$forwards_file"
+  printf 'closed the dev-tunnel connection to %s (other SSH sessions are not touched)\n' "$host"
+}
+
+app_state=""
+# probe_apps HOST PORT... — which ports answer on the remote's localhost,
+# through the master (a short remote command; nc tries ::1 and 127.0.0.1).
+# Lines "<port> up|down" into app_state, empty when it could not be checked
+# (no perl for the time limit, no nc there, no answer within 10 seconds).
+probe_apps() {
+  local host="$1" script p
+  shift
+  app_state=""
+  command -v perl >/dev/null 2>&1 || return 1
+  script='command -v nc >/dev/null 2>&1 || exit 3; for p in'
+  for p in "$@"; do
+    script+=" $p"
+  done
+  script+='; do if nc -z localhost "$p" >/dev/null 2>&1; then echo "$p up"; else echo "$p down"; fi; done'
+  app_state="$(perl -e 'alarm shift; exec @ARGV or exit 127' 10 \
+    ssh -S "$ctl" -o ControlMaster=no -o BatchMode=yes -o ForwardAgent=no -o ForwardX11=no -T \
+    "$host" "sh -c '$script'" </dev/null 2>/dev/null)" || app_state=""
+}
+
+# app_of PORT — responding / not responding / unknown, from app_state.
+app_of() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "$1 up") printf 'responding'; return ;;
+      "$1 down") printf 'not responding'; return ;;
+    esac
+  done <<<"$app_state"
+  printf 'unknown'
+}
+
+cmd_status() {
+  local host p ports=() kind stale_fixed=0
+  read_state
+  host="$st_host"
+  if load_config 2>/dev/null; then
+    [[ -n "$host" ]] || host="$cfg_host"
+  elif [[ -z "$host" ]]; then
+    load_config
+    return
+  fi
+  printf 'host: %s\n' "$host"
+  if master_running "$host"; then
+    adopt_master "$host"
+    printf 'connection: up (master pid %s)\n' "$master_pid"
+  else
+    if [[ -n "$st_pid" ]]; then
+      printf 'connection: down (the connection ended: the network was lost, the remote stopped answering or this Mac slept). Run  dev-tunnel up\n'
+    else
+      printf 'connection: down. Run  dev-tunnel up\n'
+    fi
+    for p in ${cfg_ports[@]+"${cfg_ports[@]}"}; do
+      printf '  %-5s fixed      not forwarded\n' "$p"
+    done
+    return 1
+  fi
+  for p in ${st_fixed[@]+"${st_fixed[@]}"} ${st_temp[@]+"${st_temp[@]}"}; do
+    ports+=("$p")
+  done
+  [[ ${#ports[@]} -eq 0 ]] || probe_apps "$host" "${ports[@]}"
+  printf '  %-5s %-10s %-14s %s\n' PORT KIND FORWARD 'APP (on the remote)'
+  for p in ${st_fixed[@]+"${st_fixed[@]}"}; do
+    kind=fixed
+    if ! in_list "$p" ${cfg_ports[@]+"${cfg_ports[@]}"}; then
+      kind="fixed*"
+      stale_fixed=1
+    fi
+    printf '  %-5s %-10s %-14s %s\n' "$p" "$kind" forwarded "$(app_of "$p")"
+  done
+  for p in ${cfg_ports[@]+"${cfg_ports[@]}"}; do
+    in_list "$p" ${st_fixed[@]+"${st_fixed[@]}"} ${st_temp[@]+"${st_temp[@]}"} \
+      || printf '  %-5s %-10s %-14s %s\n' "$p" fixed 'not forwarded' -
+  done
+  for p in ${st_temp[@]+"${st_temp[@]}"}; do
+    printf '  %-5s %-10s %-14s %s\n' "$p" temporary forwarded "$(app_of "$p")"
+  done
+  if [[ "$stale_fixed" -eq 1 ]]; then
+    printf '  * no longer in %s; forwarded until dev-tunnel down\n' "$config"
+  fi
+  return 0
+}
+
+if [[ $# -eq 0 ]]; then
+  usage >&2
+  exit 2
+fi
+command="$1"
+shift
+case "$command" in
+  up | status | down)
+    if [[ $# -ne 0 ]]; then
+      err "$command takes no argument"
+      exit 2
+    fi
+    "cmd_$command"
+    ;;
+  add | remove) "cmd_$command" "$@" ;;
+  help | -h | --help) usage ;;
+  *)
+    err "unknown command: $(visible "$command")"
+    usage >&2
+    exit 2
+    ;;
+esac

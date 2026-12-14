@@ -82,6 +82,12 @@ profiles:
       # launchctl; the wrapper does nothing until the tool is built. Personal
       # only.
       - streamdeck-heal
+      # #706: forward a remote Mac's development servers to the same
+      # localhost ports here over one SSH connection of its own
+      # (~/.local/bin/dev-tunnel). Apply places the command and connects
+      # nothing; the per-Mac config (~/.config/dotfiles/dev-tunnel.local) is
+      # written by a person. Personal only.
+      - dev-tunnel
     capabilities:
       installPackages: true
       installGuiApps: true

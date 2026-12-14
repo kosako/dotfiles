@@ -58,6 +58,11 @@ backup_paths:
   # server, so it stays out of the public repo; the encrypted archive carries
   # it. Absent => no telemetry settings, nothing is sent.
   - { path: .config/dotfiles/claude-telemetry.local, type: file, category: ai-tools }
+  # dev-tunnel's per-Mac configuration (#706): the SSH alias of the remote Mac
+  # and its fixed development ports. The alias's HostName lives in
+  # .ssh/config.local (above); the encrypted archive carries both so a new Mac
+  # forwards the same ports. Absent => dev-tunnel says it is not configured.
+  - { path: .config/dotfiles/dev-tunnel.local, type: file, category: ssh }
   # Stream Deck profiles (#661): the key layout and the app's actions. The
   # layout is documented in docs/streamdeck.md and set up by hand in the
   # Stream Deck app; the profile files also carry the device's identifier

@@ -51,6 +51,7 @@ personal project として段階的に作っている。現時点の実装状況
 | CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぐ、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行う) |
 | CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りを確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み(personal のみ、#656) |
 | private backup の自動の取得(launchd の user agent が login と毎日起動し、前回の完全な自動の backup から 7 日を過ぎたら取る、[docs/private-backup.md](docs/private-backup.md)) | 実装済み(personal のみ、#671。置き場の file は人が書く) |
+| 別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI `dev-tunnel`([docs/dev-tunnel.md](docs/dev-tunnel.md)) | 実装済み(personal のみ、#706。設定の file は人が書く) |
 
 「実機適用済み」は、現時点でこの author の Mac 上で managed file が実際に稼働しているという意味(実機の状態は repo からは検証できないので、この列は運用記録。repo 側で機械検証されるのは managed template と render / test の整合まで)。VS Code は未使用のため管理しない(#16。dormant 配線も #145 で削除)。SSH の移行手順は [docs/ssh.md](docs/ssh.md)。
 
@@ -232,6 +233,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [ci-runner-autostart.md](docs/ci-runner-autostart.md) — CI の runner の login のときの自動起動(launchd の値の実測と、入れる・止める手順)。
     - [git-hook-gates.md](docs/git-hook-gates.md) — commit 境界 gate の配線(実体は agent-tools)。
     - [ssh.md](docs/ssh.md) — `~/.ssh/config` と 1Password SSH agent。
+    - [dev-tunnel.md](docs/dev-tunnel.md) は、別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI。
     - [shell.md](docs/shell.md) — zsh と starship(shell-extra)。
     - [runtime.md](docs/runtime.md) — mise による runtime 管理。
     - [private-backup.md](docs/private-backup.md) — private な設定の age 暗号化 backup / restore と、自動の backup(#671)。

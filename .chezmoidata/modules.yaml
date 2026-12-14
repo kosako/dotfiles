@@ -108,6 +108,10 @@ modules:
     paths:
       - Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist
       - .config/dotfiles/streamdeck-heal
+  dev-tunnel:
+    description: 別の Mac の開発サーバーを、SSH のローカルポートフォワーディングで手元の同じ localhost のポートに転送する CLI(#706)。managed な ~/.local/bin/dev-tunnel(PATH の上)が、up で設定の固定のポートをまとめて転送し、add / remove で一時のポートを足し外し、status で接続と各ポート(転送の有無と、相手の Mac でアプリが応答するか)を見せ、down で専用の接続だけを閉じる。接続先の SSH の alias と固定のポートは、非コミットの ~/.config/dotfiles/dev-tunnel.local に Mac ごとに書く(alias の中身は ~/.ssh/config.local)。転送はすべて、~/.local/state/dotfiles/dev-tunnel/(0700)の制御ソケットを持つ専用の master が運び、ほかの SSH の session には触れない。手元の待ち受けは 127.0.0.1 と ::1 だけ、相手の転送先は localhost だけ。allowNetworkTunnels が false の profile では接続しない(template で埋め込む)。apply・shell の起動・doctor は接続しない。doctor は file の有無と設定の file の有無だけを見て、ssh を起動しない。個人の Mac だけ。
+    paths:
+      - .local/bin/dev-tunnel
   claude-settings:
     description: Claude Code harness 設定。personal の public-safe な settings.json と新しい session の起動基準を管理(settings.local.json は管理しない)。hooks 登録は 7 capability が同じ hooks object(.chezmoitemplates/agent-hooks-json、Codex と共有)に出す — enableGitHubIsolatedReader(PreToolUse safe-gh 誘導・#137)、enableQualityLoopHooks(PostToolUse fast-edit-check + Stop changed-scope-qa・#199)、enableHerdrIntegration(SessionStart herdr-agent-state.sh・#225)、enableToolCallRecordHook(SessionStart と PreToolUse / PostToolUse / PostToolUseFailure / PermissionDenied / PermissionRequest の tool-call-record-hook・#353 / #505。Claude だけ)、enableJaReplyGuardHook(Stop の 2 つ目の entry の ja-reply-guard・#497。Claude だけ)、enableBridgeOneHook(PermissionRequest の 2 つ目の entry の Bridge One の hook・#508。決定を返しうる。Claude だけ)、enableInstructionUpdateNoticeHook(SessionStart の最後の entry と UserPromptSubmit の instruction-update-notice・#547。配備した運用 instruction の更新を続いている session に伝える。Claude だけ)。7 つとも false なら hooks キーを出さない。registration=dotfiles / body=agent-tools(herdr hook の body は herdr の installer、Bridge One の hook の body と配備は Bridge One の repo)。
     paths:

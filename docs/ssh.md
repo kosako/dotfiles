@@ -80,3 +80,4 @@ config.local は **github.com に接続したときしか読まれない**(他 h
 - [local-overrides](local-overrides.md) — managed-wins / local-wins の境界規約。
 - [secrets](secrets.md) — 鍵・secret の供給方式(平文を repo に置かない)。
 - [git-identity](git-identity.md) — context 別の Git 設定(SSH 署名は同 doc の「SSH 署名」節を参照)。
+- `config.local` の alias を使い、別の Mac の開発サーバーを手元の localhost に転送する CLI は [dev-tunnel](dev-tunnel.md)。

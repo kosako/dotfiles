@@ -187,7 +187,7 @@ jobs:
               test-opencode-settings.sh test-git-signing.sh test-git-ignore.sh
               test-herdr-config.sh test-otel-backend.sh test-ci-runner-vm.sh
               test-ci-runner-autostart.sh test-private-backup-auto.sh
-              test-agent-tools-usage-reader.sh
+              test-dev-tunnel.sh test-agent-tools-usage-reader.sh
               test-git-hook-gates.sh test-starship.sh test-ssh.sh test-npmrc.sh
             # One at a time: test-ci-runner-autostart's bounds of a few
             # seconds (6n2, 6n3, 6o) are kept on a runner doing nothing else.
@@ -369,6 +369,9 @@ jobs:
 
       - name: private-backup auto (launchd agent and wrapper) gating, content and wrapper tests
         run: ./scripts/test-private-backup-auto.sh
+
+      - name: dev-tunnel (command) gating, content and behaviour tests
+        run: ./scripts/test-dev-tunnel.sh
 
       - name: agent-tools usage reader config gating and content tests
         run: ./scripts/test-agent-tools-usage-reader.sh
