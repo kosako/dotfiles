@@ -146,7 +146,9 @@ cat >"$fakebin/ssh" <<'EOF'
 # unknown message), exit_keeps_socket (-O exit answers but the socket
 # stays), cancel_refuse (binds whose cancel is refused, "127.0.0.1:PORT" or
 # "[::1]:PORT"), busy (binds in use, same form), apps (ports that answer on
-# the remote, for the fake nc).
+# the remote, for the fake nc), forward_dies (binds whose forward is set up
+# but whose ssh ends before the answer, exit 143, no output), cancel_odd
+# (binds whose cancel prints an unknown answer and exits 0).
 set -u
 f="$FAKE_SSH_DIR"
 printf '%s\n' "$*" >>"$f/calls"
@@ -217,17 +219,20 @@ case "$op" in
         exit 255
       fi
       grep -Fxq "$spec" "$f/forwards" || printf '%s\n' "$spec" >>"$f/forwards"
+      grep -Fxq "${spec%%:localhost:*}" "$f/forward_dies" 2>/dev/null && exit 143
     done
     exit 0
     ;;
   cancel)
     for spec in "${specs[@]}"; do
-      if grep -Fxq "${spec%%:localhost:*}" "$f/cancel_refuse" 2>/dev/null; then
+      if grep -Fxq "${spec%%:localhost:*}" "$f/cancel_odd" 2>/dev/null; then
+        printf 'Unable to cancel\r\n' >&2
+      elif grep -Fxq "${spec%%:localhost:*}" "$f/cancel_refuse" 2>/dev/null; then
         printf 'mux_client_forward: forwarding request failed: Unable to cancel\r\n' >&2
         printf 'muxclient: master cancel forward request failed\r\n' >&2
       elif grep -Fxq "$spec" "$f/forwards"; then
         grep -Fxv "$spec" "$f/forwards" >"$f/forwards.new" || true
-        mv "$f/forwards.new" "$f/forwards"
+        /bin/mv "$f/forwards.new" "$f/forwards"
       else
         printf 'mux_client_forward: forwarding request failed: port not forwarded\r\n' >&2
         printf 'muxclient: master cancel forward request failed\r\n' >&2
@@ -264,6 +269,22 @@ printf '%s\n' "$*" >>"$FAKE_SSH_DIR/nc-calls"
 grep -Fxq "$3" "$FAKE_SSH_DIR/apps" 2>/dev/null
 EOF
 chmod +x "$ncbin/nc"
+# The fake mv on dev-tunnel's PATH: /bin/mv, except that with
+# FAKE_SSH_DIR/mv_fail_at holding N, its Nth run fails (the state's rename).
+cat >"$fakebin/mv" <<'EOF'
+#!/bin/sh
+f="$FAKE_SSH_DIR"
+if [ -f "$f/mv_fail_at" ]; then
+  n=$(($(cat "$f/mv_count" 2>/dev/null || echo 0) + 1))
+  printf '%s\n' "$n" >"$f/mv_count"
+  if [ "$n" -eq "$(cat "$f/mv_fail_at")" ]; then
+    printf 'mv: fake failure\n' >&2
+    exit 1
+  fi
+fi
+exec /bin/mv "$@"
+EOF
+chmod +x "$fakebin/mv"
 
 dt_home="$base/h"
 cfg="$dt_home/.config/dotfiles/dev-tunnel.local"
@@ -534,8 +555,8 @@ fresh
 printf '127.0.0.1:3001\n[::1]:5173\n' >"$fake/busy"
 dt up
 if [[ "$rc" -eq 1 ]] && grep -Fq "3001  fixed      NOT forwarded" <<<"$out" \
-  && grep -Fq "port 3001 is in use here on 127.0.0.1" <<<"$out" \
-  && grep -Fq "port 5173 is in use here on ::1" <<<"$out" \
+  && grep -Fq "could not listen on port 3001 here on 127.0.0.1 (in use, or not allowed)" <<<"$out" \
+  && grep -Fq "could not listen on port 5173 here on ::1" <<<"$out" \
   && grep -Fq "lsof -nP -iTCP:3001 -sTCP:LISTEN" <<<"$out" \
   && [[ "$(fwd_lines 3000)" -eq 2 && "$(fwd_lines 3001)" -eq 0 && "$(fwd_lines 5173)" -eq 0 ]]; then
   pass "a port in use is NOT forwarded (exit 1), with its cause, and no half of it is left bound"
@@ -611,7 +632,7 @@ fi
 #     closes it.
 fresh
 dt up
-sed 's/^master .*/master 9999/' "$state/forwards" >"$base/other-state"
+sed -e 's/^master .*/master 9999/' -e 's/^host .*/host elsewhere/' "$state/forwards" >"$base/other-state"
 cp "$base/other-state" "$state/forwards"
 dt up
 up_rc="$rc"
@@ -629,8 +650,9 @@ if [[ "$up_rc" -eq 1 && "$add_rc" -eq 1 && "$remove_rc" -eq 1 && "$rc" -eq 0 ]] 
   && grep -Fq "state is missing or from another connection; run dev-tunnel down, then dev-tunnel up" <<<"$up_out" \
   && grep -Fq "state is missing or from another connection" <<<"$add_out" \
   && grep -Fq "state is missing or from another connection" <<<"$remove_out" \
+  && grep -Fq "closed the dev-tunnel connection to an unrecorded host" <<<"$out" \
   && [[ "$forwards_before_down" -eq 6 && "$cancels_before_down" -eq 0 && "$(masters_started)" -eq 1 && ! -e "$ctl" ]]; then
-  pass "a state of another master stops up, add and remove (no forward or cancel is sent); down closes the connection"
+  pass "a state of another master stops up, add and remove (no forward or cancel is sent); down closes the connection and names no recorded host"
 else
   out="$up_out"$'\n'"$add_out"$'\n'"$out"
   failed "a state of another master must stop up and add, and down must still close it"
@@ -766,6 +788,50 @@ else
   failed "add must forward a pending port again"
 fi
 rm -f "$fake/cancel_refuse"
+# A cancel whose answer is unknown (exit 0, no measured text) keeps it pending.
+printf '[::1]:4321\n' >"$fake/cancel_odd"
+dt remove 4321
+if [[ "$rc" -eq 1 ]] && grep -Fq "it stays pending" <<<"$out" && grep -Fxq "pending 4321" "$state/forwards"; then
+  pass "a cancel with an unknown answer (exit 0) keeps the port pending"
+else
+  failed "a cancel with an unknown answer must keep the port pending"
+fi
+rm -f "$fake/cancel_odd"
+dt remove 4321
+# A first forward whose ssh ends before the answer: its result is unknown, so
+# the half is cancelled; when that cancel is confirmed nothing is left and
+# nothing is recorded, else the port stays pending.
+printf '127.0.0.1:4400\n' >"$fake/forward_dies"
+dt add 4400
+if [[ "$rc" -eq 1 ]] && grep -Fq "ssh did not confirm the forward of 4400 on 127.0.0.1 (exit 143)" <<<"$out" \
+  && [[ "$(fwd_lines 4400)" -eq 0 ]] && ! grep -Fq " 4400" "$state/forwards"; then
+  pass "a forward with an unknown result is cancelled, and nothing is recorded once the cancel is confirmed"
+else
+  failed "a forward with an unknown result must be cancelled before it is dropped"
+fi
+printf '127.0.0.1:4400\n' >"$fake/cancel_refuse"
+dt add 4400
+if [[ "$rc" -eq 1 ]] && grep -Fq "its 127.0.0.1 half could not be cancelled" <<<"$out" && grep -Fq "may still listen" <<<"$out" \
+  && grep -Fxq "pending 4400" "$state/forwards" && has_forward "127.0.0.1:4400:localhost:4400"; then
+  pass "a forward with an unknown result whose cancel is not confirmed stays pending"
+else
+  failed "a forward with an unknown result must stay pending when its cancel is not confirmed"
+fi
+rm -f "$fake/forward_dies" "$fake/cancel_refuse"
+dt remove 4400
+# The state cannot be written after a forward went through: the port is
+# shown as forwarded but not recorded, it stays pending, and the ports after
+# it are not touched.
+rm -f "$fake/mv_count"
+printf '2\n' >"$fake/mv_fail_at"
+dt add 4500 4501
+if [[ "$rc" -eq 1 ]] && grep -Fq "4500  temporary  forwarded, but NOT recorded" <<<"$out" && grep -Fq "stopping here" <<<"$out" \
+  && grep -Fxq "pending 4500" "$state/forwards" && [[ "$(fwd_lines 4500)" -eq 2 && "$(fwd_lines 4501)" -eq 0 ]]; then
+  pass "a state that cannot be written after a forward: shown as not recorded, kept pending, and the next port is not touched"
+else
+  failed "a state write failure after a forward must be shown, keep the port pending and stop"
+fi
+rm -f "$fake/mv_fail_at" "$fake/mv_count"
 
 # 16) Symlinks in the state directory are not followed.
 fresh

@@ -92,6 +92,24 @@ in_list() {
   return 1
 }
 
+# known_lines TEXT LINE... — whether every line of TEXT (a carriage return
+# at its end dropped, empty lines skipped) is one of the LINEs.
+known_lines() {
+  local text="$1" line
+  shift
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    [[ -n "$line" ]] || continue
+    in_list "$line" "$@" || return 1
+  done <<<"$text"
+}
+
+# The master's answers measured with OpenSSH 10.5 (2026-12-14): a forward it
+# could not set up, and a cancel of a forward that is not there. Anything
+# else from a failed request leaves its result unknown.
+refused_forward=("mux_client_forward: forwarding request failed: Port forwarding failed" "muxclient: master forward request failed")
+gone_cancel=("mux_client_forward: forwarding request failed: port not forwarded" "muxclient: master cancel forward request failed")
+
 # port_ok WORD — a port: 1-65535, decimal, no leading zero.
 port_ok() {
   [[ "$1" =~ $port_re ]] && (($1 <= 65535))
@@ -455,17 +473,17 @@ start_master() {
 
 cancel_note=""
 # cancel_bind ADDRESS PORT — cancel one half. ssh exits 0 even when the
-# master refuses a cancel, so its message is read: a cancel counts when ssh
-# exits 0 with no "failed" in its message, or when the master's refusal is
-# the one for a forward that is already gone ("forwarding request failed:
-# port not forwarded", measured with OpenSSH 10.5). Anything else keeps the
-# port pending.
+# master refuses a cancel, so its message is read: a cancel counts only when
+# ssh exits 0 and prints nothing (as measured), or prints just the master's
+# answer for a forward that is already gone (gone_cancel). Anything else
+# keeps the port pending.
 cancel_bind() {
   local bind="$1" p="$2" out rc=0
   [[ "$bind" != "::1" ]] || bind="[::1]"
   out="$(ctl_ssh -O cancel -L "$bind:$p:localhost:$p" 2>&1 </dev/null)" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    if [[ "$out" != *"failed"* || ( "$out" == *"forwarding request failed: port not forwarded"* && "$out" != *"Control socket"* ) ]]; then
+    if [[ -z "${out//[$'\r\n']/}" ]] \
+      || { [[ "$out" == *"${gone_cancel[0]}"* ]] && known_lines "$out" "${gone_cancel[@]}"; }; then
       return 0
     fi
   fi
@@ -485,28 +503,38 @@ cancel_port() {
 fwd_reason=""
 fwd_left=0
 # forward_port PORT — 127.0.0.1:PORT and [::1]:PORT here to localhost:PORT
-# there. Both or neither: when the second bind fails, the first is
-# cancelled, and fwd_left=1 says that cancel was not confirmed. Sets
-# fwd_reason on failure.
+# there. Both or neither. A half the master refused (refused_forward, exit
+# 255) is not there; a half whose result is unknown (any other failure, such
+# as the request's ssh ending before the answer) may be. On a failure every
+# half that may be there is cancelled, and fwd_left=1 says a cancel was not
+# confirmed. Sets fwd_reason on failure.
 forward_port() {
-  local p="$1" out bind
+  local p="$1" out bind rc undo b
   fwd_reason=""
   fwd_left=0
   for bind in 127.0.0.1 ::1; do
+    rc=0
     if [[ "$bind" == 127.0.0.1 ]]; then
-      out="$(ctl_ssh -O forward -L "127.0.0.1:$p:localhost:$p" 2>&1 </dev/null)" && continue
+      out="$(ctl_ssh -O forward -L "127.0.0.1:$p:localhost:$p" 2>&1 </dev/null)" || rc=$?
     else
-      out="$(ctl_ssh -O forward -L "[::1]:$p:localhost:$p" 2>&1 </dev/null)" && continue
+      out="$(ctl_ssh -O forward -L "[::1]:$p:localhost:$p" 2>&1 </dev/null)" || rc=$?
     fi
-    if [[ "$out" == *"Port forwarding failed"* ]]; then
-      fwd_reason="port $p is in use here on $bind: see what listens with  lsof -nP -iTCP:$p -sTCP:LISTEN  and stop it, or choose another port"
+    [[ "$rc" -ne 0 ]] || continue
+    if [[ "$rc" -eq 255 && "$out" == *"${refused_forward[0]}"* ]] && known_lines "$out" "${refused_forward[@]}"; then
+      fwd_reason="could not listen on port $p here on $bind (in use, or not allowed): see what listens with  lsof -nP -iTCP:$p -sTCP:LISTEN  and stop it, or choose another port"
+      undo=""
+      [[ "$bind" != ::1 ]] || undo="127.0.0.1"
     else
-      fwd_reason="ssh refused the forward of $p on $bind: $(visible "$out")"
+      fwd_reason="ssh did not confirm the forward of $p on $bind (exit $rc): $(visible "$out")"
+      undo="127.0.0.1"
+      [[ "$bind" != ::1 ]] || undo="127.0.0.1 ::1"
     fi
-    if [[ "$bind" == ::1 ]] && ! cancel_bind 127.0.0.1 "$p"; then
-      fwd_left=1
-      fwd_reason+="; its 127.0.0.1 half could not be cancelled ($cancel_note): run  dev-tunnel remove $p"
-    fi
+    for b in $undo; do
+      if ! cancel_bind "$b" "$p"; then
+        fwd_left=1
+        fwd_reason+="; its $b half could not be cancelled ($cancel_note) and may still listen: run  dev-tunnel remove $p"
+      fi
+    done
     return 1
   done
 }
@@ -763,7 +791,10 @@ cmd_down() {
     return 1
   fi
   read_state
-  host="${st_host:-the remote}"
+  host="an unrecorded host"
+  if [[ "$st_pid" == "$master_pid" && -n "$st_host" ]]; then
+    host="$st_host"
+  fi
   if ! ctl_ssh -O exit </dev/null >/dev/null 2>&1; then
     err "the dev-tunnel connection (master pid $master_pid) did not accept the exit request"
     return 1

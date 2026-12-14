@@ -1611,7 +1611,8 @@ master だけを閉じて state を消すこと、次の接続に一時のポー
 新しい master を起動すること、接続の失敗、答えない制御ソケット、形の違う state の file。別の master の state では `up` と `add` が
 止まり `down` は閉じること(`down` の前の呼び出しの数で、転送も取り消しも送らないことを見る)。判定できない check(知らない
 文言、起動できない ssh、別の file についての `No such file or directory` で 255)ではソケットも state も消さないこと、ソケットの
-名前のソケットでない file と消せない state で `up` が接続しないこと、終了の後にソケットが残る `down` を失敗にする取り消せなかった半分と途中で止まった `remove` が `pending` を残し、`remove` が消し、`add` が転送し直すこと、転送し直しに
+名前のソケットでない file と消せない state で `up` が接続しないこと、終了の後にソケットが残る `down` を失敗にすること。
+取り消せなかった半分と途中で止まった `remove` が `pending` を残し、`remove` が消し、`add` が転送し直すこと、転送し直しに
 失敗した `pending` は残ること。symlink の
 制御ソケット・state の file・state の directory を使わないこと、`allowNetworkTunnels=false` の render で `up` と `add` が接続しない
 こと、別の process が flock で持つ lock で `up` と `status` が止まり、その process がいなくなれば取れて終わりに外れること、
