@@ -1609,10 +1609,13 @@ dev-tunnel module(#706)を検証する。personal でコマンド `~/.local/bin/
 master だけを閉じて state を消すこと、次の接続に一時のポートを持ち越さないこと。使用中のポートを理由と `lsof` の手順つきで
 失敗にし、片方だけできた待ち受けを取り消すこと、終わった接続を `status` が `down` と出して `up` が残ったソケットを消してから
 新しい master を起動すること、接続の失敗、答えない制御ソケット、形の違う state の file。別の master の state では `up` と `add` が
-止まり `down` は閉じること、判定できない check ではソケットも state も消さないこと、終了の後にソケットが残る `down` を失敗にする
-こと。取り消せなかった半分と途中で止まった `remove` が `pending` を残し、`remove` が消し、`add` が転送し直すこと。symlink の
+止まり `down` は閉じること(`down` の前の呼び出しの数で、転送も取り消しも送らないことを見る)。判定できない check(知らない
+文言、起動できない ssh、別の file についての `No such file or directory` で 255)ではソケットも state も消さないこと、ソケットの
+名前のソケットでない file と消せない state で `up` が接続しないこと、終了の後にソケットが残る `down` を失敗にする取り消せなかった半分と途中で止まった `remove` が `pending` を残し、`remove` が消し、`add` が転送し直すこと、転送し直しに
+失敗した `pending` は残ること。symlink の
 制御ソケット・state の file・state の directory を使わないこと、`allowNetworkTunnels=false` の render で `up` と `add` が接続しない
-こと、別の process が flock で持つ lock で止まり、その process が居なくなれば取れて終わりに外れること、制御ソケットの path を
+こと、別の process が flock で持つ lock で `up` と `status` が止まり、その process がいなくなれば取れて終わりに外れること、
+共有の lock の間は `status` が動き変更は止まること、制御ソケットの path を
 byte で数えて長すぎれば ssh の前に止めること(UTF-8 の名前の home を含む)、使い方の終了コードも見る。fixture は `/tmp` の下に作る
 (macOS の TMPDIR の下では制御ソケットの path が上限を超えるため)。chezmoi・yq・python3・perl が必要(render job と bash32 の
 render group)。実 home にも本物の ssh にも触れない。

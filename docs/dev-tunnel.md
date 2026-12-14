@@ -87,16 +87,19 @@ connection: up (master pid 41797)
   `add`、`remove` は止まり、`down` してから `up` するよう案内する。
 - 転送も解除も、ssh に頼む前に state に `pending` と書き、両方の半分を ssh が確かめたときだけ `fixed` / `temp` に
   進めるか、消す。ssh は master が拒んだ取り消しでも 0 で終わることがあるので、取り消しの結果は文言でも見る。
-  途中で止まっても、転送できたと誤って数えることはない。
+  途中で止まっても、転送できたと誤って数えることはない。もとから `pending` だったポートは、転送し直しに失敗しても
+  `pending` のまま残す(前の半分がまだ待ち受けているかもしれないため)。state を書けなかったときは、そこで止まる。
 - 制御ソケットの path は 86 byte まで。unix socket の path の上限(macOS で 103 byte)から、ssh が作成中に足す
   17 文字を引いた値で、home が長すぎる環境では起動の前に止める。UTF-8 の名前は文字数より多くの byte を使うので、
   byte で数える。
 - 前の master が残したソケット(強制終了や再起動の後)は、`up` が起動の前に消す。残っていると、ssh は制御ソケットを
-  作らずに接続を続け、dev-tunnel から制御できない接続ができるため(実測)。消すのは、ソケットが無いか、ssh が
-  `Connection refused` と答えて master がいないと分かったときだけ。それ以外の理由で確かめられないときは、生きた
-  master を制御できなくしないよう、何も消さずに止まる。`down` も、終了を頼んだ後にソケットが残れば失敗にする。
+  作らずに接続を続け、dev-tunnel から制御できない接続ができるため(実測)。消すのは、ソケットが無いか、ssh が 255 で
+  終わり、このソケットへの接続が `Connection refused` か `No such file or directory` だったと答えたときだけ。それ以外
+  (ssh が起動できない、ソケットの名前にソケットでない file がある、など)は、生きた master を制御できなくしないよう、
+  何も消さずに止まる。消せなかったときも先へ進まない。`down` も、終了を頼んだ後にソケットが残れば失敗にする。
 - `up`、`add`、`remove`、`down` は同時に 1 つだけ動く。lock は `lock` の file の flock で、process が終わると外れるので、
-  古い lock を片付ける手順は無い。ssh はすべて lock の descriptor を閉じて起動し、master は lock を持たない。
+  古い lock を片付ける手順は無い。`status` は lock を共有で取り、確認の最中に接続が入れ替わらないようにする(`status`
+  どうしは同時に動ける)。ssh はすべて lock の descriptor を閉じて起動し、master は lock を持たない。
 - `ctl`、`forwards`、`lock` の symlink と、自分のものでない state の directory は受け付けない。state は新しい file に
   書いてから置き換える。
 - `status` の APP 列は、master を通して相手の Mac で `nc -z localhost <port>` を実行して決める。10 秒で区切り

@@ -139,7 +139,9 @@ cat >"$fakebin/ssh" <<'EOF'
 # The fake ssh of test-dev-tunnel.sh. FAKE_SSH_DIR keeps the master's state:
 # master (its pid), forwards (one -L spec per line), calls (every argv).
 # Flags in the same directory: connect_fail, probe_fail (a remote command
-# fails), no_socket_answer (the master's
+# fails), check_bad_interp (this ssh cannot even start: "bad interpreter:
+# No such file or directory"), check_other_255 (ssh exits 255 with a "No
+# such file or directory" about another file), no_socket_answer (the master's
 # socket is made but never answers), check_garbage (-O check fails with an
 # unknown message), exit_keeps_socket (-O exit answers but the socket
 # stays), cancel_refuse (binds whose cancel is refused, "127.0.0.1:PORT" or
@@ -187,6 +189,14 @@ if [[ "$master" -eq 1 ]]; then
   [[ -f "$f/no_socket_answer" ]] || printf '%s\n' "$pid" >"$f/master"
   : >"$f/forwards"
   exit 0
+fi
+if [[ -f "$f/check_other_255" ]]; then
+  printf 'Warning: Identity file /nonexistent/key not accessible: No such file or directory.\r\n' >&2
+  exit 255
+fi
+if [[ -f "$f/check_bad_interp" ]]; then
+  printf '%s: /nonexistent/interpreter: bad interpreter: No such file or directory\n' "$0" >&2
+  exit 126
 fi
 [[ -e "$ctl" ]] || dead_socket "No such file or directory"
 if [[ -f "$f/check_garbage" ]]; then
@@ -609,12 +619,18 @@ up_out="$out"
 dt add 4321
 add_rc="$rc"
 add_out="$out"
+dt remove 3000
+remove_rc="$rc"
+remove_out="$out"
+forwards_before_down="$(grep -c -- ' -O forward ' "$fake/calls")"
+cancels_before_down="$(grep -c -- ' -O cancel ' "$fake/calls" || true)"
 dt down
-if [[ "$up_rc" -eq 1 && "$add_rc" -eq 1 && "$rc" -eq 0 ]] \
+if [[ "$up_rc" -eq 1 && "$add_rc" -eq 1 && "$remove_rc" -eq 1 && "$rc" -eq 0 ]] \
   && grep -Fq "state is missing or from another connection; run dev-tunnel down, then dev-tunnel up" <<<"$up_out" \
   && grep -Fq "state is missing or from another connection" <<<"$add_out" \
-  && [[ "$(fwd_lines 4321)" -eq 0 && "$(masters_started)" -eq 1 && ! -e "$ctl" ]]; then
-  pass "a state of another master stops up and add; down closes the connection"
+  && grep -Fq "state is missing or from another connection" <<<"$remove_out" \
+  && [[ "$forwards_before_down" -eq 6 && "$cancels_before_down" -eq 0 && "$(masters_started)" -eq 1 && ! -e "$ctl" ]]; then
+  pass "a state of another master stops up, add and remove (no forward or cancel is sent); down closes the connection"
 else
   out="$up_out"$'\n'"$add_out"$'\n'"$out"
   failed "a state of another master must stop up and add, and down must still close it"
@@ -643,6 +659,46 @@ else
   failed "an unknown check failure must leave the socket and the state"
 fi
 rm -f "$fake/check_garbage"
+: >"$fake/check_bad_interp"
+dt down
+if [[ "$rc" -eq 1 ]] && grep -Fq "could not check the dev-tunnel connection: ssh -O check failed (exit 126)" <<<"$out" \
+  && [[ -S "$ctl" && -e "$state/forwards" ]]; then
+  pass "an ssh that cannot start (\"No such file or directory\" from the shell) is not read as no master"
+else
+  failed "an ssh that cannot start must not be read as no master"
+fi
+rm -f "$fake/check_bad_interp"
+: >"$fake/check_other_255"
+dt down
+if [[ "$rc" -eq 1 ]] && grep -Fq "could not check the dev-tunnel connection: ssh -O check failed (exit 255)" <<<"$out" \
+  && [[ -S "$ctl" && -e "$state/forwards" ]]; then
+  pass "an exit 255 whose \"No such file or directory\" is about another file is not read as no master"
+else
+  failed "only a refused or missing connect to this socket may be read as no master"
+fi
+rm -f "$fake/check_other_255"
+fresh
+mkdir -p "$state"
+chmod 700 "$state"
+: >"$ctl"
+dt up
+if [[ "$rc" -eq 1 ]] && grep -Fq "$ctl is not a socket; remove it by hand" <<<"$out" && [[ -f "$ctl" && "$(masters_started)" -eq 0 ]]; then
+  pass "a file at the socket's name that is not a socket is left alone, and nothing connects"
+else
+  failed "a non-socket file at the socket's name must be left alone"
+fi
+fresh
+mkdir -p "$state/forwards"
+chmod 700 "$state"
+dt up
+if [[ "$rc" -eq 1 ]] && grep -Fq "could not remove $state/forwards" <<<"$out" && [[ "$(masters_started)" -eq 0 ]]; then
+  pass "a state that cannot be removed stops up before it connects"
+else
+  failed "a state that cannot be removed must stop up before it connects"
+fi
+rm -rf "$state/forwards"
+fresh
+dt up
 
 # 14) down whose master answers but leaves its socket is not a success.
 : >"$fake/exit_keeps_socket"
@@ -693,6 +749,14 @@ dt remove 4321
 remove_rc="$rc"
 dt status
 status_out="$out"
+printf '127.0.0.1:4321\n' >"$fake/busy"
+dt add 4321
+if [[ "$rc" -eq 1 ]] && grep -Fxq "pending 4321" "$state/forwards" && has_forward "[::1]:4321:localhost:4321"; then
+  pass "a pending port whose forward fails again stays pending (a half of it is still bound)"
+else
+  failed "a pending port must stay pending when forwarding it again fails"
+fi
+rm -f "$fake/busy"
 dt add 4321
 if [[ "$remove_rc" -eq 1 ]] && grep -Eq '^  4321  temporary +pending ' <<<"$status_out" \
   && [[ "$rc" -eq 0 && "$(fwd_lines 4321)" -eq 2 ]] && grep -Fxq "temp 4321" "$state/forwards"; then
@@ -781,8 +845,13 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 dt up
-if [[ "$rc" -eq 1 ]] && grep -Fq "another dev-tunnel is running" <<<"$out" && [[ "$(masters_started)" -eq 0 ]]; then
-  pass "a running dev-tunnel (an flock on the lock) stops up"
+dt status
+status_rc="$rc"
+status_out="$out"
+dt up
+if [[ "$rc" -eq 1 && "$status_rc" -eq 1 ]] && grep -Fq "another dev-tunnel command is running" <<<"$out" \
+  && grep -Fq "another dev-tunnel command is running" <<<"$status_out" && [[ "$(masters_started)" -eq 0 ]]; then
+  pass "a running dev-tunnel (an flock on the lock) stops up and status"
 else
   failed "a held lock must stop up"
 fi
@@ -795,6 +864,25 @@ if [[ "$rc" -eq 0 ]] && [[ "$(masters_started)" -eq 1 ]] \
 else
   failed "the lock must be taken once its holder is gone, and released at the end"
 fi
+# A status in progress (a shared lock) lets another status run and stops up.
+rm -f "$base/holder.out"
+perl -e 'use Fcntl qw(:flock); open(my $fh, ">>", $ARGV[0]) or die; flock($fh, LOCK_SH) or die; $| = 1; print "locked\n"; sleep 30' \
+  "$state/lock" >"$base/holder.out" &
+holder=$!
+for _ in $(seq 1 100); do
+  grep -Fxq locked "$base/holder.out" 2>/dev/null && break
+  sleep 0.1
+done
+dt status
+status_rc="$rc"
+dt add 4321
+if [[ "$status_rc" -eq 0 && "$rc" -eq 1 ]] && grep -Fq "another dev-tunnel command is running" <<<"$out"; then
+  pass "a status in progress lets another status run and stops a change"
+else
+  failed "a shared lock must let status run and stop a change"
+fi
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
 
 # 19) A control socket path longer than a unix socket can hold, counted in
 #     bytes: a home whose name is short in characters but long in UTF-8.

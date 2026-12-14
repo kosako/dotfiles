@@ -233,13 +233,16 @@ ensure_state_dir() {
   fi
 }
 
-# take_lock — one up / add / remove / down at a time: an flock on the lock
-# file through fd 9, kept open for the life of this process. perl takes the
-# lock on the inherited descriptor; the lock belongs to the open file, so it
-# stays after perl exits and goes when this process ends, however it ends.
-# Every ssh runs with fd 9 closed, so the master never holds it.
+# take_lock [shared] — an flock on the lock file through fd 9, kept open for
+# the life of this process: exclusive for up / add / remove / down (one at a
+# time), shared for status (so the connection cannot change between its
+# check and its look at the apps). perl takes the lock on the inherited
+# descriptor; the lock belongs to the open file, so it stays after perl
+# exits and goes when this process ends, however it ends. Every ssh runs
+# with fd 9 closed, so the master never holds it.
 take_lock() {
-  local rc=0
+  local rc=0 mode=LOCK_EX
+  [[ "${1-}" != shared ]] || mode=LOCK_SH
   if ! command -v perl >/dev/null 2>&1; then
     err "perl is not on PATH (dev-tunnel takes its lock with it)"
     return 1
@@ -252,11 +255,11 @@ take_lock() {
     err "could not open the lock $lock"
     return 1
   fi
-  perl -e 'use Fcntl qw(:flock); open(my $fh, ">&=", 9) or exit 2; flock($fh, LOCK_EX | LOCK_NB) or exit 1; exit 0' || rc=$?
+  perl -e 'use Fcntl qw(:flock); open(my $fh, ">&=", 9) or exit 2; flock($fh, ($ARGV[0] eq "LOCK_SH" ? LOCK_SH : LOCK_EX) | LOCK_NB) or exit 1; exit 0' "$mode" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     exec 9>&-
     if [[ "$rc" -eq 1 ]]; then
-      err "another dev-tunnel is running; try again when it has finished"
+      err "another dev-tunnel command is running; try again when it has finished"
     else
       err "could not take the lock $lock"
     fi
@@ -325,6 +328,10 @@ write_state() {
   for p in ${st_pending[@]+"${st_pending[@]}"}; do
     content+="pending $p"$'\n'
   done
+  if [[ -d "$forwards_file" ]]; then
+    err "$forwards_file is a directory; remove it by hand"
+    return 1
+  fi
   if ! tmp="$(mktemp "$state_dir/forwards.XXXXXX")"; then
     err "could not write the state in $state_dir"
     return 1
@@ -356,6 +363,20 @@ drop_port() {
   st_pending=(${kept[@]+"${kept[@]}"})
 }
 
+# remove_state_files [ctl] — the state file (and with "ctl" the socket),
+# confirmed gone: 1 (reported) when one could not be removed, so nothing goes
+# on over a socket or state that is still there.
+remove_state_files() {
+  local f
+  for f in "$forwards_file" ${1:+"$ctl"}; do
+    rm -f "$f" 2>/dev/null
+    if [[ -e "$f" || -L "$f" ]]; then
+      err "could not remove $f; remove it by hand"
+      return 1
+    fi
+  done
+}
+
 # ---- ssh
 
 # ctl_ssh ARG... — ssh to the dedicated master through its socket only: no
@@ -370,9 +391,12 @@ ctl_ssh() {
 master_pid=""
 check_note=""
 # master_running — 0 when the dedicated master answers (master_pid set); 1
-# when there is none (no socket, or one nothing listens on: ssh says
-# "Connection refused" or "No such file or directory"); 2 when it could not
-# be told (check_note says why), and then nothing may be removed.
+# when there is none: no socket, or ssh exits 255 saying that the connect to
+# this very socket was refused or found nothing ("Control socket
+# connect(<socket>): Connection refused" / "No such file or directory", as
+# measured with OpenSSH 10.5); 2 for anything else, also a file at the
+# socket's name that is not a socket (check_note says why), and then nothing
+# may be removed.
 master_running() {
   local out rc=0 pid
   master_pid=""
@@ -381,7 +405,11 @@ master_running() {
     check_note="$ctl is a symlink, not dev-tunnel's socket"
     return 2
   fi
-  [[ -S "$ctl" ]] || return 1
+  [[ -e "$ctl" ]] || return 1
+  if [[ ! -S "$ctl" ]]; then
+    check_note="$ctl is not a socket; remove it by hand when no dev-tunnel connection is up"
+    return 2
+  fi
   out="$(ctl_ssh -O check 2>&1 </dev/null)" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
     pid="${out##*pid=}"
@@ -393,9 +421,12 @@ master_running() {
     check_note="ssh -O check answered without a pid: $(visible "$out")"
     return 2
   fi
-  case "$out" in
-    *"Connection refused"* | *"No such file or directory"*) return 1 ;;
-  esac
+  if [[ "$rc" -eq 255 ]]; then
+    out="${out%$'\r'}"
+    case "$out" in
+      "Control socket connect($ctl): Connection refused" | "Control socket connect($ctl): No such file or directory") return 1 ;;
+    esac
+  fi
   check_note="ssh -O check failed (exit $rc): $(visible "$out")"
   return 2
 }
@@ -424,14 +455,19 @@ start_master() {
 
 cancel_note=""
 # cancel_bind ADDRESS PORT — cancel one half. ssh exits 0 even when the
-# master refuses a cancel, so its message is read; a forward that is already
-# gone ("not forwarded") counts as cancelled.
+# master refuses a cancel, so its message is read: a cancel counts when ssh
+# exits 0 with no "failed" in its message, or when the master's refusal is
+# the one for a forward that is already gone ("forwarding request failed:
+# port not forwarded", measured with OpenSSH 10.5). Anything else keeps the
+# port pending.
 cancel_bind() {
   local bind="$1" p="$2" out rc=0
   [[ "$bind" != "::1" ]] || bind="[::1]"
   out="$(ctl_ssh -O cancel -L "$bind:$p:localhost:$p" 2>&1 </dev/null)" || rc=$?
-  if [[ "$out" == *"not forwarded"* ]] || [[ "$rc" -eq 0 && "$out" != *"failed"* ]]; then
-    return 0
+  if [[ "$rc" -eq 0 ]]; then
+    if [[ "$out" != *"failed"* || ( "$out" == *"forwarding request failed: port not forwarded"* && "$out" != *"Control socket"* ) ]]; then
+      return 0
+    fi
   fi
   cancel_note="$(visible "$out")"
   [[ -n "$cancel_note" ]] || cancel_note="ssh exit $rc"
@@ -475,13 +511,20 @@ forward_port() {
   done
 }
 
+state_failed=0
 # add_forward PORT KIND — forward PORT as KIND (fixed or temp), written down
-# as pending first, so an interruption at any point leaves it pending.
+# as pending first, so an interruption at any point leaves it pending. 0
+# forwarded; 1 not forwarded (fwd_reason); 3 forwarded, but the state could
+# not be written (state_failed=1: the caller stops, so nothing written later
+# stores what this one could not). A port that was pending already stays
+# pending when it fails: a half of an earlier forward may still be bound.
 add_forward() {
-  local p="$1" kind="$2"
+  local p="$1" kind="$2" was_pending=0
+  in_list "$p" ${st_pending[@]+"${st_pending[@]}"} && was_pending=1
   drop_port "$p"
   st_pending+=("$p")
   if ! write_state; then
+    state_failed=1
     fwd_reason="$p was not forwarded, as its state could not be written"
     return 1
   fi
@@ -493,16 +536,31 @@ add_forward() {
       st_temp+=("$p")
     fi
     if ! write_state; then
-      fwd_reason="$p is forwarded, but its state could not be written (status shows it as pending)"
-      return 1
+      state_failed=1
+      return 3
     fi
     return 0
   fi
-  if [[ "$fwd_left" -eq 0 ]]; then
+  if [[ "$fwd_left" -eq 0 && "$was_pending" -eq 0 ]]; then
     drop_port "$p"
-    write_state || true
+    write_state || state_failed=1
   fi
   return 1
+}
+
+# report_forward PORT KIND-LABEL RC — the line for add_forward's result.
+report_forward() {
+  case "$3" in
+    0) printf '  %-5s %-10s forwarded: http://localhost:%s\n' "$1" "$2" "$1" ;;
+    3)
+      printf '  %-5s %-10s forwarded, but NOT recorded\n' "$1" "$2"
+      err "$1 is forwarded, but its state could not be written: status shows it as pending; stopping here"
+      ;;
+    *)
+      printf '  %-5s %-10s NOT forwarded\n' "$1" "$2"
+      err "$fwd_reason"
+      ;;
+  esac
 }
 
 # ---- commands
@@ -562,7 +620,7 @@ cmd_up() {
     # A socket or state left by a master that is gone (killed, or the Mac
     # restarted): ssh would refuse to make a socket over it and run without
     # one, a connection nothing could control.
-    rm -f "$ctl" "$forwards_file"
+    remove_state_files ctl || return 1
     printf 'connecting to %s ...\n' "$cfg_host"
     if ! start_master "$cfg_host"; then
       err "could not connect to $cfg_host (see ssh's message above)"
@@ -596,21 +654,27 @@ cmd_up() {
       # Forwarded as a temporary port before it was in the configuration.
       drop_port "$p"
       st_fixed+=("$p")
-      write_state || failed=1
+      if ! write_state; then
+        err "the state could not be written; stopping here (status shows the ports as they were)"
+        return 1
+      fi
       printf '  %-5s fixed      forwarded (already, was temporary)\n' "$p"
-    elif add_forward "$p" fixed; then
-      printf '  %-5s fixed      forwarded: http://localhost:%s\n' "$p" "$p"
     else
-      failed=1
-      printf '  %-5s fixed      NOT forwarded\n' "$p"
-      err "$fwd_reason"
+      rc=0
+      add_forward "$p" fixed || rc=$?
+      report_forward "$p" fixed "$rc"
+      [[ "$rc" -eq 0 ]] || failed=1
+      if [[ "$state_failed" -eq 1 ]]; then
+        [[ "$rc" -eq 3 ]] || err "the state could not be written; stopping here"
+        return 1
+      fi
     fi
   done
   return "$failed"
 }
 
 cmd_add() {
-  local p failed=0
+  local p failed=0 rc
   load_config || return
   ports_from_args "$@" || return
   refuse_unless_allowed || return 1
@@ -622,12 +686,15 @@ cmd_add() {
       printf '  %-5s fixed      forwarded (already)\n' "$p"
     elif in_list "$p" ${st_temp[@]+"${st_temp[@]}"}; then
       printf '  %-5s temporary  forwarded (already)\n' "$p"
-    elif add_forward "$p" temp; then
-      printf '  %-5s temporary  forwarded: http://localhost:%s\n' "$p" "$p"
     else
-      failed=1
-      printf '  %-5s temporary  NOT forwarded\n' "$p"
-      err "$fwd_reason"
+      rc=0
+      add_forward "$p" temp || rc=$?
+      report_forward "$p" temporary "$rc"
+      [[ "$rc" -eq 0 ]] || failed=1
+      if [[ "$state_failed" -eq 1 ]]; then
+        [[ "$rc" -eq 3 ]] || err "the state could not be written; stopping here"
+        return 1
+      fi
     fi
   done
   return "$failed"
@@ -651,13 +718,15 @@ cmd_remove() {
       drop_port "$p"
       st_pending+=("$p")
       if ! write_state; then
-        failed=1
-        err "$p was not removed, as its state could not be written"
-        continue
+        err "$p was not removed, as its state could not be written; stopping here"
+        return 1
       fi
       if cancel_port "$p"; then
         drop_port "$p"
-        write_state || failed=1
+        if ! write_state; then
+          err "$p is removed, but its state could not be written: status shows it as pending; stopping here"
+          return 1
+        fi
         printf '  %-5s temporary  removed\n' "$p"
       else
         failed=1
@@ -686,7 +755,7 @@ cmd_down() {
   rc=0
   master_running || rc=$?
   if [[ "$rc" -eq 1 ]]; then
-    rm -f "$ctl" "$forwards_file"
+    remove_state_files ctl || return 1
     printf 'not connected\n'
     return 0
   elif [[ "$rc" -ne 0 ]]; then
@@ -708,7 +777,10 @@ cmd_down() {
     err "asked the dev-tunnel connection (master pid $master_pid) to exit, but its control socket is still there; see dev-tunnel status"
     return 1
   fi
-  rm -f "$forwards_file"
+  if ! remove_state_files; then
+    err "the dev-tunnel connection to $host is closed, but its state is still there"
+    return 1
+  fi
   printf 'closed the dev-tunnel connection to %s (other SSH sessions are not touched)\n' "$host"
 }
 
@@ -748,7 +820,10 @@ cmd_status() {
   local p ports=() kind rc=0 mrc=0 stale_fixed=0 has_pending=0 host
   state_dir_ok || rc=$?
   [[ "$rc" -ne 2 ]] || return 1
-  [[ "$rc" -ne 0 ]] || read_state
+  if [[ "$rc" -eq 0 ]]; then
+    take_lock shared || return 1
+    read_state
+  fi
   if ! load_config 2>/dev/null && [[ -z "$st_host" ]]; then
     load_config
     return
