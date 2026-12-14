@@ -148,7 +148,10 @@ cat >"$fakebin/ssh" <<'EOF'
 # "[::1]:PORT"), busy (binds in use, same form), apps (ports that answer on
 # the remote, for the fake nc), forward_dies (binds whose forward is set up
 # but whose ssh ends before the answer, exit 143, no output), cancel_odd
-# (binds whose cancel prints an unknown answer and exits 0).
+# (binds whose cancel prints an unknown answer and exits 0), cancel_half
+# (binds whose cancel prints only the first line of the "not forwarded"
+# answer and exits 0, removing nothing), busy_half (binds whose forward
+# fails with only the first line of the measured refusal, exit 255).
 set -u
 f="$FAKE_SSH_DIR"
 printf '%s\n' "$*" >>"$f/calls"
@@ -213,6 +216,10 @@ case "$op" in
     ;;
   forward)
     for spec in "${specs[@]}"; do
+      if grep -Fxq "${spec%%:localhost:*}" "$f/busy_half" 2>/dev/null; then
+        printf 'mux_client_forward: forwarding request failed: Port forwarding failed\r\n' >&2
+        exit 255
+      fi
       if grep -Fxq "${spec%%:localhost:*}" "$f/busy" 2>/dev/null; then
         printf 'mux_client_forward: forwarding request failed: Port forwarding failed\r\n' >&2
         printf 'muxclient: master forward request failed\r\n' >&2
@@ -227,6 +234,8 @@ case "$op" in
     for spec in "${specs[@]}"; do
       if grep -Fxq "${spec%%:localhost:*}" "$f/cancel_odd" 2>/dev/null; then
         printf 'Unable to cancel\r\n' >&2
+      elif grep -Fxq "${spec%%:localhost:*}" "$f/cancel_half" 2>/dev/null; then
+        printf 'mux_client_forward: forwarding request failed: port not forwarded\r\n' >&2
       elif grep -Fxq "${spec%%:localhost:*}" "$f/cancel_refuse" 2>/dev/null; then
         printf 'mux_client_forward: forwarding request failed: Unable to cancel\r\n' >&2
         printf 'muxclient: master cancel forward request failed\r\n' >&2
@@ -797,6 +806,15 @@ else
   failed "a cancel with an unknown answer must keep the port pending"
 fi
 rm -f "$fake/cancel_odd"
+# Only one of the two lines of the "not forwarded" answer is another answer.
+printf '[::1]:4321\n' >"$fake/cancel_half"
+dt remove 4321
+if [[ "$rc" -eq 1 ]] && grep -Fxq "pending 4321" "$state/forwards"; then
+  pass "a cancel answering with one of the two measured lines keeps the port pending"
+else
+  failed "a cancel answering with part of the measured answer must keep the port pending"
+fi
+rm -f "$fake/cancel_half"
 dt remove 4321
 # A first forward whose ssh ends before the answer: its result is unknown, so
 # the half is cancelled; when that cancel is confirmed nothing is left and
@@ -819,6 +837,39 @@ else
 fi
 rm -f "$fake/forward_dies" "$fake/cancel_refuse"
 dt remove 4400
+# A refusal with only one of the two measured lines is not taken as a
+# refusal: the half is cancelled as one whose result is unknown.
+printf '127.0.0.1:4402\n' >"$fake/busy_half"
+dt add 4402
+if [[ "$rc" -eq 1 ]] && grep -Fq "ssh did not confirm the forward of 4402 on 127.0.0.1 (exit 255)" <<<"$out" \
+  && grep -Fxq -- "${ctl_prefix}-O cancel -L 127.0.0.1:4402:localhost:4402 dev-tunnel" "$fake/calls" \
+  && ! grep -Fq " 4402" "$state/forwards"; then
+  pass "a refusal with part of the measured answer is handled as an unknown result (cancelled, then dropped)"
+else
+  failed "a refusal with part of the measured answer must be handled as an unknown result"
+fi
+rm -f "$fake/busy_half"
+# The same on the ::1 half: both halves may be there, so both are cancelled;
+# when one cancel is refused, the port stays pending.
+printf '[::1]:4401\n' >"$fake/forward_dies"
+dt add 4401
+if [[ "$rc" -eq 1 ]] && grep -Fq "ssh did not confirm the forward of 4401 on ::1 (exit 143)" <<<"$out" \
+  && [[ "$(fwd_lines 4401)" -eq 0 ]] && ! grep -Fq " 4401" "$state/forwards"; then
+  pass "a ::1 forward with an unknown result cancels both halves, and nothing is recorded"
+else
+  failed "a ::1 forward with an unknown result must cancel both halves"
+fi
+printf '[::1]:4401\n' >"$fake/cancel_refuse"
+dt add 4401
+if [[ "$rc" -eq 1 ]] && grep -Fq "its ::1 half could not be cancelled" <<<"$out" \
+  && grep -Fxq "pending 4401" "$state/forwards" && has_forward "[::1]:4401:localhost:4401" \
+  && ! has_forward "127.0.0.1:4401:localhost:4401"; then
+  pass "a ::1 forward with an unknown result whose cancel is refused stays pending"
+else
+  failed "a ::1 forward with an unknown result must stay pending when its cancel is refused"
+fi
+rm -f "$fake/forward_dies" "$fake/cancel_refuse"
+dt remove 4401
 # The state cannot be written after a forward went through: the port is
 # shown as forwarded but not recorded, it stays pending, and the ports after
 # it are not touched.

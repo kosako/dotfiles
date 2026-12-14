@@ -92,16 +92,20 @@ in_list() {
   return 1
 }
 
-# known_lines TEXT LINE... — whether every line of TEXT (a carriage return
-# at its end dropped, empty lines skipped) is one of the LINEs.
-known_lines() {
-  local text="$1" line
+# answer_is TEXT LINE... — whether TEXT is exactly the LINEs, in order, once
+# each (a carriage return at a line's end dropped, empty lines skipped): a
+# line missing, repeated or unknown makes it another answer.
+answer_is() {
+  local text="$1" line got="" want=""
   shift
   while IFS= read -r line; do
     line="${line%$'\r'}"
-    [[ -n "$line" ]] || continue
-    in_list "$line" "$@" || return 1
+    [[ -n "$line" ]] && got+="$line"$'\n'
   done <<<"$text"
+  for line in "$@"; do
+    want+="$line"$'\n'
+  done
+  [[ "$got" == "$want" ]]
 }
 
 # The master's answers measured with OpenSSH 10.5 (2026-12-14): a forward it
@@ -475,7 +479,8 @@ cancel_note=""
 # cancel_bind ADDRESS PORT — cancel one half. ssh exits 0 even when the
 # master refuses a cancel, so its message is read: a cancel counts only when
 # ssh exits 0 and prints nothing (as measured), or prints just the master's
-# answer for a forward that is already gone (gone_cancel). Anything else
+# answer for a forward that is already gone (gone_cancel, both lines and
+# nothing else). Anything else
 # keeps the port pending.
 cancel_bind() {
   local bind="$1" p="$2" out rc=0
@@ -483,7 +488,7 @@ cancel_bind() {
   out="$(ctl_ssh -O cancel -L "$bind:$p:localhost:$p" 2>&1 </dev/null)" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
     if [[ -z "${out//[$'\r\n']/}" ]] \
-      || { [[ "$out" == *"${gone_cancel[0]}"* ]] && known_lines "$out" "${gone_cancel[@]}"; }; then
+      || answer_is "$out" "${gone_cancel[@]}"; then
       return 0
     fi
   fi
@@ -520,7 +525,7 @@ forward_port() {
       out="$(ctl_ssh -O forward -L "[::1]:$p:localhost:$p" 2>&1 </dev/null)" || rc=$?
     fi
     [[ "$rc" -ne 0 ]] || continue
-    if [[ "$rc" -eq 255 && "$out" == *"${refused_forward[0]}"* ]] && known_lines "$out" "${refused_forward[@]}"; then
+    if [[ "$rc" -eq 255 ]] && answer_is "$out" "${refused_forward[@]}"; then
       fwd_reason="could not listen on port $p here on $bind (in use, or not allowed): see what listens with  lsof -nP -iTCP:$p -sTCP:LISTEN  and stop it, or choose another port"
       undo=""
       [[ "$bind" != ::1 ]] || undo="127.0.0.1"
