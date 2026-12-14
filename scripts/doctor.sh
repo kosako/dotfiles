@@ -4667,6 +4667,33 @@ done
 if [[ "$tunnel_tools_found" -eq 0 ]]; then
   ok "no tunnel tools found"
 fi
+# dev-tunnel module (#706): the command that forwards a remote Mac's
+# development servers to the same localhost ports here over one SSH
+# connection of its own. Reported here: the command, its per-Mac
+# configuration (presence and type only; dev-tunnel itself checks the
+# contents) and whether its control socket is there. ssh is never run, so
+# doctor neither connects nor asks the master anything.
+dt_cmd="$HOME/.local/bin/dev-tunnel"
+dt_config="$HOME/.config/dotfiles/dev-tunnel.local"
+dt_ctl="$HOME/.local/state/dotfiles/dev-tunnel/ctl"
+if module_active_for_profile "$profile" dev-tunnel; then
+  if [[ -f "$dt_cmd" && -x "$dt_cmd" ]]; then
+    ok "dev-tunnel: managed $dt_cmd present and executable"
+  else
+    action "dev-tunnel missing or not executable: $dt_cmd (dev-tunnel module)" \
+      "\$ chezmoi apply $(shell_quote_safe "$dt_cmd")"
+  fi
+  if [[ -f "$dt_config" && ! -L "$dt_config" ]]; then
+    ok "dev-tunnel: configuration $dt_config present (dev-tunnel checks its contents when it runs)"
+  elif [[ -e "$dt_config" || -L "$dt_config" ]]; then
+    warn "dev-tunnel: configuration $dt_config is not a regular file (or is a symlink); dev-tunnel refuses it"
+  else
+    item "dev-tunnel: not configured: write \"host <ssh alias>\" and \"ports <port> ...\" to $dt_config to use it (docs/dev-tunnel.md)"
+  fi
+  if [[ -S "$dt_ctl" ]]; then
+    item "dev-tunnel: its control socket is present (a connection may be up; dev-tunnel status checks it)"
+  fi
+fi
 
 section "project roots"
 report_standard_project_roots

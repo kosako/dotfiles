@@ -9199,6 +9199,73 @@ else
   fail "test failed: doctor must stay exit 0 (no tunnel tools)"
   status=1
 fi
+# NT-4) dev-tunnel (#706): personal lists the module. With nothing placed, the
+#       command is an action and the configuration is "not configured"; with
+#       the command, a configuration and a control socket placed, two ok lines
+#       and the socket's item; a symlinked configuration warns. work does not
+#       list the module and prints no dev-tunnel line. doctor never runs ssh:
+#       the fake ssh first on PATH records each call. The socket is made under
+#       /tmp (a unix socket path is limited to about 100 bytes, more than the
+#       fixture home under macOS's TMPDIR leaves) and linked into the state
+#       directory; doctor's -S follows the link.
+printf '#!/bin/sh\nprintf "%%s\\n" ssh >> %q\nexit 1\n' "$nt_calls" > "$nt_fakebin/ssh"
+chmod +x "$nt_fakebin/ssh"
+nt_dt_cmd="$nt_home/.local/bin/dev-tunnel"
+nt_dt_cfg="$nt_home/.config/dotfiles/dev-tunnel.local"
+nt_dt_state="$nt_home/.local/state/dotfiles/dev-tunnel"
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+  && grep -Fxq "[warn] dev-tunnel missing or not executable: $nt_dt_cmd (dev-tunnel module)" <<< "$nt_out" \
+  && grep -Fxq "[info] - dev-tunnel: not configured: write \"host <ssh alias>\" and \"ports <port> ...\" to $nt_dt_cfg to use it (docs/dev-tunnel.md)" <<< "$nt_out" \
+  && ! grep -Fq "dev-tunnel: its control socket" <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
+  ok "test passed: dev-tunnel absent (personal): the command is an action, the configuration not configured, ssh never run"
+else
+  printf '%s\n' "$nt_out" >&2
+  fail "test failed: dev-tunnel absent (personal) must report the missing command as an action and the configuration as not configured, without running ssh"
+  status=1
+fi
+mkdir -p "$nt_home/.local/bin" "$nt_home/.config/dotfiles" "$nt_dt_state"
+printf '#!/bin/sh\n' > "$nt_dt_cmd"
+chmod +x "$nt_dt_cmd"
+printf 'host mini\nports 3000\n' > "$nt_dt_cfg"
+nt_sock_dir=""
+if command -v perl >/dev/null 2>&1; then
+  nt_sock_dir="$(mktemp -d /tmp/dotfiles-doctor-dt.XXXXXX)"
+  perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type => SOCK_STREAM(), Local => $ARGV[0], Listen => 1) or die "$!\n"' "$nt_sock_dir/ctl"
+  ln -s "$nt_sock_dir/ctl" "$nt_dt_state/ctl"
+fi
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+  && grep -Fxq "[ok] dev-tunnel: managed $nt_dt_cmd present and executable" <<< "$nt_out" \
+  && grep -Fxq "[ok] dev-tunnel: configuration $nt_dt_cfg present (dev-tunnel checks its contents when it runs)" <<< "$nt_out" \
+  && { [[ -z "$nt_sock_dir" ]] || grep -Fxq "[info] - dev-tunnel: its control socket is present (a connection may be up; dev-tunnel status checks it)" <<< "$nt_out"; } \
+  && ! grep -Fq "dev-tunnel missing" <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
+  ok "test passed: dev-tunnel placed (personal): the command and the configuration are ok, the control socket is an item, ssh never run"
+else
+  printf '%s\n' "$nt_out" >&2
+  fail "test failed: dev-tunnel placed (personal) must report the command and configuration as ok and the socket as an item, without running ssh"
+  status=1
+fi
+[[ -n "$nt_sock_dir" ]] || printf '[info] perl not found: the control socket line of NT-4 is not checked\n'
+rm -f "$nt_dt_cfg"
+ln -s "$nt_dt_cmd" "$nt_dt_cfg"
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+  && grep -Fxq "[warn] dev-tunnel: configuration $nt_dt_cfg is not a regular file (or is a symlink); dev-tunnel refuses it" <<< "$nt_out"; then
+  ok "test passed: a symlinked dev-tunnel configuration warns"
+else
+  printf '%s\n' "$nt_out" >&2
+  fail "test failed: a symlinked dev-tunnel configuration must warn"
+  status=1
+fi
+# (work still names dev-tunnel in the module and backup path lists: only the
+# lines of this section are looked for.)
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" work 2>&1)" \
+  && ! grep -Eq '^\[(ok|warn|info)\] (- )?dev-tunnel( missing|:)' <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
+  ok "test passed: work does not list dev-tunnel and prints no dev-tunnel line"
+else
+  printf '%s\n' "$nt_out" >&2
+  fail "test failed: work must print no dev-tunnel line"
+  status=1
+fi
+[[ -z "$nt_sock_dir" ]] || rm -rf "${nt_sock_dir:?}"
 rm -rf "${nt_home:?}" "${nt_fakebin:?}" "${nt_sysbin:?}" "$nt_calls"
 
 fi # end of part 6

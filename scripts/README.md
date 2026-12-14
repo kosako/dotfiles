@@ -222,7 +222,9 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
   後に消えた)→ 無いときと同じ手順の action、それ以外の exit・期限切れ → 未確認の warn。opt-in なし → 未確認の item、wrapper の未配備・`--check` 非対応の旧版 → 未確認で
   agent-tools の sync を示す action、`--help` が失敗する(起動できない wrapper もありうる)→ 未確認の warn。設定の値は表示しない。非 active な profile では手置きの file を中立に表示する(#301)。
 - agent-tools(report-only): `~/src/agent/agent-tools`(既定。`AGENT_TOOLS` env で override 可)の presence を表示し(不在は `enableAgentToolsStatus=true` の profile だけ warn。false の profile — agent-tools を配備しない work — では想定どおりの状態として中立表示。#258)、`enableAgentToolsStatus=true` の opt-in 時のみ status contract(`scripts/status.sh --root <checkout> --json`。root は常に明示的に pin する — #73 当時の status.sh は `--root` 省略時に cwd を検査して空 repo を偽報告した。agent-tools#305 以降の既定は script 自身の repo)を実行して安全な summary を出す。sync targets は tool ごとの件数(claude-code / codex / opencode)と、conflict / stale / deployed_but_inactive がどの tool の行かも出す(#263)。clone / pull / sync はしない。
-- network tunnels: `allowNetworkTunnels` と tunnel tool の存在。
+- network tunnels: `allowNetworkTunnels` と tunnel tool の存在。`dev-tunnel` module が active な profile では、次も出す(#706)。
+  コマンド `~/.local/bin/dev-tunnel` が無ければ `chezmoi apply` の action。設定 `~/.config/dotfiles/dev-tunnel.local` が無ければ
+  未設定の item で、通常の file でないか symlink なら warn。中身は dev-tunnel が見る。制御ソケットがあれば、その item。ssh は起動しない。
 - project roots: project root の状態。
 
 副作用は持たない。設定不足や未導入 command の warning は report-only として exit 0 のままにする。
@@ -923,7 +925,10 @@ part ごとに回す。macOS の bash32 job は doctor-1〜3 の group で 2 つ
 - network tunnels(#333): PATH を fake dir + system dir の写し(`/usr/bin` と `/bin` の全 entry への symlink から tunnel tool の
   名前だけを除いた dir。host に入っている tunnel tool はどの run にも届かない)に固定し、fake の tailscale が在れば
   work(`allowNetworkTunnels=false`)では warn・personal(true)では中立の item、無ければ `no tunnel tools found`。fake は
-  呼び出しを記録し、doctor が tool を実行しないこと(記録の不在)も pin。
+  呼び出しを記録し、doctor が tool を実行しないこと(記録の不在)も pin。dev-tunnel(#706、NT-4): personal で何も無いときの
+  コマンドの action と未設定の item、コマンド・設定・制御ソケットを置いたときの 2 つの ok とソケットの item(ソケットは `/tmp` に
+  perl で作って state の directory に link する)、symlink の設定の warn、work で dev-tunnel の行が出ないこと。PATH の先頭の fake の
+  ssh の記録が無いことで、doctor が ssh を起動しないことを pin。
 - agent launch guard(#491、AL): managed な `dot_zshrc` を fixture の `~/.zshrc` にして、既定の root の ok、root の file の ok(数だけを出し、canary の root を出さない)、`~` と `~/Downloads` を root にしたときの warn(通す directory の名前)、使える root の無い file の warn、形の違う答えをする block と判定が 2 で終わる block の「確かめられない」の warn、`_agent_launch_allowed` の無い block・codex の wrapper の無い block・guard を呼ばない claude の wrapper の action、block の無い `~/.zshrc`・marker が 1 組でない `~/.zshrc`・end が begin より前の `~/.zshrc` の action(手順の行まで。順序の case では begin の後の行が実行されないことも見る)、`~/.zshrc` が無いときと zsh が PATH に無いときの item、`shell-extra` を外した profile の item を確かめる。
 - AI policy(#139 / #210): fake `codex execpolicy check` で probe の実効判定(nested allow を誤判定しない)、
   engine 失敗は INCOMPLETE、probe に渡す rules file の集合が Codex の読む集合と一致すること(隠し file を含み、symlink・dir・
@@ -1586,6 +1591,35 @@ exit 1 で通知し記録が `started` のまま残ること、backup の途中�
 その archive を翌日の run が名前で数えること(置き場に無い名前は数えない)も見る(書き込みの失敗の case は root では飛ばす)。
 chezmoi・yq・python3・git・age が必要(render job と bash32 の render group。age が無ければ CI では fail、手元では飛ばす)。
 実 home にも launchd にも触れない。
+
+## test-dev-tunnel.sh
+
+dev-tunnel module(#706)を検証する。personal でコマンド `~/.local/bin/dev-tunnel` が実行可能で apply され work ではされないこと
+(work が持つ自前の file は byte 単位で不変)、1 行目の `#!/bin/bash` と 2 行目の managed-by の header、`allow_tunnels=true` の 1 行
+(source のコピーで `allowNetworkTunnels` を false にすると `allow_tunnels=false`)、home の path と template の残りが無いこと。
+動きは、OpenSSH 10 で実測した挙動を再現する test 用の ssh(master の状態を file に持つ。同じ転送の重複は 0、使用中のポートは 255、無い
+転送の cancel は error を出して 0、`-O check` は `Master running (pid=N)`、master のいないソケットは `Connection refused`。相手側の
+コマンドは `/bin/sh` で実際に走らせ、test 用の `nc` が引数を検査する)を PATH の先頭に置く。fixture の home は短い path にする。
+次の設定は、ssh を起動する前に exit 2 で止めること: file が無い、symlink、知らない key、1〜65535 の外や先頭が 0 の
+ポート、ポートの重複、host が 2 回、host が 2 語、host が `-` で始まる、host に `user@`、host の行が無い、制御文字。`up` が master を
+1 つだけ、専用の制御ソケットと pin した option(`ClearAllForwardings=yes`、keepalive など)で起動し、各ポートを `127.0.0.1` と
+`[::1]` から相手の `localhost` へだけ転送すること、master 以外の ssh がすべて `-F none` と `ProxyCommand=false` と固定の宛先で
+動くこと、state の directory が 0700、2 回目の `up` が接続も転送も増やさないこと。`status` が転送とアプリの応答(相手での
+`nc -z localhost <port>`)を分けて出し、確認に失敗すれば `unknown` と出すこと。`add` と `remove` の一時のポート、`down` が専用の
+master だけを閉じて state を消すこと、次の接続に一時のポートを持ち越さないこと。使用中のポートを理由と `lsof` の手順つきで
+失敗にし、片方だけできた待ち受けを取り消すこと、終わった接続を `status` が `down` と出して `up` が残ったソケットを消してから
+新しい master を起動すること、接続の失敗、答えない制御ソケット、形の違う state の file。別の master の state では `up` と `add` が
+止まり `down` は閉じること(`down` の前の呼び出しの数で、転送も取り消しも送らないことを見る)。判定できない check(知らない
+文言、起動できない ssh、別の file についての `No such file or directory` で 255)ではソケットも state も消さないこと、ソケットの
+名前のソケットでない file と消せない state で `up` が接続しないこと、終了の後にソケットが残る `down` を失敗にすること。
+取り消せなかった半分と途中で止まった `remove` が `pending` を残し、`remove` が消し、`add` が転送し直すこと、転送し直しに
+失敗した `pending` は残ること。symlink の
+制御ソケット・state の file・state の directory を使わないこと、`allowNetworkTunnels=false` の render で `up` と `add` が接続しない
+こと、別の process が flock で持つ lock で `up` と `status` が止まり、その process がいなくなれば取れて終わりに外れること、
+共有の lock の間は `status` が動き変更は止まること、制御ソケットの path を
+byte で数えて長すぎれば ssh の前に止めること(UTF-8 の名前の home を含む)、使い方の終了コードも見る。fixture は `/tmp` の下に作る
+(macOS の TMPDIR の下では制御ソケットの path が上限を超えるため)。chezmoi・yq・python3・perl が必要(render job と bash32 の
+render group)。実 home にも本物の ssh にも触れない。
 
 ## test-agent-tools-usage-reader.sh
 
