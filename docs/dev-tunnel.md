@@ -137,9 +137,11 @@ connection: up (master pid 41797)
 6. `dev-tunnel remove 4321` を実行する。4321 は開けず、3000 と 3001 は開けたままになる。
 7. 別の terminal で `ssh <alias>` の session を開いたまま `dev-tunnel down` を実行する。その session は切れない。
 8. `dev-tunnel up` をやり直すと、`dev-tunnel status` に 4321 は出ない。
-9. 起きたまま Wi-Fi を切り、`dev-tunnel status` が `down` と出るまで待つ(2026-12-15 の確認では 3 分ほどのうちに
-   出た)。短いスリープでは接続が切れないことがあるので、スリープはこの確認に使わない(仕組みの節)。Wi-Fi をつなぎ直して
-   `dev-tunnel up` を実行すると、また転送できる。
+9. 起きたまま Wi-Fi を切り、`dev-tunnel status` を繰り返し実行して、`down` と出るまで待つ。`status` は表示を自動で
+   更新しない。切った直後は `connection: up` のまま APP 列が `unknown` になることがある。2026-12-15 の確認では、
+   3 分ほどのうちに `down` と出た。短いスリープでは接続が切れないことがあるので、スリープはこの確認に使わない
+   (仕組みの節)。
+10. Wi-Fi をつなぎ直して `dev-tunnel up` を実行し、また転送できることを見る(2026-12-15 の時点では未確認)。
 
 ## 関連
 
