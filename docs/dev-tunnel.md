@@ -75,8 +75,13 @@ connection: up (master pid 41797)
   設定を読むと、alias の `LocalForward` まで master に頼んでしまうため(2026-12-14 に実測)。同じ ssh に
   `ProxyCommand=false` を付け、ソケットが使えないときに自分で新しい接続を作らないようにする。
 - master は `-f -N -M` で起動する。SSH の設定にある `LocalForward` などは引き継がず(`ClearAllForwardings=yes`)、
-  session も開かない。`ServerAliveInterval=15` と `ServerAliveCountMax=3` で、相手が約 45 秒応答しなければ master は
-  終わる。ネットワークが切れたときや Mac がスリープしたときは、`status` が `down` と出し、`up` を求める。
+  session も開かない。`ServerAliveInterval=15` と `ServerAliveCountMax=3` で、起きている間に相手が約 45 秒応答
+  しなければ master は終わる。master が終わると、`status` が `down` と出し、`up` を求める。起きたまま Wi-Fi を
+  切った実機の確認では、3 分ほどのうちに `down` になった(2026-12-15)。正確な時間は測っていない。
+- スリープしても、接続が切れるとは限らない。蓋を閉じて約 100 秒スリープした実機の確認では、master は同じ process の
+  まま残り、復帰の後も転送が続いた(2026-12-15、#708)。スリープの間は ssh の process も止まり、応答の確認が
+  進まないためと考えられる。数十分から一晩のような長いスリープで切れるかは、確かめていない。復帰の後にページを
+  開けなければ、`status` を見て、`down` なら `up` し直す。
 - 各ポートは、手元の `127.0.0.1` と `::1` の両方で待ち受ける。ブラウザは `localhost` にどちらでつないでもよいため。
   両方の待ち受けができたときだけ、転送できたと数える。片方だけできたときは、できた方を取り消して失敗として出す。
   相手の Mac への転送先は `localhost` で、相手の sshd が `127.0.0.1` と `::1` の両方を試す。Vite のように `::1` だけで
@@ -119,6 +124,7 @@ connection: up (master pid 41797)
 - APP 列が見るのは TCP の接続だけで、HTTP の応答までは見ない。相手の Mac に `nc` が無いときは `unknown` になる。
 - 相手の SSH が Tailscale SSH のときも、TCP の転送と多重化は手元の ssh と相手の server の機能による。実機の確認手順で
   確かめる。
+- 長いスリープの後に接続が残るかは、確かめていない(仕組みの節)。
 - 切れたときに自動でつなぎ直すこと、起動中のポートを自動で見つけること、Stream Deck・herdr・エージェントとの連携は、今回の対象外。
 
 ## 実機での確認手順
@@ -131,7 +137,9 @@ connection: up (master pid 41797)
 6. `dev-tunnel remove 4321` を実行する。4321 は開けず、3000 と 3001 は開けたままになる。
 7. 別の terminal で `ssh <alias>` の session を開いたまま `dev-tunnel down` を実行する。その session は切れない。
 8. `dev-tunnel up` をやり直すと、`dev-tunnel status` に 4321 は出ない。
-9. Wi-Fi を切るかスリープし、約 45 秒後に `dev-tunnel status` が `down` と出す。
+9. 起きたまま Wi-Fi を切り、`dev-tunnel status` が `down` と出るまで待つ(2026-12-15 の確認では 3 分ほどのうちに
+   出た)。短いスリープでは接続が切れないことがあるので、スリープはこの確認に使わない(仕組みの節)。Wi-Fi をつなぎ直して
+   `dev-tunnel up` を実行すると、また転送できる。
 
 ## 関連
 
