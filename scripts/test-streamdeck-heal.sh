@@ -1678,7 +1678,8 @@ case "$real_gate" in
         fi
       }
       # A search that ran: the iterator's validity is asked before anything
-      # is opened. One that failed or handed back no iterator: not asked.
+      # is opened. One that failed or handed back no iterator: not asked,
+      # and no object is released (the stub logs a release of none, #732).
       searched="stub: search|stub: valid?|stub: unreleased 0"
       search_only="stub: search|stub: unreleased 0"
       stub_case "the real listing: one device, its id, opens nothing (0)" 0 \
