@@ -623,7 +623,7 @@ pf_br_case() {
   if [[ "$rc" -ne 0 ]]; then
     printf '%s\n' "$out" >&2
     miss "homebrew: $label: preflight must stay exit 0, exited $rc"
-  elif [[ "$(cat "$pf_br_calls")" != "--prefix" ]]; then
+  elif ! printf '%s\n' --prefix | cmp -s - "$pf_br_calls"; then
     printf 'brew calls:\n%s\n' "$(cat "$pf_br_calls")" >&2
     miss "homebrew: $label: preflight must call brew exactly once, as 'brew --prefix'"
   elif expect_report "$out" "$@"; then

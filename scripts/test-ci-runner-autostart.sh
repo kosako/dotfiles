@@ -49,12 +49,31 @@ tmp_roots=()
 # suite's INT, and the fake `colima start` of start-hang ignores TERM, so an
 # interrupted run left the wrapper running (up to its 600 s start deadline)
 # against a removed fixture.
+#
+# A fake can also outlive its parent: the fake colima of case 6o2 starts
+# `stubborn` (which ignores TERM) in the background and exits, so `stubborn`
+# is no longer a descendant anything here can walk, and only the wrapper's
+# Perl ends it (TERM to the group, then KILL 0.2 s later). So the background
+# wrapper is first asked to stop and given time to finish that, then every
+# child is stopped, then whatever still runs from a fixture root (by its path
+# on the command line) before the root goes (Codex review, PR #728). Each
+# step goes on when the one before fails (set -e must not cut the cleanup or
+# the signal re-sent after it).
 cleanup() {
-  local dir
-  stop_child_trees
+  local dir tries
+  if [[ -n "${w_pid:-}" ]] && kill -0 "$w_pid" 2>/dev/null; then
+    kill -TERM "$w_pid" 2>/dev/null || true
+    for ((tries = 0; tries < 25; tries++)); do
+      kill -0 "$w_pid" 2>/dev/null || break
+      sleep 0.2
+    done
+  fi
+  stop_child_trees || true
   for dir in "${tmp_roots[@]:-}"; do
-    [[ -n "$dir" ]] && chmod -R u+rwx "$dir" 2>/dev/null
-    [[ -n "$dir" ]] && rm -rf "$dir"
+    [[ -n "$dir" ]] || continue
+    pkill -KILL -f "$dir/" 2>/dev/null || true
+    chmod -R u+rwx "$dir" 2>/dev/null || true
+    rm -rf "$dir" 2>/dev/null || true
   done
   return 0
 }
@@ -73,6 +92,29 @@ if [[ -z "${CI_RUNNER_AUTOSTART_TEST_INNER:-}" ]]; then
     fail "test failed: an interrupted suite left processes behind or kept its fixture"
     status=1
   fi
+fi
+
+# The cleanup also stops a fake that outlived its parent (case 6o2's
+# `stubborn`, reparented when the fake colima exits): run it in a shell of its
+# own on a root that holds such an orphan, which ignores TERM.
+orphan_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-orphan.XXXXXX")"
+tmp_roots+=("$orphan_root")
+printf '#!/bin/sh\ntrap "" TERM\n: > "$1"\nwhile :; do sleep 1; done\n' > "$orphan_root/stubborn"
+chmod +x "$orphan_root/stubborn"
+sh -c '"$1" "$2" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready"
+for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
+  [[ -e "$orphan_root/ready" ]] && break
+  sleep 0.1
+done
+if [[ -e "$orphan_root/ready" ]] && pgrep -f "$orphan_root/stubborn" >/dev/null 2>&1 \
+  && bash -c "$(declare -f cleanup stop_child_trees kill_tree); tmp_roots=(\"\$1\"); w_pid=''; cleanup" \
+    orphan-cleanup "$orphan_root" \
+  && ! pgrep -f "$orphan_root/stubborn" >/dev/null 2>&1 && [[ ! -e "$orphan_root" ]]; then
+  ok "test passed: the cleanup stops a fake that outlived its parent and removes the fixture root"
+else
+  pkill -KILL -f "$orphan_root/" 2>/dev/null || true
+  fail "test failed: the cleanup left a fake that outlived its parent, or kept the fixture root"
+  status=1
 fi
 
 plist_rel="Library/LaunchAgents/local.dotfiles.ci-runner.plist"
