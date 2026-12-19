@@ -31,8 +31,10 @@
 // id is the IORegistry entry's id, not the device's serial number; nothing
 // else of the device is printed.
 // Exit status: 0 done, 1 an open or the re-enumeration failed, 2 the
-// registry could not be searched or a matching device's id could not be
-// read (nothing is opened), 3 (listing) no matching device, 4
+// registry could not be searched, a matching device's id could not be
+// read, or the search was cut short ("match: iterator invalid", the
+// registry changed under it: not every device was counted), nothing
+// opened, 3 (listing) no matching device, 4
 // (--reenumerate) the matching devices are not just the one with ID (none,
 // another one, or more than one: nothing is opened), 64 usage.
 //
@@ -140,10 +142,11 @@ int main(int argc, char **argv) {
     return 2;
   }
   // Every matching device is counted first; the one with the id asked for
-  // is kept, and opened only when it is the only one and every id could be
-  // read. The service object is that registry entry: a device that comes
-  // or goes after the count is not the one opened.
-  int found = 0, unread = 0, rc = 0;
+  // is kept, and opened only when it is the only one, every id could be
+  // read, and the search ran to its end. The service object is that
+  // registry entry: a device that comes or goes after the count is not the
+  // one opened.
+  int found = 0, unread = 0, cut = 0, rc = 0;
   io_service_t service, target = IO_OBJECT_NULL;
   while ((service = IOIteratorNext(it)) != IO_OBJECT_NULL) {
     found++;
@@ -161,8 +164,15 @@ int main(int argc, char **argv) {
       IOObjectRelease(service);
     }
   }
+  // IOIteratorNext gives 0 both at the end and when the registry changed
+  // under the iterator; only a valid iterator has counted every device. A
+  // search that found nothing may hand back no iterator at all: 0 devices.
+  if (it != IO_OBJECT_NULL && !IOIteratorIsValid(it)) {
+    printf("match: iterator invalid\n");
+    cut = 1;
+  }
   IOObjectRelease(it);
-  if (unread > 0) {
+  if (unread > 0 || cut) {
     rc = 2;
   } else if (doit) {
     if (found != 1 || target == IO_OBJECT_NULL) {

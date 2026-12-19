@@ -7,17 +7,20 @@
 // tool's main, so the tool's own checks decide what is opened.
 //
 // Usage: streamdeck-reenum-stub DEVICES OPEN [ARG...]
-//   DEVICES  "-" for none, "search-fails" for a search that fails, or the
+//   DEVICES  "-" for none, "search-fails" for a search that fails,
+//            "null-iterator" for one that succeeds with no iterator, or the
 //            matching devices' registry ids in the order the registry
 //            lists them, comma separated ("!" for one whose id cannot be
-//            read)
+//            read, "~" where the registry changes under the iterator: it
+//            gives no more devices and is no longer valid)
 //   OPEN     how opening goes: ok, plugin-fails, open-fails or
 //            reenumerate-fails
 //   ARG...   the tool's arguments
 // The tool's own output is left as it is. The stubs write one line to
 // stderr for each call that reaches the registry or a device ("stub:
-// search", "stub: plugin 0x<id>", "stub: open 0x<id>", "stub: reenumerate
-// 0x<id>", "stub: close 0x<id>"), and last "stub: unreleased <n>", the
+// search", "stub: valid?" when the iterator's validity is asked, "stub:
+// plugin 0x<id>", "stub: open 0x<id>", "stub: reenumerate 0x<id>", "stub:
+// close 0x<id>"), and last "stub: unreleased <n>", the
 // objects handed out and not released. Exit status: the tool's, or 99 for
 // a usage error of the harness.
 #include <stdint.h>
@@ -29,6 +32,7 @@
 #define IOServiceMatching stub_IOServiceMatching
 #define IOServiceGetMatchingServices stub_IOServiceGetMatchingServices
 #define IOIteratorNext stub_IOIteratorNext
+#define IOIteratorIsValid stub_IOIteratorIsValid
 #define IORegistryEntryGetRegistryEntryID stub_IORegistryEntryGetRegistryEntryID
 #define IOObjectRelease stub_IOObjectRelease
 #define IOCreatePlugInInterfaceForService stub_IOCreatePlugInInterfaceForService
@@ -39,7 +43,9 @@
 enum { kStubMax = 8, kStubIterator = 1000 };
 
 const mach_port_t stub_main_port = MACH_PORT_NULL;
-static int stub_count = 0, stub_next = 0, stub_search_fails = 0;
+static int stub_count = 0, stub_next = 0, stub_search_fails = 0, stub_null_iterator = 0;
+// Where the iterator stops being valid (-1: never): after that many devices.
+static int stub_cut_at = -1;
 static uint64_t stub_ids[kStubMax];
 static int stub_unreadable[kStubMax];
 // Objects handed out and not released: the iterator, then services 1..n.
@@ -65,18 +71,27 @@ kern_return_t stub_IOServiceGetMatchingServices(mach_port_t port, CFDictionaryRe
   if (stub_search_fails) {
     return KERN_FAILURE;
   }
+  if (stub_null_iterator) {
+    *existing = IO_OBJECT_NULL;
+    return KERN_SUCCESS;
+  }
   stub_iterator_live = 1;
   *existing = kStubIterator;
   return KERN_SUCCESS;
 }
 
 io_object_t stub_IOIteratorNext(io_iterator_t iterator) {
-  if (iterator != kStubIterator || stub_next >= stub_count) {
+  if (iterator != kStubIterator || stub_next >= stub_count || stub_next == stub_cut_at) {
     return IO_OBJECT_NULL;
   }
   stub_next++;
   stub_live[stub_next] = 1;
   return (io_object_t)stub_next;
+}
+
+boolean_t stub_IOIteratorIsValid(io_iterator_t iterator) {
+  fprintf(stderr, "stub: valid?\n");
+  return iterator == kStubIterator && stub_iterator_live && stub_next != stub_cut_at;
 }
 
 kern_return_t stub_IORegistryEntryGetRegistryEntryID(io_registry_entry_t entry, uint64_t *entryID) {
@@ -88,6 +103,11 @@ kern_return_t stub_IORegistryEntryGetRegistryEntryID(io_registry_entry_t entry, 
 }
 
 kern_return_t stub_IOObjectRelease(io_object_t object) {
+  // No object (a search that handed back no iterator): IOKit refuses it
+  // and nothing changes.
+  if (object == IO_OBJECT_NULL) {
+    return KERN_INVALID_ARGUMENT;
+  }
   if (object == kStubIterator && stub_iterator_live) {
     stub_iterator_live = 0;
   } else if (object >= 1 && (int)object <= stub_count && stub_live[object]) {
@@ -160,12 +180,18 @@ int main(int argc, char **argv) {
   }
   if (strcmp(argv[1], "search-fails") == 0) {
     stub_search_fails = 1;
+  } else if (strcmp(argv[1], "null-iterator") == 0) {
+    stub_null_iterator = 1;
   } else if (strcmp(argv[1], "-") != 0) {
     char *list = strdup(argv[1]), *item, *rest = list;
     while ((item = strsep(&rest, ",")) != NULL) {
       if (stub_count == kStubMax) {
         fprintf(stderr, "stub: too many devices\n");
         return 99;
+      }
+      if (strcmp(item, "~") == 0) {
+        stub_cut_at = stub_count;
+        continue;
       }
       if (strcmp(item, "!") == 0) {
         stub_unreadable[stub_count] = 1;

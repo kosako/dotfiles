@@ -40,9 +40,10 @@
 #   there before the tool runs. Every line of the history must be one this
 #   job writes; when one is not, or the history cannot be read or written,
 #   nothing is re-enumerated and where the log was read to is not saved, so
-#   the same failure is acted on once the history is fixed. When where the
-#   log was read to cannot be saved, nothing is re-enumerated either (Codex
-#   review, PR #691).
+#   the same failure is taken up once the history is fixed (the limit still
+#   holds then: with 3 attempts in the last 30 minutes, this stops). When
+#   where the log was read to cannot be saved, nothing is re-enumerated
+#   either (Codex review, PR #691).
 # - The listing must show one Stream Deck MK.2: with more than one it does
 #   nothing (which one dropped cannot be told) and records that. The tool is
 #   given the registry id that listing showed, and re-enumerates that device
@@ -356,6 +357,16 @@ save_state "$inode" "$next" "$next_sum" || exit 0
 rc=0
 "$tool" --reenumerate "$target" >/dev/null 2>&1 || rc=$?
 sleep "$settle"
-after="$(ids "$("$tool" 2>/dev/null)")"
-record result "rc=$rc after=$after"
+# The listing after: its ids only when it ran to its end (0, or 3 for no
+# device). A listing that failed may have printed some ids before it did
+# (one device's id, then another it could not read): the result then has
+# no ids, and the listing's own failure follows it (sweep #715 review).
+after_rc=0
+after_listing="$("$tool" 2>/dev/null)" || after_rc=$?
+if [[ "$after_rc" -eq 0 || "$after_rc" -eq 3 ]]; then
+  record result "rc=$rc after=$(ids "$after_listing")"
+else
+  record result "rc=$rc after=-"
+  record list-failed "rc=$after_rc"
+fi
 exit 0

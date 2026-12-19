@@ -39,20 +39,24 @@ set -euo pipefail
 #     and one after the old record is gone leaves no record (doctor: broken),
 #     never a record for another tool; other arguments are a usage error;
 #   - the tool (through the stub harness) opens only the one matching
-#     device with the id, after counting every device: none, another one,
-#     more than one is 4, an id it cannot read is 2 (none made up), a
+#     device with the id, after counting every device and finding the
+#     search ran to its end: none, another one, more than one is 4, an id
+#     it cannot read or a search cut short is 2 (no id made up), a
 #     malformed id is 64 before any search, and nothing is left unreleased;
 #   - the wrapper gives the tool the one registry id its listing showed, so
 #     a device added, swapped in or gone after the listing is not
 #     re-enumerated,
-#     and a tool built before that re-enumerates nothing; a failed listing
-#     and a failed re-enumeration are recorded with their codes, and only
-#     the attempt counts toward the limit; a stop file that cannot be made
+#     and a tool built before that re-enumerates nothing; a failed listing,
+#     a failed re-enumeration and a failed listing after it are recorded
+#     with their codes (no ids taken from a failed listing), and only the
+#     attempt counts toward the limit; a stop file that cannot be made
 #     is recorded and notified as stop-failed, never as a stop;
 #   - report_streamdeck_heal_history: a stop file is an action saying what
 #     happens once it goes, a history of whole lines this user cannot write
-#     is an action whose step keeps its lines (the attempts still count),
-#     and a last stop-failed record without a stop file is a warning.
+#     is an action whose step keeps its lines (the attempts still count;
+#     another user's file gets a copy made through mktemp, which leaves a
+#     link at a fixed name alone), and a last stop-failed record without a
+#     stop file is a warning.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
@@ -557,9 +561,10 @@ ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CO
 # Files in $wstate make it fail: list-rc (the listing exits with that
 # code), list-empty (it names no device and exits 0), reenum-rc (the
 # re-enumeration fails with that code), old-tool (a build from before the
-# id: only a bare --reenumerate), and add-after-list / swap-after-list /
+# id: only a bare --reenumerate), add-after-list / swap-after-list /
 # remove-after-list (a second device comes, the device is swapped, or it
-# goes, right after the listing).
+# goes, right after the listing), and after-list-rc (every listing after
+# the first prints the device's id, then exits with that code).
 wreset() {
   if [[ -d "$whome" ]]; then
     chmod -R u+rwx "$whome" 2>/dev/null || true
@@ -569,7 +574,7 @@ wreset() {
     "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut" "${wstate:?}/rot2" \
     "${wstate:?}/list-rc" "${wstate:?}/list-empty" "${wstate:?}/reenum-rc" "${wstate:?}/old-tool" \
     "${wstate:?}/add-after-list" "${wstate:?}/swap-after-list" "${wstate:?}/swapped" "${wstate:?}/lock-after-save" \
-    "${wstate:?}/remove-after-list"
+    "${wstate:?}/remove-after-list" "${wstate:?}/after-list-rc" "${wstate:?}/listed"
   mkdir -p "${wtool%/*}" "${wlog%/*}"
   cat > "$wtool" <<SH
 #!/bin/sh
@@ -591,6 +596,8 @@ if [ "\$1" = --reenumerate ]; then
 fi
 [ \$# -eq 0 ] || exit 64
 [ -e "\$w/no-device" ] && { echo "no device"; exit 3; }
+if [ -e "\$w/listed" ] && [ -e "\$w/after-list-rc" ]; then echo "found registry id \$a"; exit "\$(cat "\$w/after-list-rc")"; fi
+: > "\$w/listed"
 [ -e "\$w/list-rc" ] && { echo "match: 0xe00002bc"; exit "\$(cat "\$w/list-rc")"; }
 [ -e "\$w/list-empty" ] && exit 0
 [ -e "\$w/two" ] && echo "found registry id 0x300"
@@ -1318,6 +1325,26 @@ else
   flunk "a tool built before the id must re-enumerate nothing"
 fi
 
+# The listing after the re-enumeration fails having printed an id: the
+# result keeps the re-enumeration's code and no ids, and the listing's own
+# failure follows it (sweep #715 review).
+for after_case in "0:" "1:1"; do
+  wreset
+  wrun
+  printf '2' > "$wstate/after-list-rc"
+  reenum_want="${after_case%%:*}"
+  [[ -n "${after_case#*:}" ]] && printf '%s' "${after_case#*:}" > "$wstate/reenum-rc"
+  printf '%s\n' "$fail_line" >> "$wlog"
+  wrun
+  if [[ "$(call_list)" == "|--reenumerate 0x100|" ]] \
+    && [[ "$(sed -n '2,$p' "$wsd/streamdeck-heal.log" | cut -d' ' -f3-)" == "result rc=$reenum_want after=-"$'\n'"list-failed rc=2" ]] \
+    && ! grep -Eq ' result rc=[0-9]+ after=0x' "$wsd/streamdeck-heal.log"; then
+    pass "a listing after the re-enumeration that fails (rc=2, an id printed): result rc=$reenum_want after=-, then list-failed rc=2"
+  else
+    cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+    flunk "a listing after the re-enumeration that fails must not be taken as the ids after (re-enumeration rc $reenum_want)"
+  fi
+done
 for list_rc in 1 2; do
   wreset
   wrun
@@ -1534,8 +1561,59 @@ else
     flunk "an empty history that cannot be written must be an action"
   fi
   chmod 644 "$hdir/log.empty"
+  # A history of another user's (a test cannot make one: the branch is
+  # reached by redefining streamdeck_heal_history_is_mine in a subshell).
+  chmod 644 "$hdir/log"
+  printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n' > "$hdir/log"
+  chmod 444 "$hdir/log"
+  out="$( streamdeck_heal_history_is_mine() { return 1; }; { report_streamdeck_heal_history "$hdir/stopped" "$hdir/log"; report_actions; } 2>&1)"
+  if expect_report "$out" \
+    "[warn] Stream Deck heal history cannot be written by this user and is another user's, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): put a copy this user owns in its place, which keeps the attempts it counts" \
+    "[info] == next actions (1) ==" "        \$ $(streamdeck_heal_history_copy_step "$hdir/log")" ! "chmod u+w"; then
+    pass "a history of another user's is an action to put a copy this user owns in its place"
+  else
+    flunk "a history of another user's must be an action to put a copy this user owns in its place"
+  fi
 fi
 chmod 644 "$hdir/log"
+# The copy step as doctor prints it, run on a fixture (sweep #715 review):
+# a link at the fixed name next to the history (history.new) and the file
+# it points to stay as they are, the history keeps its lines and becomes a
+# regular file this user can write, and no temporary file is left; a copy
+# that fails changes nothing and leaves nothing.
+cdir="$tmp/copystep"
+mkdir -p "$cdir"
+chist="$cdir/streamdeck-heal.log"
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n1765000005 2026-12-06T03:00:05Z result rc=0 after=0x200\n' > "$chist"
+cp "$chist" "$tmp/copystep-before"
+chmod 444 "$chist"
+printf 'keep\n' > "$cdir/outside"
+ln -s "$cdir/outside" "$chist.new"
+step_rc=0
+/bin/sh -c "$(streamdeck_heal_history_copy_step "$chist")" >/dev/null 2>&1 || step_rc=$?
+if [[ "$step_rc" -eq 0 && -f "$chist" && ! -L "$chist" && -w "$chist" ]] && cmp -s "$chist" "$tmp/copystep-before" \
+  && [[ -L "$chist.new" && "$(readlink "$chist.new")" == "$cdir/outside" && "$(cat "$cdir/outside")" == keep ]] \
+  && [[ -z "$(find "$cdir" -name 'streamdeck-heal.log.??????' -print)" ]]; then
+  pass "the copy step keeps the lines, gives a file this user can write, and leaves a link at the fixed name and its target alone"
+else
+  find "$cdir" -print >&2
+  flunk "the copy step must keep the lines, give a writable file, and leave a link at the fixed name and its target alone"
+fi
+chmod 000 "$chist"
+if [[ -r "$chist" ]]; then
+  ok "test skipped: a copy that fails (this user reads a mode-000 file)"
+else
+  step_rc=0
+  /bin/sh -c "$(streamdeck_heal_history_copy_step "$chist")" >/dev/null 2>&1 || step_rc=$?
+  if [[ "$step_rc" -ne 0 && "$(file_mode "$chist")" == 0 && -L "$chist.new" && "$(cat "$cdir/outside")" == keep ]] \
+    && [[ -z "$(find "$cdir" -name 'streamdeck-heal.log.??????' -print)" ]]; then
+    pass "a copy step whose copy fails replaces nothing and leaves no temporary file"
+  else
+    find "$cdir" -print >&2
+    flunk "a copy step whose copy fails must replace nothing and leave no temporary file (rc $step_rc)"
+  fi
+fi
+chmod 644 "$chist"
 rm -f "$hdir/stopped" "$hdir/log" "$hdir/log.empty"
 mkdir "$hdir/log"
 check_history "a history that is no regular file is not checked" \
@@ -1599,7 +1677,10 @@ case "$real_gate" in
           flunk "$name"
         fi
       }
-      searched="stub: search|stub: unreleased 0"
+      # A search that ran: the iterator's validity is asked before anything
+      # is opened. One that failed or handed back no iterator: not asked.
+      searched="stub: search|stub: valid?|stub: unreleased 0"
+      search_only="stub: search|stub: unreleased 0"
       stub_case "the real listing: one device, its id, opens nothing (0)" 0 \
         "found registry id 0x100" "$searched" 0x100 ok
       stub_case "the real listing: two devices, both ids, opens nothing (0)" 0 \
@@ -1609,14 +1690,20 @@ case "$real_gate" in
         "registry id: 0xe00002ce" "$searched" '!' ok
       stub_case "the real listing: one id read and one not is 2" 2 \
         "found registry id 0x100|registry id: 0xe00002ce" "$searched" '0x100,!' ok
-      stub_case "the real listing: a search that fails is 2" 2 "match: 0x5" "$searched" search-fails ok
+      stub_case "the real listing: a search that fails is 2" 2 "match: 0x5" "$search_only" search-fails ok
+      stub_case "the real listing: a search the registry cut short is 2 (not every device counted)" 2 \
+        "found registry id 0x100|match: iterator invalid" "$searched" '0x100,~,0x300' ok
+      stub_case "the real listing: a search cut short before any device is 2, not 3" 2 \
+        "match: iterator invalid" "$searched" '~,0x100' ok
+      stub_case "the real listing: a search that hands back no iterator is no device (3)" 3 \
+        "no device" "$search_only" null-iterator ok
       stub_case "the real tool re-enumerates the one device with the id (0), and only it" 0 \
         "found registry id 0x100|open: 0x0|reenumerate: 0x0" \
-        "stub: search|stub: plugin 0x100|stub: open 0x100|stub: reenumerate 0x100|stub: close 0x100|stub: unreleased 0" \
+        "stub: search|stub: valid?|stub: plugin 0x100|stub: open 0x100|stub: reenumerate 0x100|stub: close 0x100|stub: unreleased 0" \
         0x100 ok --reenumerate 0x100
       stub_case "the real tool reads a 16-digit id back as the same device" 0 \
         "found registry id 0xffffffffffffffff|open: 0x0|reenumerate: 0x0" \
-        "stub: search|stub: plugin 0xffffffffffffffff|stub: open 0xffffffffffffffff|stub: reenumerate 0xffffffffffffffff|stub: close 0xffffffffffffffff|stub: unreleased 0" \
+        "stub: search|stub: valid?|stub: plugin 0xffffffffffffffff|stub: open 0xffffffffffffffff|stub: reenumerate 0xffffffffffffffff|stub: close 0xffffffffffffffff|stub: unreleased 0" \
         0xffffffffffffffff ok --reenumerate 0xffffffffffffffff
       stub_case "the real tool: another device than the id (swapped) is 4, nothing opened" 4 \
         "found registry id 0x500|not the one device: 0x100" "$searched" 0x500 ok --reenumerate 0x100
@@ -1629,16 +1716,22 @@ case "$real_gate" in
       stub_case "the real tool: the id and a device whose id cannot be read is 2, nothing opened" 2 \
         "found registry id 0x100|registry id: 0xe00002ce" "$searched" '0x100,!' ok --reenumerate 0x100
       stub_case "the real tool: a search that fails is 2, nothing opened" 2 \
-        "match: 0x5" "$searched" search-fails ok --reenumerate 0x100
+        "match: 0x5" "$search_only" search-fails ok --reenumerate 0x100
+      stub_case "the real tool: the search cut short after the id's device is 2, nothing opened" 2 \
+        "found registry id 0x100|match: iterator invalid" "$searched" '0x100,~' ok --reenumerate 0x100
+      stub_case "the real tool: the search cut short with a device not yet counted is 2, nothing opened" 2 \
+        "found registry id 0x100|match: iterator invalid" "$searched" '0x100,~,0x300' ok --reenumerate 0x100
+      stub_case "the real tool: a search that hands back no iterator is 4, nothing opened" 4 \
+        "not the one device: 0x100" "$search_only" null-iterator ok --reenumerate 0x100
       stub_case "the real tool: an open that fails is 1, with no re-enumeration" 1 \
         "found registry id 0x100|open: 0xe00002c5" \
-        "stub: search|stub: plugin 0x100|stub: open 0x100|stub: unreleased 0" 0x100 open-fails --reenumerate 0x100
+        "stub: search|stub: valid?|stub: plugin 0x100|stub: open 0x100|stub: unreleased 0" 0x100 open-fails --reenumerate 0x100
       stub_case "the real tool: a plug-in that cannot be made is 1" 1 \
         "found registry id 0x100|plugin: 0xe00002c7" \
-        "stub: search|stub: plugin 0x100|stub: unreleased 0" 0x100 plugin-fails --reenumerate 0x100
+        "stub: search|stub: valid?|stub: plugin 0x100|stub: unreleased 0" 0x100 plugin-fails --reenumerate 0x100
       stub_case "the real tool: a re-enumeration that fails is 1, and the device is closed" 1 \
         "found registry id 0x100|open: 0x0|reenumerate: 0xe00002c0" \
-        "stub: search|stub: plugin 0x100|stub: open 0x100|stub: reenumerate 0x100|stub: close 0x100|stub: unreleased 0" \
+        "stub: search|stub: valid?|stub: plugin 0x100|stub: open 0x100|stub: reenumerate 0x100|stub: close 0x100|stub: unreleased 0" \
         0x100 reenumerate-fails --reenumerate 0x100
       # Arguments that are not a listing or one id in the listing's form are
       # a usage error (64), told before the registry is searched.

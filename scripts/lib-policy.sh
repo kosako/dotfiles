@@ -887,6 +887,29 @@ report_streamdeck_heal_tool() {
   esac
 }
 
+# streamdeck_heal_history_is_mine FILE — whether FILE is this user's (test
+# -O): it picks the step that gives an unwritable history back (a test
+# redefines it to reach the other user's step, as it cannot make a file of
+# another user's).
+streamdeck_heal_history_is_mine() {
+  [[ -O "$1" ]]
+}
+
+# streamdeck_heal_history_copy_step HISTORY — the command that puts a copy
+# this user owns in HISTORY's place, keeping its lines (sweep #715): a new
+# file made by mktemp next to it (never a fixed name, which a link could sit
+# on and send the copy elsewhere), the copy into it, and the rename over
+# HISTORY only when the copy succeeded; a copy or rename that fails removes
+# the new file. Printed for a person to run, never run here.
+streamdeck_heal_history_copy_step() {
+  local history template
+  history="$(shell_quote_safe "$1")"
+  template="$(shell_quote_safe "$1.XXXXXX")"
+  # shellcheck disable=SC2016 # $(...) and $sdh_tmp belong to the printed command
+  printf 'sdh_tmp="$(mktemp %s)" && { cat %s > "$sdh_tmp" && mv -f "$sdh_tmp" %s || { rm -f "$sdh_tmp"; false; }; }' \
+    "$template" "$history" "$history"
+}
+
 # report_streamdeck_heal_history STOP HISTORY — the wrapper's own record
 # (#653): STOP the stop file it leaves after 3 re-enumerations in 30
 # minutes, HISTORY its history (one line each: epoch, UTC time, kind,
@@ -905,9 +928,10 @@ report_streamdeck_heal_tool() {
 # history aside. A history of whole lines this user cannot write (sweep
 # #715) is an action that keeps its lines, so the attempts in it still
 # count toward the limit: give the write permission back when the file is
-# this user's (test -O), else put a copy this user owns in its place. A
-# history that cannot be read is "not checked". Nothing is written: the
-# file is only asked about (test -w, test -O) and read.
+# this user's (streamdeck_heal_history_is_mine), else put a copy this user
+# owns in its place (streamdeck_heal_history_copy_step). A history that
+# cannot be read is "not checked". Nothing is written: the file is only
+# asked about (test -w, test -O) and read.
 report_streamdeck_heal_history() {
   local stop="$1" history="$2" last="" last_event="" line bad=0 kind_re
   # Each kind's own shape, as the wrapper checks it (its history_count).
@@ -939,12 +963,12 @@ report_streamdeck_heal_history() {
   fi
   # Whole lines the wrapper cannot append to: its lines are kept, so the
   # attempts in it still count toward the limit (sweep #715).
-  if [[ ! -w "$history" && -O "$history" ]]; then
+  if [[ ! -w "$history" ]] && streamdeck_heal_history_is_mine "$history"; then
     action "Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): give the write permission back, which keeps the attempts it counts" \
       "\$ chmod u+w $(shell_quote_safe "$history")"
   elif [[ ! -w "$history" ]]; then
     action "Stream Deck heal history cannot be written by this user and is another user's, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): put a copy this user owns in its place, which keeps the attempts it counts" \
-      "\$ cat $(shell_quote_safe "$history") > $(shell_quote_safe "$history.new") && mv -f $(shell_quote_safe "$history.new") $(shell_quote_safe "$history")"
+      "\$ $(streamdeck_heal_history_copy_step "$history")"
   fi
   if [[ -z "$last" ]]; then
     item "Stream Deck heal: nothing re-enumerated yet ($history is empty)"

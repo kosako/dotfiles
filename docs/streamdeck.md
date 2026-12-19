@@ -215,8 +215,9 @@ Stream Deck MK.2(USB の vendor 4057、product 165)は、使っている途中�
 - 回数は記録の試みの行で数えるので、試みは道具を走らせる前に記録する。再認識が失敗した試み(`result` の rc が 0 でない)も
   数え、一覧の失敗(`list-failed`)は試みでないので数えない。記録を読めない・書けないとき、読んだ位置を保存できないときは、
   かけない。記録にこの job の形でない行が 1 つでもあるとき(種類ごとに決まった形で照らす。壊れた行が試みを隠しうる)も、
-  かけない。記録を使えない間は、
-  読んだ位置も進めないので、記録を直した後の起動で 1 回だけかける(doctor が退避の手順を出す)。
+  かけない。記録を使えない間は読んだ位置も進めないので、待っていた失敗の行は、記録を直した後の起動で扱う。そのときも
+  回数の制限は効き、直近 30 分の試みが 3 回あれば、かけずに止まる。doctor が退避の手順を出すのは、形の壊れた記録だけ
+  で、退避した後は新しい記録で数え直す。書けないだけの記録には、下の doctor の項のとおり、行を残す手順を出す(#715)。
 - ログは 1 回だけ読み、読む前と後で inode が同じときだけ使う。読む途中でログが入れ替わったら、その回は
   何もせず、次の起動で新しいログを先頭から読む(同じ失敗の行に 2 回かけないため)。写しは file に書かず、memory にだけ持つ
   (ログの行にはシリアル番号が入っているため)。読んだ位置と一緒に、その位置までのログの cksum を持ち、同じ inode のまま
@@ -228,13 +229,15 @@ Stream Deck MK.2(USB の vendor 4057、product 165)は、使っている途中�
   `list-failed rc=0` を記録する。id を読めない機器があるときの一覧は exit 2 で、`list-failed rc=2` を記録してかけない。
 - 記録(`streamdeck-heal.log`)は 1 行ずつで、epoch、時刻、種類(`reenumerate` の試みと渡した id、`result` の結果と後の id、
   `no-device`、`list-failed`、`several-devices`、`stopped`、`stop-failed` など)を書く。アプリのログの行は写さない(機器の
-  シリアル番号が入っているため)。
+  シリアル番号が入っているため)。再認識後の一覧が 0 と 3 以外で失敗したときは、途中まで出た id を使わず、`result` の
+  後の id を `-` にして、続けて `list-failed` にその終了の値を書く。`result` の rc は再認識の値のまま残る。
 - doctor の「Stream Deck heal」の節が、道具の有無と元のコードとの一致、plist と wrapper、job の読み込み
   (`launchctl print`)、止めの file、最後の記録、記録に書けるかを見る(道具は走らせず、job も起こさない。書けるかは
   `test -w` で見るだけで、何も書かない)。組み立てていなければ、組み立ての手順を item で出す。形の正しい記録をこの user が
   書けないときは、wrapper は何もしないので action を出す。手順は記録の行を残すので、試みの数は回数の制限に入ったままになる。
-  この user の file なら書き込みの権限を戻す `chmod u+w`、ほかの user の file なら、この user のコピーを同じ場所に置く
-  `cat` と `mv -f` を出す(#715)。
+  この user の file なら書き込みの権限を戻す `chmod u+w` を出す。ほかの user の file なら、同じ directory に `mktemp` で
+  新しい file を作ってコピーし、コピーが成功したときだけ `mv -f` で置き換える手順を出す。決まった名前の一時 file は使わない
+  ので、そこに link があっても、その先を書き換えない。失敗したときは作った file を消す(#715)。
 - 入れ方(個人の Mac): `chezmoi apply` で plist と wrapper を置き、`./scripts/streamdeck-heal-build.sh` で道具を組み立てる。
   launchd は次の login から読む。すぐ動かすなら `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist`。
   止めるなら `launchctl bootout gui/$(id -u)/local.dotfiles.streamdeck-heal`(この login の間だけ。道具を消せば次の login の後も
