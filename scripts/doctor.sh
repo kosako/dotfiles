@@ -83,6 +83,68 @@ else
 fi
 ok "source directory: $(display_safe "$DOTFILES_ROOT")"
 
+# The commit gates' agent-tools deploy is read here, before any section can
+# name a chezmoi apply (the git hook gates section below reports it). Two
+# counts, kept apart (#719). Armable is the arming probe's own condition (a
+# regular file with the owner-execute bit, git_hook_gate_script_armable):
+# what apply arms on, so the next apply keeps or prunes the wiring by it; a
+# mode stat could not read is unknown (chezmoi reads it itself). Runnable is
+# what a commit needs now: a regular file this user can execute and read
+# (each is a script its interpreter opens: a dispatcher at 0100 execs, and
+# ruby then cannot read it). A script can carry the owner bit and not run for
+# this user (another owner, or no read bit: apply arms, and every commit is
+# blocked), or lack the owner bit and still run for this user through its
+# group or other bits (commits run the gates, and the next apply disarms
+# them; Codex review on PR #731).
+hook_gates_dir="$HOME/.config/git-hook-gates"
+hook_gates_deploy_dir="$HOME/.claude/agent-tools/scripts"
+hook_gates_scripts=(personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate)
+hook_gates_unarmable=""
+hook_gates_armunknown=""
+hook_gates_unrunnable=""
+for hook_gates_script in "${hook_gates_scripts[@]}"; do
+  hook_gates_armable=0
+  git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script" || hook_gates_armable=$?
+  case "$hook_gates_armable" in
+    0) ;;
+    1) hook_gates_unarmable+=" $hook_gates_script" ;;
+    *) hook_gates_armunknown+=" $hook_gates_script" ;;
+  esac
+  [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" \
+    && -r "$hook_gates_deploy_dir/$hook_gates_script" ]] \
+    || hook_gates_unrunnable+=" $hook_gates_script"
+done
+# When a chezmoi apply would arm (or may arm) the gates on scripts this user
+# cannot run, the fix comes first among the next actions: report_actions
+# lists them in the order they are registered, and the sections below name a
+# whole chezmoi apply for other reasons (the signing file, the gh credential
+# helper, the hooksPath). An apply before the fix arms gates that block
+# every commit (Codex review on PR #731). "May arm" is a mode stat could not
+# read: chezmoi reads it itself and may well arm, so a script this user
+# cannot run is still fixed first. Only a script that is sure not to arm
+# (no owner-execute bit, missing) keeps the apply from arming, and then
+# nothing is named here.
+hook_gates_fix_first=0
+if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
+  && module_active_for_profile "$profile" git-hook-gates \
+  && [[ -z "$hook_gates_unarmable" && -n "$hook_gates_unrunnable" ]]; then
+  hook_gates_fix_first=1
+  section "git hook gates deploy (before any chezmoi apply)"
+  hook_gates_fix_paths=""
+  for hook_gates_script in $hook_gates_unrunnable; do
+    hook_gates_fix_paths+=" $(shell_quote_safe "$hook_gates_deploy_dir/$hook_gates_script")"
+  done
+  if [[ -z "$hook_gates_armunknown" ]]; then
+    hook_gates_fix_reason="chezmoi apply arms the commit gates on it (each carries the owner-execute bit), and every git commit then fails closed"
+  else
+    hook_gates_fix_reason="whether chezmoi apply arms the commit gates on it is not checked (the owner-execute bit of:$hook_gates_armunknown could not be read), and if it does, every git commit fails closed"
+  fi
+  action "agent-tools deploy this user cannot read and execute:$hook_gates_unrunnable in $hook_gates_deploy_dir — $hook_gates_fix_reason: fix it before any chezmoi apply, the ones the next actions name included" \
+    "\$ ls -l$hook_gates_fix_paths   # each file or link itself: owner and mode" \
+    "\$ ls -lL$hook_gates_fix_paths   # what a link points to" \
+    "deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
+fi
+
 section "Git"
 if command -v git >/dev/null 2>&1; then
   ok "git: $(display_safe "$(git --version 2>/dev/null)")"
@@ -372,13 +434,6 @@ fi
 # gate but the git-identity one in prepare-commit-msg (agent-tools#449), and
 # git am runs none (docs/git-hook-gates.md).
 section "git hook gates (report-only)"
-hook_gates_dir="$HOME/.config/git-hook-gates"
-hook_gates_deploy_dir="$HOME/.claude/agent-tools/scripts"
-hook_gates_scripts=(personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate)
-hook_gates_deploy_complete=1
-for hook_gates_script in "${hook_gates_scripts[@]}"; do
-  [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" ]] || hook_gates_deploy_complete=0
-done
 # The shim stages are the module's declared .config/git-hook-gates/hooks/*
 # paths (modules.yaml is the one list; #361 grew it from pre-commit /
 # commit-msg to every stage the dispatcher passes through).
@@ -464,8 +519,16 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
           ok "global core.hooksPath -> managed shim directory"
           ;;
         "")
-          action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-            "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
+          if [[ "$hook_gates_fix_first" -eq 1 ]]; then
+            # --actions-only drops the warns that say this apply would arm
+            # scripts this user cannot run; the fix is the first next action
+            # (registered before the Git section), and the step says so.
+            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+              "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+          else
+            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+              "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
+          fi
           hook_gates_wired=0
           ;;
         *)
@@ -477,8 +540,28 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "git not found, cannot check core.hooksPath"
       hook_gates_wired=0
     fi
-    if [[ "$hook_gates_deploy_complete" -eq 1 ]]; then
+    if [[ -z "$hook_gates_unarmable" && -n "$hook_gates_armunknown" ]]; then
+      # The mode could not be read (stat failed or printed none): whether
+      # apply arms or keeps the gates is unknown, never "DISARMS" or "will
+      # NOT arm" (Codex review on PR #731). Whether commits are blocked now
+      # only needs -r and -x, so that is still said.
+      hook_gates_unknown_tail=""
+      if [[ -n "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+        hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable, so git commit is BLOCKED fail-closed now"
+      elif [[ -n "$hook_gates_unrunnable" ]]; then
+        hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable either"
+      fi
+      warn "whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of:$hook_gates_armunknown in $hook_gates_deploy_dir could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)$hook_gates_unknown_tail"
+    elif [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
+    elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      warn "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode) — or set enableGitHookGates=false and apply"
+    elif [[ -z "$hook_gates_unarmable" ]]; then
+      warn "agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
+    elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      warn "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)"
+    elif [[ -z "$hook_gates_unrunnable" ]]; then
+      warn "agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
       warn "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir — or set enableGitHookGates=false and apply"
     else
@@ -1468,6 +1551,13 @@ section "managed-path orphans"
 # #207): recursing into directories swept unrelated tool data that merely
 # quotes the header — ~/.claude session logs / paste-cache — into false
 # orphans (#174).
+# The plists of the launchd modules are left out of the actions here: their
+# own sections (private-backup auto, CI runner autostart, Stream Deck heal)
+# report a plist left on a profile without the module as one action,
+# launchctl bootout before rm -i. An rm -i here as well would put the
+# removal twice in the next actions, and for the later sections before the
+# bootout (Codex review on PR #731). They still count as orphans.
+orphan_launchd_plists=" Library/LaunchAgents/local.dotfiles.private-backup.plist Library/LaunchAgents/local.dotfiles.ci-runner.plist Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist "
 orphan_count=0
 while IFS= read -r module; do
   [[ -z "$module" ]] && continue
@@ -1478,6 +1568,9 @@ while IFS= read -r module; do
     grep -q "Managed by chezmoi" "$target" 2>/dev/null || continue
     if module_active_for_profile "$profile" "$module"; then
       item "managed and active: $target"
+    elif [[ "$orphan_launchd_plists" == *" $managed_path "* ]]; then
+      orphan_count=$((orphan_count + 1))
+      item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
     else
       orphan_count=$((orphan_count + 1))
       action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
@@ -4257,9 +4350,10 @@ section "Stream Deck heal (report-only)"
 # re-enumerates nothing when it cannot append an attempt (sweep #715). The
 # judgments are streamdeck_heal_tool_state, report_streamdeck_heal_tool and
 # report_streamdeck_heal_history in lib-policy.sh, tested on fixtures in
-# test-streamdeck-heal.sh. The tool is never run, nothing is written (the
-# history is only asked about with test -w), and nothing is started or
-# stopped.
+# test-streamdeck-heal.sh. On a profile without the module, a plist left in
+# place is an action naming bootout and rm (#720). The tool is never run,
+# nothing is written (the history is only asked about with test -w), and
+# nothing is started or stopped.
 streamdeck_heal_tool="$HOME/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME"
 streamdeck_heal_label="local.dotfiles.streamdeck-heal"
 streamdeck_heal_plist="$HOME/Library/LaunchAgents/$streamdeck_heal_label.plist"
@@ -4344,6 +4438,13 @@ if module_active_for_profile "$profile" streamdeck-heal; then
     report_streamdeck_heal_job
   fi
   report_streamdeck_heal_history "$streamdeck_heal_state_dir/streamdeck-heal.stopped" "$streamdeck_heal_state_dir/streamdeck-heal.log"
+elif [[ -e "$streamdeck_heal_plist" || -L "$streamdeck_heal_plist" ]]; then
+  # As the CI runner autostart and private-backup auto sections: apply never
+  # removes the plist of a module the profile does not list, and removing
+  # the file alone leaves a loaded job running for the rest of the login.
+  action "Stream Deck heal plist left in place: $streamdeck_heal_plist (streamdeck-heal module inactive for profile $profile) — launchd still loads it at every login" \
+    "\$ launchctl bootout gui/$(id -u)/$streamdeck_heal_label   # if it is loaded" \
+    "\$ rm -i $(shell_quote_safe "$streamdeck_heal_plist")"
 else
   item "Stream Deck heal not managed for profile $profile (streamdeck-heal module inactive)"
 fi

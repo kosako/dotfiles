@@ -149,10 +149,10 @@ else
 fi
 
 # 2b) Non-executable deploy (all four present, dispatcher chmod 644): must
-#     NOT arm. The probe requires the same `-x` readiness doctor and preflight
-#     report — a presence-only probe would arm here while preflight says
-#     "will NOT arm", and the armed shim then bricks every commit (Codex
-#     re-review on PR #197).
+#     NOT arm. The probe requires the owner-execute bit, the condition
+#     doctor and preflight judge arming on too (#719) — a presence-only probe
+#     would arm here while preflight says "will NOT arm", and the armed shim
+#     then bricks every commit (Codex re-review on PR #197).
 nonexec_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-git-hook-gates-nonexec.XXXXXX")"
 tmp_roots+=("$nonexec_root")
 mkdir -p "$nonexec_root/home"
@@ -162,7 +162,7 @@ if ! render_personal_into "$DOTFILES_ROOT" "$nonexec_root"; then
   fail "test failed: personal apply with a non-executable dispatcher did not render"
   status=1
 elif gate_files_absent "$nonexec_root/home"; then
-  ok "test passed: non-executable dispatcher stays unarmed (probe requires the same -x readiness as doctor/preflight)"
+  ok "test passed: non-executable dispatcher stays unarmed (probe requires the owner-execute bit, as doctor/preflight judge arming)"
 else
   fail "test failed: non-executable dispatcher armed the wiring (presence-only probe regression)"
   status=1
@@ -599,6 +599,99 @@ if grep -Eq 'git config --global --get core\.hooksPath' "$SCRIPT_DIR/doctor.sh" 
 else
   ok "test passed: no includes-less core.hooksPath read remains"
 fi
+
+# 7b) preflight judges "apply arms" on the arming probe's own condition
+#     (git_hook_gate_script_armable: a regular file with the owner-execute
+#     bit, #719), so for each deploy shape its verdict before apply must be
+#     what the render then does. The shapes sit where the owner-execute bit
+#     and running the file could part ways: the dispatcher at 0500 (owner
+#     bits only: arms), at 0100 (owner execute without read: arms, and
+#     preflight says commits would then fail, since ruby cannot read it;
+#     root reads it, so there it is complete), at 0611 (execute for group
+#     and other only: does not arm, even for root, who could run it), and
+#     linked to a file of another user that has the owner bit but that this
+#     user cannot execute (arms, and commits would fail; skipped where the
+#     host has no such file). The linked file is never run: nothing here
+#     commits.
+# arming_prediction HOME — preflight's apply-impact verdict on HOME: "arm"
+# (deploy complete), "arm-unrunnable" (apply arms what this user cannot
+# run), "no" (apply will NOT arm), or "unclear" (none or several of them, or
+# a failed run).
+arming_prediction() {
+  local out rc=0 said="" n=0
+  out="$(env -i PATH="$PATH" HOME="$1" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || rc=$?
+  if grep -Fq "[ok] agent-tools deploy complete: apply arms the commit gates" <<< "$out"; then
+    said=arm
+    n=$((n + 1))
+  fi
+  if grep -Fq "[warn] agent-tools deploy not readable and executable by the current user: apply WILL arm the commit gates" <<< "$out"; then
+    said=arm-unrunnable
+    n=$((n + 1))
+  fi
+  if grep -Fq "[warn] agent-tools deploy incomplete: apply will NOT arm the commit gates" <<< "$out"; then
+    said=no
+    n=$((n + 1))
+  fi
+  if [[ "$rc" -ne 0 || "$n" -ne 1 ]]; then
+    printf '%s\n' "$out" >&2
+    said=unclear
+  fi
+  printf '%s\n' "$said"
+}
+for arm_case in complete owner-only owner-exec-only group-other-only other-owner; do
+  arm_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-git-hook-gates-arm.XXXXXX")"
+  tmp_roots+=("$arm_root")
+  mkdir -p "$arm_root/home"
+  plant_gate_deploy "$arm_root/home" "${GATE_SCRIPTS[@]}"
+  arm_dispatcher="$arm_root/home/.claude/agent-tools/scripts/personal-git-hook-dispatcher"
+  case "$arm_case" in
+    complete) arm_want=arm ;;
+    owner-only)
+      chmod 0500 "$arm_dispatcher"
+      arm_want=arm
+      ;;
+    owner-exec-only)
+      chmod 0100 "$arm_dispatcher"
+      if [[ -r "$arm_dispatcher" ]]; then
+        arm_want=arm
+      else
+        arm_want=arm-unrunnable
+      fi
+      ;;
+    group-other-only)
+      chmod 0611 "$arm_dispatcher"
+      arm_want=no
+      ;;
+    other-owner)
+      if ! arm_target="$(other_owner_exec_file)"; then
+        item "skipped: arming prediction with a dispatcher of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"
+        continue
+      fi
+      rm -f "$arm_dispatcher"
+      ln -s "$arm_target" "$arm_dispatcher"
+      arm_want=arm-unrunnable
+      ;;
+  esac
+  arm_said="$(arming_prediction "$arm_root/home")"
+  if ! render_personal_into "$DOTFILES_ROOT" "$arm_root"; then
+    fail "test failed: personal apply with the $arm_case deploy did not render"
+    status=1
+    continue
+  fi
+  if gate_wiring_armed "$arm_root/home"; then
+    arm_rendered=arm
+  elif gate_files_absent "$arm_root/home"; then
+    arm_rendered=no
+  else
+    arm_rendered=partial
+  fi
+  if [[ "$arm_said" == "$arm_want" && "${arm_said%-unrunnable}" == "$arm_rendered" ]]; then
+    ok "test passed: $arm_case deploy -> preflight says $arm_said and the render is $arm_rendered"
+  else
+    fail "test failed: $arm_case deploy -> preflight said $arm_said (want $arm_want), the render is $arm_rendered"
+    status=1
+  fi
+done
 
 # 8) The four-script readiness list must stay identical in the arming
 #    template, doctor.sh, preflight.sh and this test's GATE_SCRIPTS (#307):

@@ -17,12 +17,18 @@
        apply after a deploy removal visibly disarms them (chezmoi prunes the
        then-empty renders).
 
-       Each script must be a regular file WITH the owner-execute bit — the
-       same `-x` readiness doctor and preflight report (Codex re-review on
-       PR #197: a presence-only probe would arm on a 0644 dispatcher while
-       preflight says "will NOT arm", and the armed shim then bricks every
-       commit). stat follows symlinks; owner-exec is perm/64 mod 2 (no
-       bitwise ops in templates).
+       Each script must be a regular file WITH the owner-execute bit (Codex
+       re-review on PR #197: a presence-only probe would arm on a 0644
+       dispatcher while preflight says "will NOT arm", and the armed shim
+       then bricks every commit). stat follows symlinks; owner-exec is
+       perm/64 mod 2 (no bitwise ops in templates). doctor and preflight
+       judge arming on this same condition (git_hook_gate_script_armable in
+       scripts/lib-policy.sh, #719), not on `-x`: a template cannot ask
+       whether the CURRENT user may run the file (chezmoi's stat carries no
+       owner, and lookPath fails the render on a file it may not execute).
+       The two differ for a script of another owner without execute for this
+       user (and for root); doctor and preflight check `-x` apart and warn
+       that the armed shims would then block every commit.
 
        Input: (dict "destDir" .chezmoi.destDir). destDir, not homeDir, so
        throwaway-destination renders (tests, CI) probe the destination they

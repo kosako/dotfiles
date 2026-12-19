@@ -80,9 +80,15 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
 1. **intent** = `enableGitHookGates`(profile の方針)。agent-tools を使う
    profile(personal)だけ true。work は false(会社マシンに deploy はない)。
 2. **readiness** = destination に agent-tools 配備が**完全に**存在すること
-   (dispatcher + 3 gate の **4 本すべてが regular file かつ実行可能**。
+   (dispatcher + 3 gate の **4 本すべてが regular file で、持ち主の実行 bit を持つ**。
    `.chezmoitemplates/git-hook-gates-armed` が render 時に destination を
-   probe する — doctor / preflight の `-x` 判定と同じ基準)。dispatcher 1 本や
+   probe する)。doctor / preflight も、武装するかを同じ条件(`lib-policy.sh` の
+   `git_hook_gate_script_armable`)で判定する(#719)。template は今の user が実行できるかを
+   調べられない(chezmoi の `stat` は持ち主を返さず、`lookPath` は実行できない file で render を
+   止める)。そのため doctor / preflight は、今の user が読めて実行できるか(`-r` と `-x`)を別に見る。
+   interpreter が本体を読むので、持ち主が 0100 にした dispatcher は実行の bit があっても動かない。
+   別の user の持ち物や読めない script で、今の user が動かせないものは、apply が武装し、commit が止まるので warn する。逆に、持ち主の実行 bit が無くても
+   今の user が実行できる script では、commit は gate を通るが、次の apply で武装が外れるので doctor が warn する。dispatcher 1 本や
    presence だけでは判定しない — gate 欠け・非実行の部分配備でも dispatcher は
    fail-closed なので、4 本が実行可能にそろって初めて安全に武装(arm)できる。
    本数は agent-tools 側の gate 追加に**追随が必須**(#239: identity gate 追加時、
@@ -100,8 +106,12 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
   するまでの間は fail-closed で commit が止まる(doctor が最も強く warn)。
 - `preflight` は apply **前**に 4 本の配備状態と「apply が武装するか」を報告する
   (apply impact)。`doctor` は apply **後**の配線 chain(shim とその中身 / hooksPath /
-  4 script)を report-only で監視し、「配線済みなのに配備不完全 = commit が
+  4 script)を report-only で監視し、「配線済みで、今の user が実行できない script がある = commit が
   止まっている」を最も強い警告にする(shim の中身の検査は下記「hook を入れる tool との衝突」)。
+  apply が今の user の動かせない script で武装するときは、持ち主と mode を直す action(`ls -l` と `ls -lL`)を、
+  next actions の先頭に出す。ほかの action が案内する `chezmoi apply` より先に並び、`--actions-only` でも出る。
+  stat が mode を読めないときは、武装するかを「確かめられない」と出し、武装しないとは言わない(chezmoi は mode を自分で読む)。
+  そのときも、今の user が動かせない script があれば、直す action を先頭に出す(chezmoi が武装しうるため)。
   capability off で配線が残置していれば
   それも warn する(git-hook-gates module が active な profile で capability を off に
   した場合は apply で prune される。profile 切替で module 自体が非 active になった場合は

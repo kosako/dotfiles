@@ -81,6 +81,21 @@ steps_consecutive() {
   grep -F -x -A1 -- "$first" <<< "$out" | grep -Fxq -- "$second"
 }
 
+# leftover_plist_actions_ok OUTPUT REASON BOOTOUT RM — OUTPUT (a run with
+# --actions-only) lists REASON as one next action, its BOOTOUT step right
+# after it and its RM step right after that, and the plist's removal (a line
+# holding RM) nowhere else: the managed-path orphan scan must not add a
+# second rm -i of a launchd plist, which for the sections after it came
+# before the bootout (Codex review on PR #731).
+leftover_plist_actions_ok() {
+  local out="$1" reason="$2" bootout="$3" rm_step="$4" line
+  line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$out" | grep -F -- ". $reason" || true)"
+  [[ -n "$line" && "$line" != *$'\n'* ]] \
+    && steps_consecutive "$out" "$line" "$bootout" \
+    && steps_consecutive "$out" "$bootout" "$rm_step" \
+    && [[ "$(grep -cF -- "$rm_step" <<< "$out")" -eq 1 ]]
+}
+
 # doctor_exit_fail LABEL RC OUTPUT — the doctor run of LABEL did not exit 0:
 # show its output and its exit status, then fail. A failure seen once is then
 # readable from the CI log (#378: CX-c failed once on the macOS runner with
@@ -2050,7 +2065,9 @@ if doctor_part 3; then
 #     nft prints it and as taken from the managed file). colima is a
 #     PATH-front fake that answers from files and logs every call, so the
 #     read-only contract is checked: only `colima list --json` and the three
-#     fixed `colima ssh --profile ci -- ...` reads are ever run.
+#     fixed `colima ssh --profile ci -- ...` reads are ever run. CV-14 runs
+#     the answers of test-lib.sh's ci_vm_case table, on which the autostart
+#     wrapper (test-ci-runner-autostart.sh) must give the same verdict (#721).
 cv_home="$fixture_home/cv"
 cv_dir="$cv_home/.colima/ci"
 cv_managed="$cv_dir/colima.yaml"
@@ -2373,6 +2390,29 @@ if [[ -s "$cv_state/calls" ]]; then
   fail "test failed: an inactive ci-runner-vm module must not probe colima"
   status=1
 fi
+# CV-14) the answers the autostart wrapper must judge the same way (#721,
+#        test-lib.sh's ci_vm_case table; test-ci-runner-autostart.sh runs
+#        the wrapper on every entry): pass -> both the no-share and the
+#        guard ok lines; refuse -> not both of them.
+for cv_i in "${!ci_vm_case_labels[@]}"; do
+  cv_healthy
+  printf '%s\n' "${ci_vm_case_mounts[$cv_i]}" > "$cv_state/mount-out"
+  printf '%s\n' "${ci_vm_case_routes[$cv_i]}" > "$cv_state/route-out"
+  printf '%s\n' "${ci_vm_case_nfts[$cv_i]}" > "$cv_state/nft-out"
+  cv_rc=0
+  cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+  cv_verdict=refuse
+  if grep -Fxq -- "$cv_no_share" <<< "$cv_out" && grep -Fxq -- "$cv_guard_ok" <<< "$cv_out"; then
+    cv_verdict=pass
+  fi
+  if [[ "$cv_rc" -eq 0 && "$cv_verdict" == "${ci_vm_case_verdicts[$cv_i]}" ]]; then
+    ok "test passed: CI runner VM ${ci_vm_case_labels[$cv_i]} -> $cv_verdict, as the autostart wrapper judges it"
+  else
+    printf '%s\n' "${cv_out:-<no output>}" >&2
+    fail "test failed: CI runner VM ${ci_vm_case_labels[$cv_i]} -> want ${ci_vm_case_verdicts[$cv_i]} (the autostart wrapper's verdict), got $cv_verdict (exit $cv_rc)"
+    status=1
+  fi
+done
 rm -rf "$cv_home" "$cv_fakebin" "$cv_state" "$cv_tools" "$cv_sysbin" "$cv_nojq"
 
 # CA) CI runner autostart (ci-runner-autostart module, #656 part 2). doctor
@@ -2561,11 +2601,24 @@ fi
 #        naming bootout and rm (launchd still loads it at every login); none
 #        -> not managed. Nothing probed either way.
 ca_healthy
+ca_left="CI runner autostart plist left in place: $ca_plist (ci-runner-autostart module inactive for profile work) — launchd still loads it at every login"
+ca_bootout="        \$ launchctl bootout $ca_domain/$ca_label   # if it is loaded"
+ca_rm="        \$ rm -i $(printf '%q' "$ca_plist")"
 doctor_expect "CI runner autostart work with a plist left in place -> action naming bootout and rm" ca_doctor "$ca_path" work -- \
-  "[warn] CI runner autostart plist left in place: $ca_plist (ci-runner-autostart module inactive for profile work) — launchd still loads it at every login" \
-  "        \$ launchctl bootout $ca_domain/$ca_label   # if it is loaded" \
-  "        \$ rm -i $(printf '%q' "$ca_plist")" \
+  "[warn] $ca_left" "$ca_bootout" "$ca_rm" \
   ! "$ca_plist_ok"
+# The managed plist carries the managed-by header, so the orphan scan sees
+# it too: under --actions-only its removal is still one step, after the
+# bootout (Codex review on PR #731).
+ca_rc=0
+ca_out="$(env -i PATH="$ca_path" HOME="$ca_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || ca_rc=$?
+if [[ "$ca_rc" -eq 0 ]] && leftover_plist_actions_ok "$ca_out" "$ca_left" "$ca_bootout" "$ca_rm"; then
+  ok "test passed: CI runner autostart plist left in place is one action under --actions-only, bootout then its only rm"
+else
+  printf '%s\n' "${ca_out:-<no output>}" >&2
+  fail "test failed: --actions-only must carry the CI runner autostart plist left in place as one action, bootout then rm, and no other rm of it (exit $ca_rc)"
+  status=1
+fi
 rm -f "$ca_plist"
 doctor_expect "CI runner autostart work without a plist -> not managed" ca_doctor "$ca_path" work -- \
   "[ok] CI runner autostart not managed (ci-runner-autostart module inactive for profile work)" \
@@ -2587,8 +2640,10 @@ rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 #      action naming the apply, and the job is not asked about. The wrapper's
 #      stop file -> action naming the rm; its last record -> item; a history
 #      this user cannot write -> action giving the write permission back
-#      (its attempts still count; sweep #715). The tool and record states
-#      are in test-streamdeck-heal.sh.
+#      (its attempts still count; sweep #715). The module-inactive profile
+#      (work): a plist left in place -> action naming bootout and rm, also
+#      under --actions-only (#720). The tool and record states are in
+#      test-streamdeck-heal.sh.
 sdh_home="$fixture_home/sdh"
 sdh_fakebin="$fixture_home/sdhfake"
 sdh_state="$fixture_home/sdhstate"
@@ -2687,6 +2742,35 @@ else
     "        \$ chmod u+w $(printf '%q' "$sdh_sd/streamdeck-heal.log")"
 fi
 chmod 644 "$sdh_sd/streamdeck-heal.log"
+# work does not list the module (#720): a plist left in place -> action
+# naming bootout and rm, in the full report and under --actions-only
+# (launchd still loads it at every login, and removing the file alone
+# leaves a loaded job running); none -> not managed. Nothing probed.
+sdh_ready "not running" 0
+sdh_left="Stream Deck heal plist left in place: $sdh_plist (streamdeck-heal module inactive for profile work) — launchd still loads it at every login"
+sdh_bootout="        \$ launchctl bootout $sdh_domain/$sdh_label   # if it is loaded"
+sdh_rm="        \$ rm -i $(printf '%q' "$sdh_plist")"
+doctor_expect "Stream Deck heal work with a plist left in place -> action naming bootout and rm" sdh_doctor "$sdh_fakebin:$PATH" work -- \
+  "[warn] $sdh_left" "$sdh_bootout" "$sdh_rm" \
+  ! "[ok] Stream Deck heal: managed" "Stream Deck heal not managed"
+sdh_rc=0
+sdh_out="$(env -i PATH="$sdh_fakebin:$PATH" HOME="$sdh_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || sdh_rc=$?
+if [[ "$sdh_rc" -eq 0 ]] && leftover_plist_actions_ok "$sdh_out" "$sdh_left" "$sdh_bootout" "$sdh_rm"; then
+  ok "test passed: Stream Deck heal plist left in place is one action under --actions-only, bootout then its only rm"
+else
+  printf '%s\n' "${sdh_out:-<no output>}" >&2
+  fail "test failed: --actions-only must carry the Stream Deck heal plist left in place as one action, bootout then rm, and no other rm of it (exit $sdh_rc)"
+  status=1
+fi
+rm -f "$sdh_plist"
+doctor_expect "Stream Deck heal work without a plist -> not managed" sdh_doctor "$sdh_fakebin:$PATH" work -- \
+  "[info] - Stream Deck heal not managed for profile work (streamdeck-heal module inactive)" \
+  ! "left in place"
+if [[ -s "$sdh_state/calls" ]]; then
+  cat "$sdh_state/calls" >&2
+  fail "test failed: an inactive streamdeck-heal module must not probe launchctl"
+  status=1
+fi
 rm -rf "${sdh_home:?}" "${sdh_fakebin:?}" "${sdh_state:?}"
 
 # PA) private-backup auto (private-backup-auto module, #671). doctor stays
@@ -2925,11 +3009,22 @@ fi
 # PA-7) work does not list the module: a plist left in place -> action
 #       naming bootout and rm; none -> not managed. Nothing probed.
 pa_healthy
+pa_left="private-backup auto plist left in place: $pa_plist (private-backup-auto module inactive for profile work) — launchd still loads it at every login"
+pa_bootout="        \$ launchctl bootout $pa_domain/$pa_label   # if it is loaded"
+pa_rm="        \$ rm -i $(printf '%q' "$pa_plist")"
 doctor_expect "private-backup auto work with a plist left in place -> action naming bootout and rm" pa_doctor "$pa_path" work -- \
-  "[warn] private-backup auto plist left in place: $pa_plist (private-backup-auto module inactive for profile work) — launchd still loads it at every login" \
-  "        \$ launchctl bootout $pa_domain/$pa_label   # if it is loaded" \
-  "        \$ rm -i $(printf '%q' "$pa_plist")" \
+  "[warn] $pa_left" "$pa_bootout" "$pa_rm" \
   ! "$pa_plist_ok"
+# As CA-10: the orphan scan adds no second removal of the plist.
+pa_rc=0
+pa_out="$(env -i PATH="$pa_path" HOME="$pa_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || pa_rc=$?
+if [[ "$pa_rc" -eq 0 ]] && leftover_plist_actions_ok "$pa_out" "$pa_left" "$pa_bootout" "$pa_rm"; then
+  ok "test passed: private-backup auto plist left in place is one action under --actions-only, bootout then its only rm"
+else
+  printf '%s\n' "${pa_out:-<no output>}" >&2
+  fail "test failed: --actions-only must carry the private-backup auto plist left in place as one action, bootout then rm, and no other rm of it (exit $pa_rc)"
+  status=1
+fi
 rm -f "$pa_plist"
 doctor_expect "private-backup auto work without a plist -> not managed" pa_doctor "$pa_path" work -- \
   "[ok] private-backup auto not managed (private-backup-auto module inactive for profile work)" \
@@ -6115,6 +6210,175 @@ hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> ea
   "[warn] global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path" \
   "$hg_complete" \
   ! "shims present, executable and managed" "shim missing, not a regular file, or not executable: $hg_shims/pre-commit" "$hg_canary" "shim overwritten"
+# HG-3d) complete is the arming probe's condition, the owner-execute bit
+#        (#719), with each script readable and executable by this user: a
+#        dispatcher at 0500 (owner bits alone) is complete. Without the read
+#        bit (0100) it still arms but cannot run (ruby cannot open it; Codex
+#        review on PR #731): wired, commits are blocked; either way the fix
+#        of owner and mode is the FIRST next action, before every chezmoi
+#        apply any action names (the signing file's, the hooksPath's), so a
+#        list run from the top fixes the deploy before it is armed; this is
+#        checked across the whole --actions-only list, where the warns are
+#        muted. A gate linked to a file of another user that has the owner
+#        bit but that this user cannot execute (-x fails, not -r) is the
+#        same split, wired and not wired. The linked file is never run.
+#        Skipped where the host has no such file, and the read-bit cases
+#        under root (root reads a mode-0100 file).
+hg_unrunnable_wired() {
+  printf '[warn] agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry): %s in %s — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode) — or set enableGitHookGates=false and apply' "$1" "$hg_deploy"
+}
+hg_unrunnable_unwired() {
+  printf '[warn] agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry): %s in %s — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)' "$1" "$hg_deploy"
+}
+# hg_fix_lines NAME [WHY] — set hg_fix_reason, hg_fix_ls and hg_fix_lsl to
+# the fix-first action for the one script NAME and its two ls steps; WHY is
+# what follows the dash (the sure "arms" unless given).
+hg_fix_lines() {
+  local why="${2:-chezmoi apply arms the commit gates on it (each carries the owner-execute bit), and every git commit then fails closed}"
+  hg_fix_reason="agent-tools deploy this user cannot read and execute: $1 in $hg_deploy — $why: fix it before any chezmoi apply, the ones the next actions name included"
+  hg_fix_ls="        \$ ls -l $(printf '%q' "$hg_deploy/$1")   # each file or link itself: owner and mode"
+  hg_fix_lsl="        \$ ls -lL $(printf '%q' "$hg_deploy/$1")   # what a link points to"
+}
+hg_fix_how="        deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
+hg_fix_apply="        \$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+# hg_fix_first_ok LABEL — a --actions-only run on personal in $hg_home (with
+# the caller's PATH) lists the fix of hg_fix_lines as one action with its
+# three steps in a row, the hooksPath action's apply waits for it, and every
+# chezmoi apply step of the whole list comes after the fix (two at least:
+# the signing file's and the hooksPath's).
+hg_fix_first_ok() {
+  local out rc=0 line fix_end applies apply_first
+  out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || rc=$?
+  line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$out" | grep -F -- ". $hg_fix_reason" || true)"
+  # || true: with pipefail a grep that finds nothing would end the suite
+  # under set -e instead of failing this case.
+  fix_end="$(grep -nFx -- "$hg_fix_how" <<< "$out" | head -n 1 | cut -d: -f1 || true)"
+  applies="$(grep -nF -- '        $ chezmoi apply' <<< "$out" | cut -d: -f1 | tr '\n' ' ' || true)"
+  apply_first="$(grep -nF -- '        $ chezmoi apply' <<< "$out" | head -n 1 | cut -d: -f1 || true)"
+  if [[ "$rc" -eq 0 && -n "$line" && "$line" != *$'\n'* ]] \
+    && steps_consecutive "$out" "$line" "$hg_fix_ls" \
+    && steps_consecutive "$out" "$hg_fix_ls" "$hg_fix_lsl" \
+    && steps_consecutive "$out" "$hg_fix_lsl" "$hg_fix_how" \
+    && grep -Fxq -- "$hg_fix_apply" <<< "$out" \
+    && [[ -n "$fix_end" && -n "$apply_first" && "$apply_first" -gt "$fix_end" ]] \
+    && [[ "$(wc -w <<< "$applies" | tr -d ' ')" -ge 2 ]]; then
+    ok "test passed: hook gates readiness under --actions-only, $1: the fix of owner and mode comes before every chezmoi apply in the list (applies on lines $applies, fix ending on line $fix_end)"
+  else
+    printf '%s\n' "${out:-<no output>}" >&2
+    fail "test failed: under --actions-only, $1: the fix of owner and mode must come before every chezmoi apply in the list, and the hooksPath and signing actions must still name theirs (exit $rc; applies on lines ${applies:-none}, fix ending on line ${fix_end:-none})"
+    status=1
+  fi
+}
+hg_setup 1 "${hg_all[@]}"
+chmod 0500 "$hg_deploy/personal-git-hook-dispatcher"
+hg_expect "wired + a dispatcher with the owner bits alone (0500) -> complete" -- \
+  "$hg_complete" ! "deploy INCOMPLETE" "not readable and executable by the current user" "agent-tools deploy this user cannot read and execute"
+hg_setup 1 "${hg_all[@]}"
+chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
+  ok "test skipped: hook gates readiness with an unreadable dispatcher (this user reads a mode-0100 file)"
+else
+  hg_fix_lines personal-git-hook-dispatcher
+  hg_expect "wired + a dispatcher with the owner-execute bit but no read bit (0100) -> BLOCKED, not complete, and the fix comes first" -- \
+    "$(hg_unrunnable_wired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_setup 0 "${hg_all[@]}"
+  chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+  hg_expect "not wired + an unreadable dispatcher (0100) -> apply would arm what cannot run, the fix is its own action and the hooksPath apply waits for it" -- \
+    "$(hg_unrunnable_unwired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
+    ! "$hg_complete" "$hg_both_incomplete" "after agent-tools has deployed the dispatcher"
+  hg_fix_first_ok "not wired + an unreadable dispatcher (0100)"
+fi
+if hg_other="$(other_owner_exec_file)"; then
+  hg_fix_lines personal-ai-trailer-gate
+  hg_setup 1 "${hg_all[@]}"
+  rm -f "$hg_deploy/personal-ai-trailer-gate"
+  ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
+  hg_expect "wired + a gate of another user this user cannot execute -> BLOCKED, not complete, and the fix comes first" -- \
+    "$(hg_unrunnable_wired personal-ai-trailer-gate)" "[warn] $hg_fix_reason" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_setup 0 "${hg_all[@]}"
+  rm -f "$hg_deploy/personal-ai-trailer-gate"
+  ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
+  hg_expect "not wired + a gate of another user this user cannot execute -> apply would arm what cannot run, the fix is its own action" -- \
+    "$(hg_unrunnable_unwired personal-ai-trailer-gate)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_fix_first_ok "not wired + a gate of another user this user cannot execute"
+else
+  item "skipped: hook gates readiness with a gate of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"
+fi
+# HG-3e) the other split (Codex review on PR #731): a dispatcher of another
+#        user at 0655 lacks the owner-execute bit the arming probe reads, yet
+#        this user runs it through its group / other bit. Wired, commits run
+#        the gates now and the next apply disarms them: never "BLOCKED".
+#        Not wired, apply will not arm. A test cannot chown, so a PATH-front
+#        stat answers 655 for the dispatcher alone (the file stays 0755 and
+#        this user's, so -x holds); every other stat goes to the real one.
+hg_fakestat="$fixture_home/hg-fakestat"
+hg_real_stat="$(command -v stat)"
+mkdir -p "$hg_fakestat"
+# The answer for the dispatcher is read from the file "answer" next to it:
+# a mode (655), "fail" (HG-3f: stdout but a failure, as a GNU stat given
+# BSD's -f) or "junk" (HG-3f: exit 0 without an octal mode).
+printf '655\n' > "$hg_fakestat/answer"
+cat > "$hg_fakestat/stat" <<SH
+#!/bin/sh
+last=""
+for arg in "\$@"; do last="\$arg"; done
+if [ "\$last" = $(shell_single_quote "$hg_deploy/personal-git-hook-dispatcher") ]; then
+  answer="\$(cat $(shell_single_quote "$hg_fakestat/answer"))"
+  case "\$answer" in
+    fail) echo "  File: x"; exit 1 ;;
+    junk) echo "-rwxr-xr-x"; exit 0 ;;
+    *) echo "\$answer"; exit 0 ;;
+  esac
+fi
+exec $(shell_single_quote "$hg_real_stat") "\$@"
+SH
+chmod +x "$hg_fakestat/stat"
+hg_setup 1 "${hg_all[@]}"
+PATH="$hg_fakestat:$PATH" hg_expect "wired + a dispatcher without the owner-execute bit that this user runs -> the next apply disarms, not BLOCKED" -- \
+  "[warn] agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack): personal-git-hook-dispatcher in $hg_deploy — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)" \
+  ! "BLOCKED" "$hg_complete" "$hg_both_incomplete"
+hg_setup 0 "${hg_all[@]}"
+PATH="$hg_fakestat:$PATH" hg_expect "not wired + a dispatcher without the owner-execute bit that this user runs -> apply will not arm" -- \
+  "[warn] agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack): personal-git-hook-dispatcher in $hg_deploy — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)" \
+  ! "BLOCKED" "$hg_complete" "$hg_both_incomplete"
+# HG-3f) a mode stat cannot read (it fails, or prints no octal mode) is
+#        unknown, never "DISARMS" or "will NOT arm": chezmoi reads the mode
+#        itself, so a GNU stat ahead of the system one says nothing about the
+#        render (Codex review on PR #731). The file is 0755 and this user's,
+#        so commits are not blocked, and no fix-first action is named. With
+#        the dispatcher at 0100 as well, this user cannot run it and chezmoi
+#        may arm, so the fix still comes first (the last case).
+hg_unknown="[warn] whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of: personal-git-hook-dispatcher in $hg_deploy could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)"
+printf 'fail\n' > "$hg_fakestat/answer"
+hg_setup 1 "${hg_all[@]}"
+PATH="$hg_fakestat:$PATH" hg_expect "wired + a stat that fails on the dispatcher -> arming not checked, not DISARMS" -- \
+  "$hg_unknown" \
+  ! "DISARMS" "BLOCKED" "will NOT arm" "$hg_complete" "$hg_both_incomplete" "agent-tools deploy this user cannot read and execute"
+printf 'junk\n' > "$hg_fakestat/answer"
+hg_setup 0 "${hg_all[@]}"
+PATH="$hg_fakestat:$PATH" hg_expect "not wired + a stat that prints no mode for the dispatcher -> arming not checked, not will NOT arm" -- \
+  "$hg_unknown" \
+  ! "DISARMS" "BLOCKED" "will NOT arm" "$hg_complete" "$hg_both_incomplete" "agent-tools deploy this user cannot read and execute"
+# The mode unknown and the dispatcher at 0100 (this user cannot read it):
+# chezmoi may well arm, so the fix still comes first, before every chezmoi
+# apply in the list, with the arming named as not checked (Codex review on
+# PR #731). Skipped under root (it reads a mode-0100 file).
+printf 'fail\n' > "$hg_fakestat/answer"
+hg_setup 0 "${hg_all[@]}"
+chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
+  ok "test skipped: hook gates readiness with an unreadable dispatcher and a failing stat (this user reads a mode-0100 file)"
+else
+  hg_fix_lines personal-git-hook-dispatcher "whether chezmoi apply arms the commit gates on it is not checked (the owner-execute bit of: personal-git-hook-dispatcher could not be read), and if it does, every git commit fails closed"
+  PATH="$hg_fakestat:$PATH" hg_expect "not wired + a failing stat and an unreadable dispatcher (0100) -> arming not checked, and the fix still comes first" -- \
+    "$hg_unknown; this user cannot read and execute: personal-git-hook-dispatcher either" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
+    ! "DISARMS" "will NOT arm" "$hg_complete" "$hg_both_incomplete"
+  PATH="$hg_fakestat:$PATH" hg_fix_first_ok "not wired + a failing stat and an unreadable dispatcher (0100)"
+fi
+rm -rf "$hg_fakestat"
 # HG-4) nothing wired + the dispatcher alone -> both halves incomplete.
 hg_setup 0 personal-git-hook-dispatcher
 hg_expect "not wired + dispatcher only -> deploy and wiring both incomplete" -- \
