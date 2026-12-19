@@ -1600,26 +1600,34 @@ chezmoi・yq・python3・git・age が必要(render job と bash32 の render gr
 
 dev-tunnel module(#706)を検証する。personal でコマンド `~/.local/bin/dev-tunnel` が実行可能で apply され work ではされないこと
 (work が持つ自前の file は byte 単位で不変)、1 行目の `#!/bin/bash` と 2 行目の managed-by の header、`allow_tunnels=true` の 1 行
-(source のコピーで `allowNetworkTunnels` を false にすると `allow_tunnels=false`)、home の path と template の残りが無いこと。
+(source のコピーで `allowNetworkTunnels` を false にすると `allow_tunnels=false`)、render 時の home(test 専用の `HOME` で
+render する)と destination の path、template の残りが無いこと。
 動きは、OpenSSH 10 で実測した挙動を再現する test 用の ssh(master の状態を file に持つ。同じ転送の重複は 0、使用中のポートは 255、無い
 転送の cancel は error を出して 0、`-O check` は `Master running (pid=N)`、master のいないソケットは `Connection refused`。相手側の
 コマンドは `/bin/sh` で実際に走らせ、test 用の `nc` が引数を検査する)を PATH の先頭に置く。fixture の home は短い path にする。
 次の設定は、ssh を起動する前に exit 2 で止めること: file が無い、symlink、知らない key、1〜65535 の外や先頭が 0 の
-ポート、ポートの重複、host が 2 回、host が 2 語、host が `-` で始まる、host に `user@`、host の行が無い、制御文字。`up` が master を
+ポート、ポートの重複、host が 2 回、host が 2 語、host が `-` で始まる、host に `user@`、host の行が無い、制御文字。設定に誤りが
+あっても `status` は接続の状態を出し、記録どおりのポートを設定と比べずに出して(`fixed*` も `no longer in` も出さず、`pending` の
+種類は `unknown`)、`up` と同じ行の誤りを最後に 1 回出して exit 2 で終わること(接続中、`down` の後、state の無いとき)。`up` が master を
 1 つだけ、専用の制御ソケットと pin した option(`ClearAllForwardings=yes`、keepalive など)で起動し、各ポートを `127.0.0.1` と
 `[::1]` から相手の `localhost` へだけ転送すること、master 以外の ssh がすべて `-F none` と `ProxyCommand=false` と固定の宛先で
 動くこと、state の directory が 0700、2 回目の `up` が接続も転送も増やさないこと。`status` が転送とアプリの応答(相手での
-`nc -z localhost <port>`)を分けて出し、確認に失敗すれば `unknown` と出すこと。`add` と `remove` の一時のポート、`down` が専用の
-master だけを閉じて state を消すこと、次の接続に一時のポートを持ち越さないこと。使用中のポートを理由と `lsof` の手順つきで
+`nc -z localhost <port>`)を分けて出し、確認に失敗すれば `unknown` と出すこと、転送できないポートや `pending` のポートが
+あっても 0 で終わること。lock の descriptor(fd 9)がどの ssh にも渡らないこと。test 用の ssh が fd 9 を受け継いだ実行を
+記録し、master の起動、転送、取り消し、終了、相手での確認を見る。fd 9 を開いた実行を記録できることも確かめる。
+`add` と `remove` の一時のポート、`down` が専用の master だけを閉じて state を消すこと、次の接続に一時のポートを持ち越さないこと。使用中のポートを理由と `lsof` の手順つきで
 失敗にし、片方だけできた待ち受けを取り消すこと、終わった接続を `status` が `down` と出して `up` が残ったソケットを消してから
 新しい master を起動すること、接続の失敗、答えない制御ソケット、形の違う state の file。別の master の state では `up` と `add` が
-止まり `down` は閉じること(`down` の前の呼び出しの数で、転送も取り消しも送らないことを見る)。判定できない check(知らない
+止まり `down` は閉じること(`down` の前の呼び出しの数で、転送も取り消しも送らないことを見る)。pid は同じまま設定の host だけを
+書き換えると、`add` も `up` と同じ案内で止まり、転送を送らず state も変えないこと。判定できない check(知らない
 文言、起動できない ssh、別の file についての `No such file or directory` で 255)ではソケットも state も消さないこと、ソケットの
 名前のソケットでない file と消せない state で `up` が接続しないこと、終了の後にソケットが残る `down` を失敗にすること。
 取り消せなかった半分と途中で止まった `remove` が `pending` を残し、`remove` が消し、`add` が転送し直すこと、転送し直しに
 失敗した `pending` は残ること。symlink の
-制御ソケット・state の file・state の directory を使わないこと、`allowNetworkTunnels=false` の render で `up` と `add` が接続しない
-こと、別の process が flock で持つ lock で `up` と `status` が止まり、その process がいなくなれば取れて終わりに外れること、
+制御ソケット・state の file・state の directory を使わないこと。state の directory の親を検索できないとき、`down`・`status`・`remove` が
+理由を出して 1 で終わり ssh を起動しないこと(root では飛ばす)と、無いと確かめられたときは `down` が 0 で終わること。
+`allowNetworkTunnels=false` の render で `up` と `add` が接続も転送もしないこと(その前に作った接続でも)と、その接続に `status`・
+`remove`・`down` が動くこと、別の process が flock で持つ lock で `up` と `status` が止まり、その process がいなくなれば取れて終わりに外れること、
 共有の lock の間は `status` が動き変更は止まること、制御ソケットの path を
 byte で数えて長すぎれば ssh の前に止めること(UTF-8 の名前の home を含む)、使い方の終了コードも見る。fixture は `/tmp` の下に作る
 (macOS の TMPDIR の下では制御ソケットの path が上限を超えるため)。chezmoi・yq・python3・perl が必要(render job と bash32 の

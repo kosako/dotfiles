@@ -11,8 +11,12 @@ set -euo pipefail
 # ::1 only, both or neither, (5) keep fixed and temporary ports apart, with
 # no temporary port carried into a new connection, (6) close only its own
 # connection, (7) report a lost connection, a port in use and a failed
-# connect as failures, and (8) connect nothing when allowNetworkTunnels is
-# false.
+# connect as failures, (8) connect nothing when allowNetworkTunnels is
+# false, also on a connection made before, (9) never hand the lock's
+# descriptor to an ssh, (10) refuse add when the configuration's host
+# changed while connected, (11) show the connection from status when the
+# configuration has an error, then that error, exit 2, and (12) not read a
+# state directory that cannot be checked as no connection.
 # Renders into throwaway destinations; never touches the real home or runs
 # a real ssh: a fake ssh (below) keeps a master's state in files and copies
 # what OpenSSH 10 was measured to do (#706): a repeated forward is accepted,
@@ -68,9 +72,12 @@ failed() {
 section "dev-tunnel: managed set per profile"
 
 # 1) personal applies the command, executable; work does not, and a file of
-#    its own at the path stays byte-identical.
+#    its own at the path stays byte-identical. The personal render runs with
+#    a home of its own (.chezmoi.homeDir follows HOME), so 2) can look for
+#    it in the command.
 personal_root="$base/personal"
-if ! render_profile_into "$DOTFILES_ROOT" "$personal_root" personal; then
+render_home="$base/render-home"
+if ! HOME="$render_home" render_profile_into "$DOTFILES_ROOT" "$personal_root" personal; then
   fail "test failed: personal apply did not render"
   exit 1
 fi
@@ -109,10 +116,10 @@ if [[ "$(grep -c '^allow_tunnels=' "$dt_on")" -eq 1 ]] && grep -Fxq 'allow_tunne
 else
   failed "personal must render exactly one allow_tunnels=true line"
 fi
-if ! grep -Fq "$personal_root" "$dt_on" && ! grep -Fq '{{' "$dt_on"; then
-  pass "the rendered command holds no home path and no template left over"
+if ! grep -Fq "$render_home" "$dt_on" && ! grep -Fq "$personal_root" "$dt_on" && ! grep -Fq '{{' "$dt_on"; then
+  pass "the rendered command holds neither the render's home nor its destination, and no template left over"
 else
-  failed "the rendered command holds the render's home path or template text"
+  failed "the rendered command holds the render's home path, its destination or template text"
 fi
 off_parent="$base/off"
 mkdir -p "$off_parent"
@@ -152,9 +159,14 @@ cat >"$fakebin/ssh" <<'EOF'
 # (binds whose cancel prints only the first line of the "not forwarded"
 # answer and exits 0, removing nothing), busy_half (binds whose forward
 # fails with only the first line of the measured refusal, exit 255).
+# fd9 lists every run that found descriptor 9 (dev-tunnel's lock) open: a
+# master that kept it would hold the lock for as long as it runs.
 set -u
 f="$FAKE_SSH_DIR"
 printf '%s\n' "$*" >>"$f/calls"
+if { true >&9; } 2>/dev/null; then
+  printf '%s\n' "$*" >>"$f/fd9"
+fi
 ctl="" op="" master=0 specs=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -555,6 +567,20 @@ if grep -Eq '^  4321  temporary ' <<<"$out"; then
 else
   failed "add after a new up must forward the port"
 fi
+# The lock's descriptor reaches no ssh: masters started, forwards, cancels,
+# the exit and the remote check all ran since 4) without fd 9. The fake
+# notices it when it is there (a run of its own with fd 9 open).
+fd9_probe="$base/fd9-probe"
+mkdir -p "$fd9_probe"
+FAKE_SSH_DIR="$fd9_probe" "$fakebin/ssh" -O check dev-tunnel 9>>"$fd9_probe/lock" 2>/dev/null || true
+if [[ ! -e "$fake/fd9" && -s "$fd9_probe/fd9" ]] && [[ "$(masters_started)" -eq 2 ]] \
+  && grep -Fq -- " -O cancel " "$fake/calls" && grep -Fq -- " -O exit " "$fake/calls" \
+  && grep -Fq -- "-o BatchMode=yes -T dev-tunnel sh -c " "$fake/calls"; then
+  pass "no ssh run (master, forward, cancel, exit, remote check) inherits the lock's descriptor"
+else
+  out="$(cat "$fake/fd9" 2>/dev/null || true)"
+  failed "every ssh must run with the lock's descriptor (fd 9) closed"
+fi
 
 section "dev-tunnel: failures"
 
@@ -574,10 +600,10 @@ else
   failed "a port in use must fail with its cause, the other ports forwarded, no half left"
 fi
 dt status
-if grep -Eq '^  3001  fixed +not forwarded +-$' <<<"$out" && grep -Eq '^  3000  fixed +forwarded ' <<<"$out"; then
-  pass "status shows the fixed port that could not be forwarded"
+if [[ "$rc" -eq 0 ]] && grep -Eq '^  3001  fixed +not forwarded +-$' <<<"$out" && grep -Eq '^  3000  fixed +forwarded ' <<<"$out"; then
+  pass "status shows the fixed port that could not be forwarded, and exits 0 (it could show the connection)"
 else
-  failed "status must show 3001 as not forwarded"
+  failed "status must show 3001 as not forwarded, with exit 0"
 fi
 rm -f "$fake/busy"
 
@@ -667,6 +693,97 @@ else
   failed "a state of another master must stop up and add, and down must still close it"
 fi
 
+# 12b) The configuration's host changed while connected (the master and its
+#      pid are the same): add, like up, refuses with the same advice and
+#      sends no forward, so nothing of the Mac recorded shows up here; the
+#      state stays as it was.
+cp "$cfg" "$base/cfg.saved"
+fresh
+dt up
+sed -e 's/^host .*/host other/' "$base/cfg.saved" >"$cfg"
+cp "$state/forwards" "$base/state.before"
+forwards_before="$(grep -c -- ' -O forward ' "$fake/calls")"
+dt add 4321
+add_rc="$rc"
+add_out="$out"
+dt up
+if [[ "$add_rc" -eq 1 && "$rc" -eq 1 ]] \
+  && grep -Fq "connected to mini, not other of the configuration: run dev-tunnel down, then dev-tunnel up" <<<"$add_out" \
+  && grep -Fq "connected to mini, not other of the configuration: run dev-tunnel down, then dev-tunnel up" <<<"$out" \
+  && [[ "$(grep -c -- ' -O forward ' "$fake/calls")" -eq "$forwards_before" && "$(fwd_lines 4321)" -eq 0 ]] \
+  && cmp -s "$base/state.before" "$state/forwards"; then
+  pass "add on a connection to another host than the configured one refuses (exit 1), like up, and sends no forward"
+else
+  out="$add_out"$'\n'"$out"
+  failed "add must refuse when the configuration's host is not the one connected, before any forward"
+fi
+cp "$base/cfg.saved" "$cfg"
+
+# 12c) status with an error in the configuration: the file is read once, so
+#      the error names the right line, the one up reports, once and last;
+#      no half-read value is used (no fixed port shown as no longer listed,
+#      the kind of a pending port unknown); the connection is still shown,
+#      and status exits 2 whether connected or not.
+fresh
+dt up
+printf 'pending 4500\n' >>"$state/forwards"
+printf '# dev-tunnel\n\nhost mini\nports\t3000 3001 70000\n  ports 5173\n' >"$cfg"
+want_err="dev-tunnel: $cfg line 4: not a port (1-65535): 70000"
+dt status
+status_rc="$rc"
+status_out="$out"
+dt up
+up_err="$out"
+if [[ "$status_rc" -eq 2 && "$rc" -eq 2 && "$up_err" == "$want_err" ]] \
+  && [[ "$(grep -cFx "$want_err" <<<"$status_out")" -eq 1 && "$(tail -n 1 <<<"$status_out")" == "$want_err" ]] \
+  && grep -Fq "connection: up (master pid 4001)" <<<"$status_out" \
+  && grep -Eq '^  3000  fixed +forwarded ' <<<"$status_out" \
+  && grep -Eq '^  5173  fixed +forwarded ' <<<"$status_out" \
+  && grep -Eq '^  4500  unknown +pending +-$' <<<"$status_out" \
+  && ! grep -Fq 'fixed*' <<<"$status_out" && ! grep -Fq "no longer in" <<<"$status_out" \
+  && grep -Fq "the configuration could not be read (its error follows)" <<<"$status_out"; then
+  pass "status on a connection with an error in the configuration: the connection as recorded, nothing compared with half a file, the right line last, exit 2"
+else
+  out="$status_out"
+  failed "status with a broken configuration must show the connection, use nothing of the file, name the right line and exit 2"
+fi
+dt down
+dt status
+if [[ "$rc" -eq 2 ]] && grep -Fq "connection: down. Fix the configuration (its error follows), then run  dev-tunnel up" <<<"$out" \
+  && [[ "$(tail -n 1 <<<"$out")" == "$want_err" ]] && ! grep -Fq "host is given twice" <<<"$out"; then
+  pass "status after down with an error in the configuration names the right line (exit 2)"
+else
+  failed "status after down with a broken configuration must name the right line and exit 2"
+fi
+fresh
+printf 'host mini\nports 3000 70000\n' >"$cfg"
+dt status
+no_state_rc="$rc"
+no_state_out="$out"
+printf 'ports 3000\nhost mini\nports 70000\n' >"$cfg"
+dt status
+if [[ "$no_state_rc" -eq 2 && "$rc" -eq 2 ]] \
+  && [[ "$(tail -n 1 <<<"$no_state_out")" == "dev-tunnel: $cfg line 2: not a port (1-65535): 70000" ]] \
+  && [[ "$(tail -n 1 <<<"$out")" == "dev-tunnel: $cfg line 3: not a port (1-65535): 70000" ]] \
+  && grep -Fq "host: unknown" <<<"$out" && grep -Fq "connection: down. Fix the configuration" <<<"$out" \
+  && ! grep -Eq "given twice|listed twice" <<<"$no_state_out$out" && [[ -z "$(calls)" ]]; then
+  pass "status with no state and an error in the configuration names the line up would (exit 2), and runs no ssh"
+else
+  out="$no_state_out"$'\n'"$out"
+  failed "status with no state and a broken configuration must name the right line and exit 2"
+fi
+fresh
+cp "$base/cfg.saved" "$cfg"
+dt up
+printf 'pending 4500\n' >>"$state/forwards"
+dt status
+if [[ "$rc" -eq 0 ]] && grep -Eq '^  4500  temporary +pending +-$' <<<"$out" \
+  && ! grep -Fq "could not be read" <<<"$out"; then
+  pass "with the configuration read, a pending port not in it is shown as temporary"
+else
+  failed "a pending port not in a configuration that was read must be shown as temporary"
+fi
+
 # 13) A check that fails for another reason than "no master" removes nothing:
 #     the master may be alive.
 fresh
@@ -750,7 +867,7 @@ dt up
 up_rc="$rc"
 up_out="$out"
 dt status
-if [[ "$up_rc" -eq 1 ]] && grep -Fq "its 127.0.0.1 half could not be cancelled" <<<"$up_out" \
+if [[ "$up_rc" -eq 1 && "$rc" -eq 0 ]] && grep -Fq "its 127.0.0.1 half could not be cancelled" <<<"$up_out" \
   && grep -Fq "run  dev-tunnel remove 3001" <<<"$up_out" && grep -Fxq "pending 3001" "$state/forwards" \
   && grep -Eq '^  3001  fixed +pending +-$' <<<"$out" && grep -Fq "pending: cut short" <<<"$out"; then
   pass "a forward whose first half could not be undone is pending, not forwarded"
@@ -923,10 +1040,67 @@ else
 fi
 rm -f "$state"
 
+# 16b) A state directory that cannot be checked (its parent cannot be
+#      searched) may hold a connection: down does not call it "not
+#      connected", status and remove give the reason, all exit 1 and no ssh
+#      runs. Absent for certain, down is still 0 and status says down.
+state_parent="$dt_home/.local/state/dotfiles"
+if [[ "$(id -u)" == 0 ]]; then
+  ok "skipped (running as root): a state directory behind an unsearchable parent"
+else
+  fresh
+  dt up
+  calls_before="$(calls | wc -l | tr -d ' ')"
+  want_err="dev-tunnel: could not tell whether a dev-tunnel connection is up: $state cannot be checked (Permission denied)"
+  chmod 600 "$state_parent"
+  dt down
+  down_rc="$rc"
+  down_out="$out"
+  dt status
+  status_rc="$rc"
+  status_out="$out"
+  dt remove 3000
+  remove_rc="$rc"
+  remove_out="$out"
+  chmod 700 "$state_parent"
+  if [[ "$down_rc" -eq 1 && "$status_rc" -eq 1 && "$remove_rc" -eq 1 ]] \
+    && [[ "$down_out" == "$want_err" && "$status_out" == "$want_err" && "$remove_out" == "$want_err" ]] \
+    && [[ "$(calls | wc -l | tr -d ' ')" -eq "$calls_before" && -f "$fake/master" && "$(fwd_lines 3000)" -eq 2 ]]; then
+    pass "a state directory behind an unsearchable parent is not read as no connection: down, status and remove say why (exit 1) and run no ssh"
+  else
+    out="$down_out"$'\n'"$status_out"$'\n'"$remove_out"
+    failed "a state directory that cannot be checked must not be read as absent"
+  fi
+  dt down
+  if [[ "$rc" -eq 0 ]] && grep -Fq "closed the dev-tunnel connection to mini" <<<"$out"; then
+    pass "once the parent can be searched again, down closes the connection"
+  else
+    failed "down must close the connection once its state directory can be checked again"
+  fi
+fi
+fresh
+dt down
+nothing_rc="$rc"
+nothing_out="$out"
+mkdir -p "$state_parent"
+dt down
+parent_rc="$rc"
+parent_out="$out"
+dt status
+if [[ "$nothing_rc" -eq 0 && "$parent_rc" -eq 0 && "$rc" -eq 1 ]] \
+  && [[ "$nothing_out" == "not connected" && "$parent_out" == "not connected" ]] \
+  && grep -Fq "connection: down. Run  dev-tunnel up" <<<"$out" && [[ -z "$(calls)" ]]; then
+  pass "a state directory absent for certain (no .local, or its parent there without it): down says not connected (exit 0), status says down"
+else
+  out="$nothing_out"$'\n'"$parent_out"$'\n'"$out"
+  failed "an absent state directory must still read as not connected"
+fi
+
 section "dev-tunnel: policy, lock, paths, usage"
 
-# 17) allowNetworkTunnels=false: up and add connect nothing; status and down
-#     still work.
+# 17) allowNetworkTunnels=false: up and add connect and forward nothing, also
+#     on a connection made before the profile turned it off; status, remove
+#     and down still work on that connection.
 fresh
 dt_bin="$dt_off"
 dt up
@@ -945,6 +1119,43 @@ if [[ "$rc" -eq 0 ]]; then
   pass "allowNetworkTunnels=false: down still works"
 else
   failed "allowNetworkTunnels=false must not stop down"
+fi
+fresh
+dt_bin="$dt_on"
+dt up
+dt add 4321
+forwards_before="$(grep -c -- ' -O forward ' "$fake/calls")"
+dt_bin="$dt_off"
+dt up
+up_rc="$rc"
+up_out="$out"
+dt add 5555
+if [[ "$up_rc" -eq 1 && "$rc" -eq 1 ]] && grep -Fq "allowNetworkTunnels is false" <<<"$up_out" \
+  && grep -Fq "allowNetworkTunnels is false" <<<"$out" && [[ "$(masters_started)" -eq 1 ]] \
+  && [[ "$(grep -c -- ' -O forward ' "$fake/calls")" -eq "$forwards_before" && "$(fwd_lines 5555)" -eq 0 ]]; then
+  pass "allowNetworkTunnels=false on a connection made before: up and add forward nothing more"
+else
+  out="$up_out"$'\n'"$out"
+  failed "allowNetworkTunnels=false must stop up and add on an existing connection before any forward"
+fi
+dt status
+status_rc="$rc"
+status_out="$out"
+dt remove 4321
+remove_rc="$rc"
+remove_out="$out"
+dt down
+if [[ "$status_rc" -eq 0 && "$remove_rc" -eq 0 && "$rc" -eq 0 ]] \
+  && grep -Fq "connection: up (master pid 4001)" <<<"$status_out" \
+  && grep -Eq '^  4321  temporary +forwarded ' <<<"$status_out" \
+  && grep -Fq "4321  temporary  removed" <<<"$remove_out" \
+  && [[ "$(grep -c -- ' -O cancel -L .*:4321:' "$fake/calls")" -eq 2 && "$(fwd_lines 4321)" -eq 0 ]] \
+  && grep -Fq "closed the dev-tunnel connection to mini" <<<"$out" \
+  && grep -Fxq -- "${ctl_prefix}-O exit dev-tunnel" "$fake/calls" && [[ ! -e "$ctl" && ! -e "$fake/master" ]]; then
+  pass "allowNetworkTunnels=false on a connection made before: status shows it, remove cancels a port and down closes it"
+else
+  out="$status_out"$'\n'"$remove_out"$'\n'"$out"
+  failed "allowNetworkTunnels=false must leave status, remove and down working on an existing connection"
 fi
 dt_bin="$dt_on"
 
