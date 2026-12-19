@@ -175,9 +175,10 @@ paths_fold_equal() {
   local rc=0
   # perl's own environment could change how it reads the arguments: a
   # PERL_UNICODE that decodes them already makes the decode below fail and
-  # fall back to ASCII (Codex review, PR #727), and PERL5OPT / PERL5LIB could
-  # load other code. Clear them, and -C0 turns the decoding of @ARGV off.
-  env -u PERL_UNICODE -u PERL5OPT -u PERL5LIB perl -C0 -e '
+  # fall back to ASCII (Codex review, PR #727), and PERL5OPT / PERL5LIB /
+  # PERLLIB (read when PERL5LIB is unset) could load other code. Clear them,
+  # and -C0 turns the decoding of @ARGV off.
+  env -u PERL_UNICODE -u PERL5OPT -u PERL5LIB -u PERLLIB perl -C0 -e '
     use strict; use warnings; use feature "fc";
     use Unicode::Normalize qw(NFD);
     use Encode qw(decode);
