@@ -491,3 +491,25 @@ if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 3 failed' <<< "$output"; then
   exit 1
 fi
 ok "an entry with an empty or null track_only is refused (exit 1) and never planned or installed"
+
+# #724 review: has() does not see through a merge key (<<) or an alias, so a
+# track_only: true reached that way read as absent (false) and the entry was
+# installed. Aliases and merge keys are resolved before track_only is read:
+# an entry that takes track_only: true through a merge key is track-only.
+cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
+  - &fixture-tracked-base {name: fixture-tracked-base, source: brew_formula, track_only: true}
+  - {<<: *fixture-tracked-base, name: fixture-merge-tracked}
+YAML
+: > "$fixture/installs"
+if output="$(INVENTORY_TEST_STATE=empty run_fixture "$installer" --apply 2>&1)"; then
+  merge_exit=0
+else
+  merge_exit=$?
+fi
+if grep -Fq 'fixture-merge-tracked' "$fixture/installs" || grep -Fq 'install: fixture-merge-tracked' <<< "$output" \
+  || grep -Fq 'fixture-tracked-base' "$fixture/installs"; then
+  printf 'exit %s\n%s\n' "$merge_exit" "$output" >&2
+  fail "an entry that takes track_only: true through a merge key must be track-only, never installed"
+  exit 1
+fi
+ok "an entry that takes track_only: true through a merge key is track-only"

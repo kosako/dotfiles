@@ -2060,9 +2060,13 @@ known_package_sources() {
 # file, not user input, so values are not passed through strenv.
 # track_only is "false" only when the key is absent: an explicit empty string
 # or null prints as "" or "null" so that validation refuses it (#724). The
-# // default would also turn null into false and leave "" as it is.
+# // default alone would also turn null into false and leave "" as it is.
+# explode(.) resolves aliases and merge keys first: has() does not see
+# through them, so a track_only: true reached that way would read as absent.
+# select + // instead of if / else: the expression must work on a yq older
+# than 4.54.1 too (scripts/README.md, the batch read).
 catalog_packages() {
-  yq '.packages[]? | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), (if has("track_only") then (.track_only | tostring) else "false" end)] | join("|")' "$PACKAGES_FILE"
+  yq 'explode(.) | .packages[]? | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ((select(has("track_only")) | .track_only | tostring) // "false")] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as
@@ -2168,7 +2172,7 @@ go_bin_dir() {
 # Capture the WHOLE list before matching: `probe | grep -q` can lose an
 # installed entry to SIGPIPE under pipefail (#143).
 installed_inventory() {
-  local source="$1" inventory dir query_status
+  local source="$1" inventory dir query_status names name
   case "$source" in
     brew_formula) brew list --formula -1 2>/dev/null ;;
     brew_leaves) brew leaves 2>/dev/null ;;
@@ -2194,10 +2198,15 @@ installed_inventory() {
       [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || return 1
       # -L tests what an entry points to: a symlink to an executable file
       # counts as installed, so --apply never replaces a version put there
-      # by hand (#724). A dangling link is not counted (go install puts a
-      # real file in its place); a link find cannot follow (a loop) fails
-      # the query, which leaves the inventory unknown.
-      find -L "$dir" -maxdepth 1 -type f -perm -u+x -exec basename {} \; 2>/dev/null ;;
+      # by hand (#724). A dangling link is not counted; a link find cannot
+      # follow (a loop) fails the query, which leaves the inventory unknown.
+      # Executable means by the user running this (-x), not the owner's bit
+      # (-perm -u+x read another owner's 0500 file as installed).
+      names="$(find -L "$dir" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; 2>/dev/null)" || return 1
+      while IFS= read -r name; do
+        [[ -n "$name" && -f "$dir/$name" && -x "$dir/$name" ]] && printf '%s\n' "$name"
+      done <<< "$names"
+      return 0 ;;
     mas)
       inventory="$(mas list 2>/dev/null)" || return 1
       printf '%s\n' "$inventory" | LC_ALL=C awk '{print $1}' 2>/dev/null ;;

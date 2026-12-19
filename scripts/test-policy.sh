@@ -985,6 +985,31 @@ for bad in '""' 'null'; do
     "$fixture/scripts/validate-policy.sh" personal
 done
 
+# Aliases and merge keys are resolved before track_only is read (#724
+# review): has() does not see through them, so a value reached through an
+# alias or a merge key read as absent. Read straight from catalog_packages.
+make_fixture
+cat > "$fixture/alias-packages.yaml" <<'YAML'
+presets:
+  tracked: &tracked {name: alias-tracked, source: brew_formula, track_only: true}
+  empty: &empty {name: alias-empty, source: brew_formula, track_only: ""}
+packages:
+  - *tracked
+  - {<<: *tracked, name: merge-tracked}
+  - {<<: *empty, name: merge-empty}
+  - {name: plain, source: brew_formula}
+YAML
+run_ok "track_only reached through an alias or a merge key reads as written" \
+  env FIXTURE_LIB="$fixture/scripts/lib-policy.sh" ALIAS_CATALOG="$fixture/alias-packages.yaml" bash -c '
+    source "$FIXTURE_LIB"
+    PACKAGES_FILE="$ALIAS_CATALOG"
+    rows="$(catalog_packages 2>/dev/null)"
+    grep -Fxq "alias-tracked|brew_formula|||true" <<< "$rows" \
+      && grep -Fxq "merge-tracked|brew_formula|||true" <<< "$rows" \
+      && grep -Fxq "merge-empty|brew_formula|||" <<< "$rows" \
+      && grep -Fxq "plain|brew_formula|||false" <<< "$rows"
+  '
+
 make_fixture
 : > "$fixture/.chezmoidata/packages.yaml"
 run_fail_contains \
