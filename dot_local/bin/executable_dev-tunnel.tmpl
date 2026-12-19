@@ -15,7 +15,12 @@
 #
 # - The configuration is ~/.config/dotfiles/dev-tunnel.local (not managed,
 #   one per Mac): "host <ssh alias>" and "ports <port> ...". The alias, its
-#   HostName and user live in ~/.ssh/config.local (docs/ssh.md).
+#   HostName and user live in ~/.ssh/config.local (docs/ssh.md). up and add
+#   stop at an error in it before any ssh runs; status still shows the
+#   connection, or why it cannot be checked, then the error (exit 2);
+#   remove and down do not read it.
+#   add, like up, refuses a connection to another host than the configured
+#   one (the host was changed while connected): down, then up.
 # - One SSH connection of its own carries every forward: a master started
 #   with a control socket in ~/.local/state/dotfiles/dev-tunnel/ (0700), and
 #   each port added and cancelled through that socket (ssh -O). Other SSH
@@ -67,7 +72,14 @@ usage: dev-tunnel <command> [PORT...]
   down            close the dev-tunnel connection (other SSH sessions stay)
 configuration: ~/.config/dotfiles/dev-tunnel.local ("host <ssh alias>",
 "ports <port> ..."). See docs/dev-tunnel.md in the dotfiles repo.
-exit: 0 done / 1 failed or not connected / 2 usage or configuration
+exit: 0 done / 1 failed / 2 usage or configuration
+  up, add, remove  1 also when one port of several was not done, and
+                   (add, remove) when not connected
+  status  0 when connected, whatever each port shows; 1 when not connected
+          or the connection cannot be checked (the reason is shown); 2 when
+          the configuration has an error, reported last, after the
+          connection or the reason it could not be checked
+  down    0 also when not connected (nothing to close)
 EOF
 }
 
@@ -132,26 +144,30 @@ trap 'exit 143' TERM
 
 cfg_host=""
 cfg_ports=()
-# load_config — read the configuration into cfg_host and cfg_ports. Lines are
-# "host <alias>" (once) and "ports <port> ..." (any number); a line starting
-# with "#" is a comment. Anything else is refused with the line's number,
-# and nothing in the file is ever run.
-load_config() {
-  local line n=0 key rest extra word
+cfg_errs=()
+# parse_config — read the configuration into cfg_host and cfg_ports. Lines
+# are "host <alias>" (once) and "ports <port> ..." (any number); a line
+# starting with "#" is a comment. Anything else is refused with the line's
+# number, and nothing in the file is ever run. The file is read once, and
+# cfg_host and cfg_ports are set only when all of it is in form: on a
+# refusal they stay empty, cfg_errs holds the message (one line each) and
+# it returns 2, so nothing goes on with half a configuration.
+parse_config() {
+  local line n=0 key rest extra word host="" ports=()
+  cfg_errs=()
   if [[ ! -e "$config" && ! -L "$config" ]]; then
-    err "not configured: $config is absent"
-    err "write \"host <ssh alias>\" and \"ports <port> ...\" there (docs/dev-tunnel.md)"
+    cfg_errs=("not configured: $config is absent" "write \"host <ssh alias>\" and \"ports <port> ...\" there (docs/dev-tunnel.md)")
     return 2
   fi
   if [[ -L "$config" || ! -f "$config" || ! -r "$config" ]]; then
-    err "$config must be a readable regular file (not a symlink)"
+    cfg_errs=("$config must be a readable regular file (not a symlink)")
     return 2
   fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     n=$((n + 1))
     line="${line//$'\t'/ }"
     if [[ "$line" == *[[:cntrl:]]* ]]; then
-      err "$config line $n: a control character"
+      cfg_errs=("$config line $n: a control character")
       return 2
     fi
     read -r key rest <<<"$line"
@@ -159,43 +175,60 @@ load_config() {
     case "$key" in
       host)
         read -r word extra <<<"$rest"
-        if [[ -n "$cfg_host" ]]; then
-          err "$config line $n: host is given twice"
+        if [[ -n "$host" ]]; then
+          cfg_errs=("$config line $n: host is given twice")
           return 2
         fi
         if [[ -z "$word" || -n "$extra" || ! "$word" =~ $host_re ]]; then
-          err "$config line $n: host must be one SSH alias (letters, digits, \".\", \"_\", \"-\"): $(visible "$rest")"
+          cfg_errs=("$config line $n: host must be one SSH alias (letters, digits, \".\", \"_\", \"-\"): $(visible "$rest")")
           return 2
         fi
-        cfg_host="$word"
+        host="$word"
         ;;
       ports)
         set -f
         for word in $rest; do
           if ! port_ok "$word"; then
             set +f
-            err "$config line $n: not a port (1-65535): $(visible "$word")"
+            cfg_errs=("$config line $n: not a port (1-65535): $(visible "$word")")
             return 2
           fi
-          if in_list "$word" ${cfg_ports[@]+"${cfg_ports[@]}"}; then
+          if in_list "$word" ${ports[@]+"${ports[@]}"}; then
             set +f
-            err "$config line $n: port $word is listed twice"
+            cfg_errs=("$config line $n: port $word is listed twice")
             return 2
           fi
-          cfg_ports+=("$word")
+          ports+=("$word")
         done
         set +f
         ;;
       *)
-        err "$config line $n: unknown key: $(visible "$key") (host / ports)"
+        cfg_errs=("$config line $n: unknown key: $(visible "$key") (host / ports)")
         return 2
         ;;
     esac
   done <"$config"
-  if [[ -z "$cfg_host" ]]; then
-    err "$config has no \"host <ssh alias>\" line"
+  if [[ -z "$host" ]]; then
+    cfg_errs=("$config has no \"host <ssh alias>\" line")
     return 2
   fi
+  cfg_host="$host"
+  cfg_ports=(${ports[@]+"${ports[@]}"})
+}
+
+# config_refused — the refusal parse_config left in cfg_errs, reported; 2.
+config_refused() {
+  local m
+  for m in ${cfg_errs[@]+"${cfg_errs[@]}"}; do
+    err "$m"
+  done
+  return 2
+}
+
+# load_config — for up and add, which go nowhere without the configuration:
+# parse_config, with a refusal reported (exit 2 before any ssh runs).
+load_config() {
+  parse_config || config_refused
 }
 
 # ports_from_args PORT... — validate the command line's ports into arg_ports
@@ -220,14 +253,30 @@ ports_from_args() {
 # ---- state
 
 # state_dir_ok — the directory of the socket, the state and the lock: 0 when
-# it is a directory of this user and not a symlink, 1 when it is absent, 2
-# (reported) for anything else.
+# it is a directory of this user and not a symlink, 1 when it is absent for
+# certain, 2 (reported) for anything else, also when whether it is there
+# cannot be told. [[ -e ]] is false under a directory without search
+# permission too, where a connection may be up, so nothing seen there counts
+# as absent only when the reason its parent cannot be entered says the path
+# cannot exist (ENOENT, ENOTDIR), the way absence_confirmed in the repo's
+# scripts/lib-policy.sh tells them apart (this command does not read it):
+# bash's own cd, under LC_ALL=C, CDPATH cleared, resolving as the kernel
+# does (-P).
 state_dir_ok() {
+  local why
   if [[ -L "$state_dir" ]] || { [[ -e "$state_dir" ]] && [[ ! -d "$state_dir" || ! -O "$state_dir" ]]; }; then
     err "$state_dir must be a directory of this user, not a symlink"
     return 2
   fi
-  [[ -d "$state_dir" ]] || return 1
+  [[ -d "$state_dir" ]] && return 0
+  why="$( (LC_ALL=C; CDPATH=; cd -P -- "${state_dir%/*}") 2>&1)" && return 1
+  case "$why" in
+    *": No such file or directory" | *": Not a directory") return 1 ;;
+  esac
+  why="${why##*: }"
+  [[ -n "$why" ]] || why="its parent could not be entered"
+  err "could not tell whether a dev-tunnel connection is up: $state_dir cannot be checked ($(visible "$why"))"
+  return 2
 }
 
 # ensure_state_dir — the state directory, created when missing and made
@@ -627,6 +676,17 @@ connected() {
   fi
 }
 
+# same_host — for up and add, on a connection whose state is this master's:
+# 0 when it goes to the configuration's host; 1 (reported) when the
+# configuration names another host (changed while connected), as a forward
+# would then go to the Mac recorded, not the one configured.
+same_host() {
+  if [[ "$st_host" != "$cfg_host" ]]; then
+    err "connected to $st_host, not $cfg_host of the configuration: run dev-tunnel down, then dev-tunnel up"
+    return 1
+  fi
+}
+
 cmd_up() {
   local p failed=0 rc=0
   load_config || return
@@ -644,10 +704,7 @@ cmd_up() {
       err "a dev-tunnel connection is up (master pid $master_pid), but its state is missing or from another connection; run dev-tunnel down, then dev-tunnel up"
       return 1
     fi
-    if [[ "$st_host" != "$cfg_host" ]]; then
-      err "connected to $st_host, not $cfg_host: run dev-tunnel down first"
-      return 1
-    fi
+    same_host || return 1
     printf 'already connected to %s (master pid %s)\n' "$cfg_host" "$master_pid"
   elif [[ "$rc" -eq 1 ]]; then
     # A socket or state left by a master that is gone (killed, or the Mac
@@ -714,6 +771,7 @@ cmd_add() {
   ensure_state_dir || return 1
   take_lock || return 1
   connected || return 1
+  same_host || return 1
   for p in "${arg_ports[@]}"; do
     if in_list "$p" ${st_fixed[@]+"${st_fixed[@]}"}; then
       printf '  %-5s fixed      forwarded (already)\n' "$p"
@@ -741,6 +799,7 @@ cmd_remove() {
     err "not connected: nothing to remove"
     return 1
   fi
+  [[ "$rc" -eq 0 ]] || return 1
   ensure_state_dir || return 1
   take_lock || return 1
   connected || return 1
@@ -783,6 +842,7 @@ cmd_down() {
     printf 'not connected\n'
     return 0
   fi
+  [[ "$rc" -eq 0 ]] || return 1
   ensure_state_dir || return 1
   take_lock || return 1
   rc=0
@@ -852,19 +912,21 @@ app_of() {
   printf 'unknown'
 }
 
-cmd_status() {
-  local p ports=() kind rc=0 mrc=0 stale_fixed=0 has_pending=0 host
+# show_status CFG_OK — status's report of the connection and each port: 0
+# when the connection is up and its state is this master's (whatever each
+# port shows), 1 otherwise. CFG_OK is 0 when the configuration could not be
+# read: the connection is still shown from the state, but nothing that
+# depends on the configuration's ports is (a fixed port no longer listed or
+# not forwarded, whether a pending port is fixed), and a note says so.
+show_status() {
+  local cfg_ok="$1" p ports=() kind rc=0 mrc=0 stale_fixed=0 has_pending=0 host next
+  next="Run  dev-tunnel up"
+  [[ "$cfg_ok" -eq 1 ]] || next="Fix the configuration (its error follows), then run  dev-tunnel up"
   state_dir_ok || rc=$?
   [[ "$rc" -ne 2 ]] || return 1
   if [[ "$rc" -eq 0 ]]; then
     take_lock shared || return 1
     read_state
-  fi
-  if ! load_config 2>/dev/null && [[ -z "$st_host" ]]; then
-    load_config
-    return
-  fi
-  if [[ "$rc" -eq 0 ]]; then
     master_running || mrc=$?
   else
     mrc=1
@@ -874,16 +936,16 @@ cmd_status() {
     printf 'connection: up (master pid %s), but its state is missing or from another connection: its host and forwards are not known. Run  dev-tunnel down, then dev-tunnel up\n' "$master_pid"
     return 1
   fi
-  host="${st_host:-$cfg_host}"
+  host="${st_host:-${cfg_host:-unknown}}"
   printf 'host: %s\n' "$host"
   if [[ "$mrc" -eq 2 ]]; then
     printf 'connection: unknown (%s)\n' "$check_note"
     return 1
   elif [[ "$mrc" -eq 1 ]]; then
     if [[ -n "$st_pid" ]]; then
-      printf 'connection: down (the connection ended: the network was lost, the remote stopped answering or this Mac slept). Run  dev-tunnel up\n'
+      printf 'connection: down (the connection ended: the network was lost, the remote stopped answering or this Mac slept). %s\n' "$next"
     else
-      printf 'connection: down. Run  dev-tunnel up\n'
+      printf 'connection: down. %s\n' "$next"
     fi
     for p in ${cfg_ports[@]+"${cfg_ports[@]}"}; do
       printf '  %-5s fixed      not forwarded\n' "$p"
@@ -898,7 +960,7 @@ cmd_status() {
   printf '  %-5s %-10s %-14s %s\n' PORT KIND FORWARD 'APP (on the remote)'
   for p in ${st_fixed[@]+"${st_fixed[@]}"}; do
     kind=fixed
-    if ! in_list "$p" ${cfg_ports[@]+"${cfg_ports[@]}"}; then
+    if [[ "$cfg_ok" -eq 1 ]] && ! in_list "$p" ${cfg_ports[@]+"${cfg_ports[@]}"}; then
       kind="fixed*"
       stale_fixed=1
     fi
@@ -913,7 +975,11 @@ cmd_status() {
   done
   for p in ${st_pending[@]+"${st_pending[@]}"}; do
     kind=temporary
-    in_list "$p" ${cfg_ports[@]+"${cfg_ports[@]}"} && kind=fixed
+    if [[ "$cfg_ok" -ne 1 ]]; then
+      kind=unknown
+    elif in_list "$p" ${cfg_ports[@]+"${cfg_ports[@]}"}; then
+      kind=fixed
+    fi
     printf '  %-5s %-10s %-14s %s\n' "$p" "$kind" pending -
     has_pending=1
   done
@@ -923,7 +989,26 @@ cmd_status() {
   if [[ "$has_pending" -eq 1 ]]; then
     printf '  pending: cut short while being forwarded or removed; dev-tunnel remove PORT clears it, add PORT (or up, for a fixed port) forwards it again\n'
   fi
+  if [[ "$cfg_ok" -ne 1 ]]; then
+    printf '  the configuration could not be read (its error follows): the ports are shown as recorded, not compared with it\n'
+  fi
   return 0
+}
+
+# cmd_status — the configuration read once, then the report, which still
+# shows the connection when the configuration has an error (it only looks:
+# no connection is made), or why the connection cannot be checked (the
+# state directory, the lock); the configuration's error is reported last,
+# and wins (exit 2).
+cmd_status() {
+  local cfg_ok=1 rc=0
+  parse_config || cfg_ok=0
+  show_status "$cfg_ok" || rc=$?
+  if [[ "$cfg_ok" -ne 1 ]]; then
+    config_refused
+    return
+  fi
+  return "$rc"
 }
 
 if [[ $# -eq 0 ]]; then
