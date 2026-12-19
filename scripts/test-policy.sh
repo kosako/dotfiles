@@ -985,30 +985,42 @@ for bad in '""' 'null'; do
     "$fixture/scripts/validate-policy.sh" personal
 done
 
-# Aliases and merge keys are resolved before track_only is read (#724
-# review): has() does not see through them, so a value reached through an
-# alias or a merge key read as absent. Read straight from catalog_packages.
+# Aliases are resolved before track_only is read (#724 review): has() does
+# not see through them, so a value reached through an alias read as absent.
+# An entry with a merge key (<<) prints "merge-key" (yq resolves it
+# differently by version and flag, whichever key comes first), which
+# validate-policy refuses. Read straight from catalog_packages.
 make_fixture
 cat > "$fixture/alias-packages.yaml" <<'YAML'
 presets:
   tracked: &tracked {name: alias-tracked, source: brew_formula, track_only: true}
-  empty: &empty {name: alias-empty, source: brew_formula, track_only: ""}
+  defaults: &defaults {track_only: false}
 packages:
   - *tracked
   - {<<: *tracked, name: merge-tracked}
-  - {<<: *empty, name: merge-empty}
+  - {name: merge-first, source: brew_formula, track_only: null, <<: *defaults}
+  - {name: merge-inline, source: brew_formula, <<: {track_only: true}}
   - {name: plain, source: brew_formula}
 YAML
-run_ok "track_only reached through an alias or a merge key reads as written" \
+run_ok "track_only through an alias reads as written; a merge key marks the entry" \
   env FIXTURE_LIB="$fixture/scripts/lib-policy.sh" ALIAS_CATALOG="$fixture/alias-packages.yaml" bash -c '
     source "$FIXTURE_LIB"
     PACKAGES_FILE="$ALIAS_CATALOG"
     rows="$(catalog_packages 2>/dev/null)"
     grep -Fxq "alias-tracked|brew_formula|||true" <<< "$rows" \
-      && grep -Fxq "merge-tracked|brew_formula|||true" <<< "$rows" \
-      && grep -Fxq "merge-empty|brew_formula|||" <<< "$rows" \
+      && grep -Fxq "merge-tracked|brew_formula|||merge-key" <<< "$rows" \
+      && grep -Fxq "merge-first|brew_formula|||merge-key" <<< "$rows" \
+      && grep -Fxq "merge-inline|brew_formula|||merge-key" <<< "$rows" \
       && grep -Fxq "plain|brew_formula|||false" <<< "$rows"
   '
+make_fixture
+replace_once "$fixture/.chezmoidata/packages.yaml" \
+  "  - { name: chezmoi, source: brew_formula }" \
+  "  - { name: chezmoi, source: brew_formula, <<: { track_only: true } }"
+run_fail_contains \
+  "rejects a package entry with a merge key" \
+  "package must not use a YAML merge key (<<): chezmoi" \
+  "$fixture/scripts/validate-policy.sh" personal
 
 make_fixture
 : > "$fixture/.chezmoidata/packages.yaml"

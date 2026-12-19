@@ -178,7 +178,7 @@ ok "installed Go executable outside PATH is not reinstalled"
 
 # #724: a symlink in the Go bin dir to an executable file counts as installed,
 # so --apply never replaces a version put there by hand. A link whose target
-# is missing is not counted: go install puts a real file in its place.
+# is missing is not counted (go install is called for it when it may install).
 mv "$fixture/gobin/fixture-go" "$fixture/linked-fixture-go"
 ln -s "$fixture/linked-fixture-go" "$fixture/gobin/fixture-go"
 : > "$fixture/installs"
@@ -492,24 +492,37 @@ if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 3 failed' <<< "$output"; then
 fi
 ok "an entry with an empty or null track_only is refused (exit 1) and never planned or installed"
 
-# #724 review: has() does not see through a merge key (<<) or an alias, so a
-# track_only: true reached that way read as absent (false) and the entry was
-# installed. Aliases and merge keys are resolved before track_only is read:
-# an entry that takes track_only: true through a merge key is track-only.
+# #724 review: yq resolves a merge key (<<) differently by version and flag
+# (whether the entry's own keys or the merged ones win), so the track_only of
+# an entry with one cannot be trusted: such an entry is refused like a bad
+# track_only (counted failed, never planned or installed), while the entry the
+# anchor sits on, with no merge key, is read as written (track-only, skipped).
 cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
   - &fixture-tracked-base {name: fixture-tracked-base, source: brew_formula, track_only: true}
   - {<<: *fixture-tracked-base, name: fixture-merge-tracked}
 YAML
-: > "$fixture/installs"
-if output="$(INVENTORY_TEST_STATE=empty run_fixture "$installer" --apply 2>&1)"; then
-  merge_exit=0
-else
-  merge_exit=$?
-fi
-if grep -Fq 'fixture-merge-tracked' "$fixture/installs" || grep -Fq 'install: fixture-merge-tracked' <<< "$output" \
-  || grep -Fq 'fixture-tracked-base' "$fixture/installs"; then
-  printf 'exit %s\n%s\n' "$merge_exit" "$output" >&2
-  fail "an entry that takes track_only: true through a merge key must be track-only, never installed"
+for mode in dry-run apply; do
+  args=("$installer")
+  [[ "$mode" = apply ]] && args+=(--apply)
+  : > "$fixture/installs"
+  if output="$(INVENTORY_TEST_STATE=empty run_fixture "${args[@]}" 2>&1)"; then
+    merge_exit=0
+  else
+    merge_exit=$?
+  fi
+  if [[ "$merge_exit" -ne 1 ]] \
+    || ! grep -Fxq "[warn] skip fixture-merge-tracked: the entry uses a YAML merge key (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[info] - skip fixture-tracked-base: track-only (brew_formula)" <<< "$output" \
+    || grep -Fq 'install: fixture-merge-tracked' <<< "$output" || grep -Fq 'install: fixture-tracked-base' <<< "$output" \
+    || grep -Fq 'fixture-merge-tracked' "$fixture/installs" || grep -Fq 'fixture-tracked-base' "$fixture/installs"; then
+    printf 'exit %s\n%s\n' "$merge_exit" "$output" >&2
+    fail "an entry with a merge key must be refused and the anchor's own entry skipped as track-only ($mode)"
+    exit 1
+  fi
+done
+if ! grep -Fxq '[ok] done: 5 installed, 3 skipped, 4 failed' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "the other entries must still install next to the refused merge-key entry"
   exit 1
 fi
-ok "an entry that takes track_only: true through a merge key is track-only"
+ok "an entry with a merge key is refused (exit 1), never planned or installed; the anchor's own entry is track-only"

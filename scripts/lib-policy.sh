@@ -2061,12 +2061,20 @@ known_package_sources() {
 # track_only is "false" only when the key is absent: an explicit empty string
 # or null prints as "" or "null" so that validation refuses it (#724). The
 # // default alone would also turn null into false and leave "" as it is.
-# explode(.) resolves aliases and merge keys first: has() does not see
-# through them, so a track_only: true reached that way would read as absent.
-# select + // instead of if / else: the expression must work on a yq older
-# than 4.54.1 too (scripts/README.md, the batch read).
+# explode(.) resolves aliases first: has() does not see through them, so a
+# track_only: true reached through an alias would read as absent. An entry
+# with a merge key (<<) prints "merge-key" instead, which validation and the
+# installer refuse: yq resolves a merge key differently by version and flag
+# (whether the entry's own keys or the merged ones win), so its track_only
+# cannot be trusted (Codex review, PR #726). The field is picked by index,
+# not with if / else (a yq older than 4.54.1 must read it too) nor with a
+# literal after select (yq emits the literal even when select yields
+# nothing).
 catalog_packages() {
-  yq 'explode(.) | .packages[]? | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ((select(has("track_only")) | .track_only | tostring) // "false")] | join("|")' "$PACKAGES_FILE"
+  yq '[.packages[]? | has("<<")] as $merged | explode(.) | (.packages // []) | to_entries | .[] | .key as $i
+    | ([$merged | .[$i] | select(. == true)] | length) as $m
+    | ([(.value | select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
+    | [(.value.name // ""), (.value.source // ""), (.value.pkg // ""), (.value.bin // ""), ([$t, "merge-key"] | .[$m])] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as
@@ -2202,9 +2210,12 @@ installed_inventory() {
       # follow (a loop) fails the query, which leaves the inventory unknown.
       # Executable means by the user running this (-x), not the owner's bit
       # (-perm -u+x read another owner's 0500 file as installed).
-      names="$(find -L "$dir" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; 2>/dev/null)" || return 1
+      # -print, not -exec basename: BSD find does not fail when the exec
+      # does, so a basename that could not run would read as an empty
+      # inventory (Codex review, PR #726).
+      names="$(find -L "$dir" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1
       while IFS= read -r name; do
-        [[ -n "$name" && -f "$dir/$name" && -x "$dir/$name" ]] && printf '%s\n' "$name"
+        [[ -n "$name" && -f "$name" && -x "$name" ]] && printf '%s\n' "${name##*/}"
       done <<< "$names"
       return 0 ;;
     mas)
