@@ -62,12 +62,20 @@ tmp_roots=()
 # ere_escape TEXT — TEXT with the characters an ERE gives meaning to escaped,
 # for a pgrep / pkill -f pattern built from a fixture path (a TMPDIR may hold
 # "+" or "|"; Codex review, PR #728).
+# Fails (and prints nothing) when the escape fails or comes out empty: an
+# empty pattern would match every command line, so callers skip the search.
 ere_escape() {
-  printf '%s' "$1" | sed 's#[][\\.*^$+?(){}|]#\\&#g'
+  local escaped
+  escaped="$(printf '%s' "$1" | sed 's#[][\\.*^$+?(){}|]#\\&#g')" || return 1
+  [[ -n "$escaped" ]] || return 1
+  printf '%s' "$escaped"
 }
 w_pid=""
+# PIDs a case recorded when it started something it detaches from (the
+# orphan case below), stopped by PID too, in case pgrep cannot list them.
+known_pids=()
 cleanup() {
-  local dir tries pid
+  local dir tries pid pattern
   # TERM only a wrapper that is still this shell's child (w_pid is cleared
   # when a case reaps it, and set here before the traps, so an inherited or
   # stale value is never signalled).
@@ -79,11 +87,16 @@ cleanup() {
     done
   fi
   stop_child_trees || true
+  for pid in "${known_pids[@]:-}"; do
+    [[ -n "$pid" && "$pid" != "$$" ]] && { kill_tree "$pid" || true; }
+  done
   for dir in "${tmp_roots[@]:-}"; do
     [[ -n "$dir" ]] || continue
-    for pid in $(pgrep -f "$(ere_escape "$dir/")" 2>/dev/null || true); do
-      [[ "$pid" == "$$" ]] || kill_tree "$pid" || true
-    done
+    if pattern="$(ere_escape "$dir/")"; then
+      for pid in $(pgrep -f "$pattern" 2>/dev/null || true); do
+        [[ "$pid" == "$$" ]] || kill_tree "$pid" || true
+      done
+    fi
     chmod -R u+rwx "$dir" 2>/dev/null || true
     rm -rf "$dir" 2>/dev/null || true
   done
@@ -112,29 +125,63 @@ fi
 orphan_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-orphan.XXXXXX")"
 tmp_roots+=("$orphan_root")
 orphan_sleep="3000.$RANDOM$RANDOM"
-printf '#!/bin/sh\ntrap "" TERM\n: > "$1"\nwhile :; do sleep "$2"; done\n' > "$orphan_root/stubborn"
+# The orphan records its PID and its child's, so they can be stopped by PID
+# when pgrep cannot list processes (Codex review, PR #728).
+cat > "$orphan_root/stubborn" <<'SH'
+#!/bin/sh
+trap '' TERM
+printf '%s\n' "$$" > "$1.pid"
+while :; do
+  sleep "$2" &
+  printf '%s\n' "$!" > "$1.child"
+  : > "$1"
+  wait "$!"
+done
+SH
 chmod +x "$orphan_root/stubborn"
 sh -c '"$1" "$2" "$3" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready" "$orphan_sleep"
 for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
-  [[ -e "$orphan_root/ready" ]] && pgrep -f "^sleep $(ere_escape "$orphan_sleep")\$" >/dev/null 2>&1 && break
+  [[ -e "$orphan_root/ready" && -s "$orphan_root/ready.pid" && -s "$orphan_root/ready.child" ]] && break
   sleep 0.1
 done
-orphan_pattern="$(ere_escape "$orphan_root/stubborn")"
-if [[ -e "$orphan_root/ready" ]] && pgrep -f "$orphan_pattern" >/dev/null 2>&1 \
-  && env LIB="$SCRIPT_DIR/lib-policy.sh" TESTLIB="$SCRIPT_DIR/test-lib.sh" ROOT="$orphan_root" \
-    CLEANUP_DEF="$(declare -f ere_escape cleanup)" bash -c '
-      source "$LIB"; source "$TESTLIB"; eval "$CLEANUP_DEF"
-      tmp_roots=("$ROOT"); w_pid=""; cleanup' \
-  && ! pgrep -f "$orphan_pattern" >/dev/null 2>&1 \
-  && ! pgrep -f "^sleep $(ere_escape "$orphan_sleep")\$" >/dev/null 2>&1 && [[ ! -e "$orphan_root" ]]; then
+orphan_pid="$(cat "$orphan_root/ready.pid" 2>/dev/null || true)"
+orphan_child="$(cat "$orphan_root/ready.child" 2>/dev/null || true)"
+known_pids+=("$orphan_pid" "$orphan_child")
+# pgrep_absent PATTERN — pgrep found no match (exit 1), not that it failed.
+pgrep_absent() {
+  local rc=0
+  pgrep -f "$1" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -eq 1 ]]
+}
+orphan_ok=0
+if orphan_pattern="$(ere_escape "$orphan_root/stubborn")" \
+  && orphan_sleep_pattern="^sleep $(ere_escape "$orphan_sleep")\$" \
+  && [[ "$orphan_pid" =~ ^[0-9]+$ && "$orphan_child" =~ ^[0-9]+$ ]] \
+  && kill -0 "$orphan_pid" 2>/dev/null && kill -0 "$orphan_child" 2>/dev/null \
+  && pgrep -f "$orphan_pattern" >/dev/null 2>&1 && pgrep -f "$orphan_sleep_pattern" >/dev/null 2>&1; then
+  # The cleanup runs in a shell of its own, without the recorded PIDs: it
+  # must find the orphan by its path and stop it with its child.
+  if env LIB="$SCRIPT_DIR/lib-policy.sh" TESTLIB="$SCRIPT_DIR/test-lib.sh" ROOT="$orphan_root" \
+      CLEANUP_DEF="$(declare -f ere_escape cleanup)" bash -c '
+        source "$LIB"; source "$TESTLIB"; eval "$CLEANUP_DEF"
+        tmp_roots=("$ROOT"); w_pid=""; known_pids=(); cleanup' \
+    && ! kill -0 "$orphan_pid" 2>/dev/null && ! kill -0 "$orphan_child" 2>/dev/null \
+    && pgrep_absent "$orphan_pattern" && pgrep_absent "$orphan_sleep_pattern" && [[ ! -e "$orphan_root" ]]; then
+    orphan_ok=1
+  fi
+fi
+if [[ "$orphan_ok" -eq 1 ]]; then
   ok "test passed: the cleanup stops a fake that outlived its parent, with its child, and removes the fixture root"
 else
-  for pid in $(pgrep -f "$orphan_pattern" 2>/dev/null || true) $(pgrep -f "^sleep $(ere_escape "$orphan_sleep")\$" 2>/dev/null || true); do
-    kill -KILL "$pid" 2>/dev/null || true
+  for pid in "$orphan_pid" "$orphan_child"; do
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -KILL "$pid" 2>/dev/null
   done
   fail "test failed: the cleanup left a fake that outlived its parent (or its child), or kept the fixture root"
   status=1
 fi
+# Both are gone now (stopped above either way): forget the PIDs, which the
+# system may hand to another process before the suite ends.
+known_pids=()
 
 plist_rel="Library/LaunchAgents/local.dotfiles.ci-runner.plist"
 wrapper_rel=".config/dotfiles/ci-runner-autostart"
@@ -384,10 +431,10 @@ w_watch() {
 }
 # w_leftovers — KILL what is left of the fakes; 0 when nothing was left.
 w_leftovers() {
-  local left=0
-  pkill -KILL -f "$(ere_escape "$w_bin/colima")" 2>/dev/null && left=1
-  pkill -KILL -f "$(ere_escape "$w_bin/linger")" 2>/dev/null && left=1
-  pkill -KILL -f "$(ere_escape "$w_bin/stubborn")" 2>/dev/null && left=1
+  local left=0 pattern
+  pattern="$(ere_escape "$w_bin/colima")" && pkill -KILL -f "$pattern" 2>/dev/null && left=1
+  pattern="$(ere_escape "$w_bin/linger")" && pkill -KILL -f "$pattern" 2>/dev/null && left=1
+  pattern="$(ere_escape "$w_bin/stubborn")" && pkill -KILL -f "$pattern" 2>/dev/null && left=1
   return "$left"
 }
 # w_calls_are LINE... — the fake colima saw exactly these calls, in order.
