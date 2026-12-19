@@ -2889,24 +2889,41 @@ else
   printf '%s\n' "$om_out" >&2
   miss "--out next to the marker with a longer name was refused or failed (rc=$om_rc)"
 fi
-# The first backup of a home has no marker dir yet: the same path, given
-# absolute or relative to HOME, is still refused before staging.
-for om2_kind in absolute relative; do
+# A home without a marker yet (the first backup): refused the same way, before
+# staging (Codex review, PR #727). With no marker dir: the path absolute,
+# relative to HOME, and with a directory name that differs only by case. With
+# the marker dir but no marker (-ef cannot compare a missing file): a
+# relative path with an inherited CDPATH=., a name that differs only by case,
+# and one whose "k" is the Kelvin sign U+212A (a case-insensitive file system
+# such as APFS opens both as the marker).
+om2_kelvin="$(printf 'private-bac\342\204\252up.json')"
+for om2_kind in absolute relative upperdir cdpath upper kelvin; do
   om2_home="$fixture_home/out-marker-first-$om2_kind"
   om2_marker="$om2_home/.local/state/dotfiles/private-backup.json"
   mkdir -p "$om2_home"
   printf 'fixture\n' > "$om2_home/.zshrc.local"
-  om2_path="$om2_marker"
-  [[ "$om2_kind" == relative ]] && om2_path=".local/state/dotfiles/private-backup.json"
+  om2_cwd="$om2_home" om2_cdpath=""
+  case "$om2_kind" in
+    absolute) om2_path="$om2_marker" ;;
+    relative) om2_path=".local/state/dotfiles/private-backup.json" ;;
+    upperdir) om2_path=".local/state/DOTFILES/private-backup.json" ;;
+    cdpath) om2_path="dotfiles/private-backup.json" om2_cwd="$om2_home/.local/state" om2_cdpath="." ;;
+    upper) om2_path="$om2_home/.local/state/dotfiles/PRIVATE-BACKUP.JSON" ;;
+    kelvin) om2_path="$om2_home/.local/state/dotfiles/$om2_kelvin" ;;
+  esac
+  case "$om2_kind" in
+    cdpath | upper | kelvin) mkdir -p "$(dirname "$om2_marker")" ;;
+  esac
   om2_rc=0
-  om2_out="$(cd "$om2_home" && REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om2_home/mktemp-calls" \
+  om2_out="$(cd "$om2_cwd" && CDPATH="$om2_cdpath" REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om2_home/mktemp-calls" \
     PATH="$out_fakebin:$PATH" backup_in "$om2_home" "$om2_path" 2>&1)" || om2_rc=$?
   if [[ "$om2_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om2_out" \
-    && [[ ! -e "$om2_marker" && ! -e "$om2_home/mktemp-calls" ]]; then
-    pass "--out that names the marker of a home without a marker dir ($om2_kind) is refused before staging"
+    && [[ ! -e "$om2_marker" && ! -e "$om2_home/mktemp-calls" ]] \
+    && [[ -z "$(find "$om2_home/.local" -type f 2>/dev/null)" ]]; then
+    pass "--out that names the marker of a home without a marker ($om2_kind) is refused before staging"
   else
     printf '%s\n' "$om2_out" >&2
-    miss "--out that names the marker of a home without a marker dir ($om2_kind) was not refused (rc=$om2_rc)"
+    miss "--out that names the marker of a home without a marker ($om2_kind) was not refused before staging (rc=$om2_rc)"
   fi
 done
 

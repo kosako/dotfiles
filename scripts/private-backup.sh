@@ -164,13 +164,41 @@ lower_name() {
   printf '%s' "$lowered"
 }
 
+# paths_fold_equal A B — whether paths A and B are equal when compared the
+# way a case-insensitive file system compares names (APFS, the macOS
+# default): Unicode case folding of the NFD form, so that the Kelvin sign
+# U+212A matches "k" (Codex review, PR #727). A path that is not valid UTF-8
+# is compared with ASCII case folding only. Without a working perl the
+# comparison falls back to ASCII case folding; the check before the marker
+# rename still keeps the archive then.
+paths_fold_equal() {
+  local rc=0
+  perl -e '
+    use strict; use warnings; use feature "fc";
+    use Unicode::Normalize qw(NFD);
+    use Encode qw(decode);
+    sub key {
+      my $bytes = shift;
+      my $text = eval { decode("UTF-8", $bytes, Encode::FB_CROAK | Encode::LEAVE_SRC) };
+      return lc($bytes) unless defined $text;
+      return NFD(fc(NFD($text)));
+    }
+    exit(key($ARGV[0]) eq key($ARGV[1]) ? 0 : 1);
+  ' -- "$1" "$2" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) return 1 ;;
+  esac
+  [[ "$(lower_name "$1")" == "$(lower_name "$2")" ]]
+}
+
 # out_names_marker OUT — whether OUT is (or would create) the backup marker:
-# the same file (-ef, also through a symlink), or a last component equal to
-# the marker's when compared without case (a case-insensitive file system,
-# the macOS default, opens PRIVATE-BACKUP.JSON as the marker) in the same
-# directory, resolved as physical_dir does or the same directory by -ef. On a
-# case-sensitive file system that refuses a name that differs only by case,
-# which is harmless: name the archive differently (#717).
+# the same file (-ef, also through a symlink), or the same path once both
+# directories are resolved as physical_dir does (its missing components as
+# written) and the whole paths are compared the way a case-insensitive file
+# system compares names (paths_fold_equal). On a case-sensitive file system
+# that also refuses a path that differs only by case, which is harmless:
+# name the archive differently (#717).
 out_names_marker() {
   local out="$1" out_dir out_base marker_dir marker_base
   [[ "$out" -ef "$MARKER_FILE" ]] && return 0
@@ -184,9 +212,11 @@ out_names_marker() {
   fi
   marker_dir="${MARKER_FILE%/*}"
   marker_base="${MARKER_FILE##*/}"
-  [[ "$(lower_name "$out_base")" == "$(lower_name "$marker_base")" ]] || return 1
-  [[ "$(physical_dir "$out_dir")" == "$(physical_dir "$marker_dir")" ]] && return 0
-  [[ -d "$out_dir" && -d "$marker_dir" && "$out_dir" -ef "$marker_dir" ]]
+  paths_fold_equal "$(physical_dir "$out_dir")$out_base" "$(physical_dir "$marker_dir")$marker_base" && return 0
+  # The same existing directory reached by a path cd -P does not rewrite
+  # (a firmlink such as /System/Volumes/Data on macOS): compare the names.
+  [[ -d "$out_dir" && -d "$marker_dir" && "$out_dir" -ef "$marker_dir" ]] \
+    && paths_fold_equal "$out_base" "$marker_base"
 }
 
 # Whether a single tar member NAME is allowed in a private-backup archive.
