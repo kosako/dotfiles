@@ -2050,7 +2050,9 @@ if doctor_part 3; then
 #     nft prints it and as taken from the managed file). colima is a
 #     PATH-front fake that answers from files and logs every call, so the
 #     read-only contract is checked: only `colima list --json` and the three
-#     fixed `colima ssh --profile ci -- ...` reads are ever run.
+#     fixed `colima ssh --profile ci -- ...` reads are ever run. CV-14 runs
+#     the answers of test-lib.sh's ci_vm_case table, on which the autostart
+#     wrapper (test-ci-runner-autostart.sh) must give the same verdict (#721).
 cv_home="$fixture_home/cv"
 cv_dir="$cv_home/.colima/ci"
 cv_managed="$cv_dir/colima.yaml"
@@ -2373,6 +2375,29 @@ if [[ -s "$cv_state/calls" ]]; then
   fail "test failed: an inactive ci-runner-vm module must not probe colima"
   status=1
 fi
+# CV-14) the answers the autostart wrapper must judge the same way (#721,
+#        test-lib.sh's ci_vm_case table; test-ci-runner-autostart.sh runs
+#        the wrapper on every entry): pass -> both the no-share and the
+#        guard ok lines; refuse -> not both of them.
+for cv_i in "${!ci_vm_case_labels[@]}"; do
+  cv_healthy
+  printf '%s\n' "${ci_vm_case_mounts[$cv_i]}" > "$cv_state/mount-out"
+  printf '%s\n' "${ci_vm_case_routes[$cv_i]}" > "$cv_state/route-out"
+  printf '%s\n' "${ci_vm_case_nfts[$cv_i]}" > "$cv_state/nft-out"
+  cv_rc=0
+  cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+  cv_verdict=refuse
+  if grep -Fxq -- "$cv_no_share" <<< "$cv_out" && grep -Fxq -- "$cv_guard_ok" <<< "$cv_out"; then
+    cv_verdict=pass
+  fi
+  if [[ "$cv_rc" -eq 0 && "$cv_verdict" == "${ci_vm_case_verdicts[$cv_i]}" ]]; then
+    ok "test passed: CI runner VM ${ci_vm_case_labels[$cv_i]} -> $cv_verdict, as the autostart wrapper judges it"
+  else
+    printf '%s\n' "${cv_out:-<no output>}" >&2
+    fail "test failed: CI runner VM ${ci_vm_case_labels[$cv_i]} -> want ${ci_vm_case_verdicts[$cv_i]} (the autostart wrapper's verdict), got $cv_verdict (exit $cv_rc)"
+    status=1
+  fi
+done
 rm -rf "$cv_home" "$cv_fakebin" "$cv_state" "$cv_tools" "$cv_sysbin" "$cv_nojq"
 
 # CA) CI runner autostart (ci-runner-autostart module, #656 part 2). doctor
@@ -2587,8 +2612,10 @@ rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 #      action naming the apply, and the job is not asked about. The wrapper's
 #      stop file -> action naming the rm; its last record -> item; a history
 #      this user cannot write -> action giving the write permission back
-#      (its attempts still count; sweep #715). The tool and record states
-#      are in test-streamdeck-heal.sh.
+#      (its attempts still count; sweep #715). The module-inactive profile
+#      (work): a plist left in place -> action naming bootout and rm, also
+#      under --actions-only (#720). The tool and record states are in
+#      test-streamdeck-heal.sh.
 sdh_home="$fixture_home/sdh"
 sdh_fakebin="$fixture_home/sdhfake"
 sdh_state="$fixture_home/sdhstate"
@@ -2687,6 +2714,38 @@ else
     "        \$ chmod u+w $(printf '%q' "$sdh_sd/streamdeck-heal.log")"
 fi
 chmod 644 "$sdh_sd/streamdeck-heal.log"
+# work does not list the module (#720): a plist left in place -> action
+# naming bootout and rm, in the full report and under --actions-only
+# (launchd still loads it at every login, and removing the file alone
+# leaves a loaded job running); none -> not managed. Nothing probed.
+sdh_ready "not running" 0
+sdh_left="Stream Deck heal plist left in place: $sdh_plist (streamdeck-heal module inactive for profile work) — launchd still loads it at every login"
+sdh_bootout="        \$ launchctl bootout $sdh_domain/$sdh_label   # if it is loaded"
+sdh_rm="        \$ rm -i $(printf '%q' "$sdh_plist")"
+doctor_expect "Stream Deck heal work with a plist left in place -> action naming bootout and rm" sdh_doctor "$sdh_fakebin:$PATH" work -- \
+  "[warn] $sdh_left" "$sdh_bootout" "$sdh_rm" \
+  ! "[ok] Stream Deck heal: managed" "Stream Deck heal not managed"
+sdh_rc=0
+sdh_out="$(env -i PATH="$sdh_fakebin:$PATH" HOME="$sdh_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || sdh_rc=$?
+sdh_line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$sdh_out" | grep -F -- ". $sdh_left" || true)"
+if [[ "$sdh_rc" -eq 0 && -n "$sdh_line" && "$sdh_line" != *$'\n'* ]] \
+  && steps_consecutive "$sdh_out" "$sdh_line" "$sdh_bootout" \
+  && steps_consecutive "$sdh_out" "$sdh_bootout" "$sdh_rm"; then
+  ok "test passed: Stream Deck heal plist left in place is an action under --actions-only too, bootout before rm"
+else
+  printf '%s\n' "${sdh_out:-<no output>}" >&2
+  fail "test failed: --actions-only must carry the Stream Deck heal plist left in place, with bootout then rm (exit $sdh_rc)"
+  status=1
+fi
+rm -f "$sdh_plist"
+doctor_expect "Stream Deck heal work without a plist -> not managed" sdh_doctor "$sdh_fakebin:$PATH" work -- \
+  "[info] - Stream Deck heal not managed for profile work (streamdeck-heal module inactive)" \
+  ! "left in place"
+if [[ -s "$sdh_state/calls" ]]; then
+  cat "$sdh_state/calls" >&2
+  fail "test failed: an inactive streamdeck-heal module must not probe launchctl"
+  status=1
+fi
 rm -rf "${sdh_home:?}" "${sdh_fakebin:?}" "${sdh_state:?}"
 
 # PA) private-backup auto (private-backup-auto module, #671). doctor stays
@@ -6115,6 +6174,34 @@ hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> ea
   "[warn] global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path" \
   "$hg_complete" \
   ! "shims present, executable and managed" "shim missing, not a regular file, or not executable: $hg_shims/pre-commit" "$hg_canary" "shim overwritten"
+# HG-3d) complete is the arming probe's condition, the owner-execute bit
+#        (#719): a dispatcher with that bit alone (0100) is complete; a gate
+#        linked to a file of another user that has the owner bit but that
+#        this user cannot execute keeps the deploy "complete" for apply, so
+#        doctor warns that commits are blocked while wired, and that apply
+#        would arm a deploy this user cannot run while not wired. The linked
+#        file is never run. Skipped where the host has no such file (root,
+#        or none found).
+hg_setup 1 "${hg_all[@]}"
+chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+hg_expect "wired + a dispatcher with the owner-execute bit alone -> complete" -- \
+  "$hg_complete" ! "deploy INCOMPLETE" "not executable by the current user"
+if hg_other="$(other_owner_exec_file)"; then
+  hg_setup 1 "${hg_all[@]}"
+  rm -f "$hg_deploy/personal-ai-trailer-gate"
+  ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
+  hg_expect "wired + a gate of another user this user cannot execute -> BLOCKED, not complete" -- \
+    "[warn] agent-tools deploy not executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry): personal-ai-trailer-gate in $hg_deploy — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner) — or set enableGitHookGates=false and apply" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_setup 0 "${hg_all[@]}"
+  rm -f "$hg_deploy/personal-ai-trailer-gate"
+  ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
+  hg_expect "not wired + a gate of another user this user cannot execute -> apply would arm what cannot run" -- \
+    "[warn] agent-tools deploy not executable by the current user (apply arms on the owner-execute bit, which these carry): personal-ai-trailer-gate in $hg_deploy — chezmoi apply would arm the commit gates and every git commit then fail closed; make them executable by this user first (agent-tools sync as this user, or fix their owner)" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+else
+  item "skipped: hook gates readiness with a gate of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"
+fi
 # HG-4) nothing wired + the dispatcher alone -> both halves incomplete.
 hg_setup 0 personal-git-hook-dispatcher
 hg_expect "not wired + dispatcher only -> deploy and wiring both incomplete" -- \

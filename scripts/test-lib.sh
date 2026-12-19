@@ -678,3 +678,81 @@ ci_vm_nft_measured="$(printf 'table inet dotfiles_ci_guard {\n\tchain forward {\
 ci_vm_mount_healthy="$(printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw,nosuid,nodev,noexec,relatime)')"
 # shellcheck disable=SC2034
 ci_vm_route_healthy='default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3 metric 200 '
+
+# Answers on which the autostart wrapper and doctor's CI runner VM section
+# must give the same verdict (#721): the two read the VM with their own copy
+# of the same rules (the wrapper is deployed apart from the repo), and each
+# entry here is an answer that would be dangerous if only one of them passed
+# it (serve started on a VM doctor calls unguarded, or a VM the wrapper
+# refuses reported as guarded). One entry per case: the label, the verdict,
+# then the mount, route and nft answers (the healthy ones where the case does
+# not vary them). The verdict is "pass" (doctor: no share and the guard ok;
+# the wrapper: serve) or "refuse" (doctor: not both of those; the wrapper:
+# exit 1, no serve). test-doctor.sh (CV-14) and test-ci-runner-autostart.sh
+# (6x) run every entry, each against its own side.
+ci_vm_case_labels=()
+ci_vm_case_verdicts=()
+ci_vm_case_mounts=()
+ci_vm_case_routes=()
+ci_vm_case_nfts=()
+# ci_vm_case LABEL VERDICT MOUNT ROUTE NFT
+ci_vm_case() {
+  ci_vm_case_labels+=("$1")
+  ci_vm_case_verdicts+=("$2")
+  ci_vm_case_mounts+=("$3")
+  ci_vm_case_routes+=("$4")
+  ci_vm_case_nfts+=("$5")
+}
+ci_vm_case "the answers as measured" pass \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured"
+ci_vm_case "the guard's table with spaces for tabs, blanks and a CR at each line end, and a blank line" pass \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" \
+  "$(printf '%s\n' "$ci_vm_nft_measured" | sed $'s/\t/    /g; s/$/ \r/; 2s/^/\\\n/')"
+ci_vm_case "blank lines in the mount table and after the default route" pass \
+  $'\n'"$ci_vm_mount_healthy"$'\n\n' "$ci_vm_route_healthy"$'\n\n' "$ci_vm_nft_measured"
+ci_vm_case "a share line between the others" refuse \
+  "$(printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'mount0 on /Users/someone type virtiofs (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw)')" \
+  "$ci_vm_route_healthy" "$ci_vm_nft_measured"
+ci_vm_case "a share line that ends at its type" refuse \
+  "$(printf '%s\n' "$ci_vm_mount_healthy" 'lima-1 on /x type 9p')" "$ci_vm_route_healthy" "$ci_vm_nft_measured"
+ci_vm_case "a share line of no mount shape" refuse \
+  "$(printf '%s\n' "$ci_vm_mount_healthy" 'odd type fuse.sshfs')" "$ci_vm_route_healthy" "$ci_vm_nft_measured"
+ci_vm_case "a root filesystem line without its options" refuse \
+  "$(printf '%s\n' '/dev/vda1 on / type ext4' 'fusectl on /sys/fs/fuse/connections type fusectl (rw)')" \
+  "$ci_vm_route_healthy" "$ci_vm_nft_measured"
+ci_vm_case "two default routes" refuse \
+  "$ci_vm_mount_healthy" "$(printf '%s\n' "$ci_vm_route_healthy" 'default via 10.0.0.1 dev eth1')" "$ci_vm_nft_measured"
+ci_vm_case "a default route via an IPv6 address" refuse \
+  "$ci_vm_mount_healthy" 'default via fe80::1 dev eth0' "$ci_vm_nft_measured"
+ci_vm_case "a gateway address run into the next word" refuse \
+  "$ci_vm_mount_healthy" 'default via 192.168.5.2dev eth0' "$ci_vm_nft_measured"
+ci_vm_case "an accept before the drop" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" \
+  "$(printf '%s\n' "$ci_vm_nft_measured" | awk '/ip daddr/ { print "\t\tip daddr 192.168.5.2 accept" } { print }')"
+ci_vm_case "the drop on another address than the gateway" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "${ci_vm_nft_measured/192.168.5.2/192.168.5.9}"
+ci_vm_case "a second table after the guard's" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$(printf '%s\ntable inet other {\n}' "$ci_vm_nft_measured")"
+
+# other_owner_exec_file — print one regular file of another user that has its
+# owner-execute bit set but that the current user cannot execute (a system
+# binary such as root's 0500 /usr/sbin/cupsd on macOS). A test cannot chown a
+# file to another user, and this is where the git hook gates' arming probe
+# (the owner-execute bit) and -x part ways (#719): a fixture links a deploy
+# script to it. Only its metadata is read; nothing runs it. Returns 1 when
+# there is none (root can execute every file with an execute bit).
+other_owner_exec_file() {
+  local uid dir found="" candidate
+  uid="$(id -u)"
+  for dir in /usr/sbin /usr/libexec /usr/lib /sbin; do
+    [[ -d "$dir" && ! -L "$dir" ]] || continue
+    found+="$(find "$dir" -maxdepth 2 -type f ! -user "$uid" -perm -0100 2>/dev/null || true)"$'\n'
+  done
+  while IFS= read -r candidate; do
+    if [[ -n "$candidate" && ! -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done <<< "$found"
+  return 1
+}

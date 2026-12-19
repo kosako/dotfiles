@@ -31,6 +31,10 @@ launchd が読んで起動する。**module を personal の profile に列挙�
    - `colima ssh --profile ci -- ip -4 route show default`: default route がちょうど 1 つで、gateway がある。
    - `colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard`: 規則の table が、managed の provision の script が
      書く形と行ごとに同じで、落とす address が今の gateway。
+
+   wrapper は repo に依らずに配備されるので、照合の規則は doctor と別に書いてある。片方だけを変えて判定がずれないよう、
+   `scripts/test-lib.sh` の `ci_vm_case` の表に、片方だけが通すと危ない答えを並べる。その各行で wrapper と doctor が同じ判定を
+   返すことを、`test-ci-runner-autostart.sh` と `test-doctor.sh` で固定する(#721)。
 5. どれかを確かめられなければ、理由を log に 1 行書いて exit 1 で止まり、`serve` を起こさない。provision の script が失敗しても
    `colima start` は成功で終わり、自動起動では起動の出力を誰も読まないため(2026-11-29 に人が決めた)。
 6. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。

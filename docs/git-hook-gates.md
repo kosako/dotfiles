@@ -80,9 +80,13 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
 1. **intent** = `enableGitHookGates`(profile の方針)。agent-tools を使う
    profile(personal)だけ true。work は false(会社マシンに deploy はない)。
 2. **readiness** = destination に agent-tools 配備が**完全に**存在すること
-   (dispatcher + 3 gate の **4 本すべてが regular file かつ実行可能**。
+   (dispatcher + 3 gate の **4 本すべてが regular file で、持ち主の実行 bit を持つ**。
    `.chezmoitemplates/git-hook-gates-armed` が render 時に destination を
-   probe する — doctor / preflight の `-x` 判定と同じ基準)。dispatcher 1 本や
+   probe する)。doctor / preflight も、武装するかを同じ条件(`lib-policy.sh` の
+   `git_hook_gate_script_armable`)で判定する(#719)。template は今の user が実行できるかを
+   調べられない(chezmoi の `stat` は持ち主を返さず、`lookPath` は実行できない file で render を
+   止める)。そのため doctor / preflight は今の user の `-x` を別に見る。別の user の持ち物で
+   今の user が実行できない script は、apply が武装し、commit が止まるので warn する。dispatcher 1 本や
    presence だけでは判定しない — gate 欠け・非実行の部分配備でも dispatcher は
    fail-closed なので、4 本が実行可能にそろって初めて安全に武装(arm)できる。
    本数は agent-tools 側の gate 追加に**追随が必須**(#239: identity gate 追加時、

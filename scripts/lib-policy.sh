@@ -2725,6 +2725,28 @@ git_excludes_file_setting() {
   printf 'unset\n'
 }
 
+# git_hook_gate_script_armable PATH — whether one agent-tools script meets
+# the arming probe's own condition (.chezmoitemplates/git-hook-gates-armed):
+# PATH, symlinks followed, is a regular file with its OWNER-execute bit set
+# (the template's perm/64 mod 2, on the mode stat -L reads). doctor and
+# preflight judge "apply arms the gates" with this, so their prediction is
+# the render's (#719). It is not whether the current user may run the file:
+# a template cannot ask that (chezmoi's stat carries no owner, and lookPath
+# fails the render on a file it may not execute), so the observers check -x
+# on their own and warn when an armed deploy could not run. 1 when PATH is
+# not such a file or its mode cannot be read.
+git_hook_gate_script_armable() {
+  local mode
+  [[ -f "$1" ]] || return 1
+  if [[ "$(uname)" == "Darwin" ]]; then
+    mode="$(stat -L -f '%Lp' "$1" 2>/dev/null)" || return 1
+  else
+    mode="$(stat -L -c '%a' "$1" 2>/dev/null)" || return 1
+  fi
+  [[ -n "$mode" && "$mode" != *[!0-7]* ]] || return 1
+  (( (8#$mode / 64) % 2 == 1 ))
+}
+
 # git_hook_shim_managed SHIM STAGE — whether the file SHIM is still the
 # managed git-hook-gates shim for STAGE (#615, #646). Every shim rendered from
 # .chezmoitemplates/git-hook-shim is a `#!/bin/sh` line, comment lines and the

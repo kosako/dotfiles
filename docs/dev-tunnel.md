@@ -139,6 +139,8 @@ connection: up (master pid 41797)
 - `allowNetworkTunnels` が false の profile では、`up` と `add` は接続しない(値は render のときに埋め込む)。その前に
   作った接続にも、転送を足さない。`status`、`remove`、`down` は見るか閉じるだけなので動く。apply、shell の起動、
   doctor は接続しない。
+- preflight は、apply の前に `~/.local/bin/dev-tunnel` があれば(同じ名前の自分のコマンドなど)、apply が置き換えることを
+  warn する。中身は読まず、実行もしない(#720)。設定の file は管理しないので、置き換えない。
 
 ## 制限と注意
 

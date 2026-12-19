@@ -375,9 +375,19 @@ section "git hook gates (report-only)"
 hook_gates_dir="$HOME/.config/git-hook-gates"
 hook_gates_deploy_dir="$HOME/.claude/agent-tools/scripts"
 hook_gates_scripts=(personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate)
+# Complete is the arming probe's own condition for each script (a regular
+# file with the owner-execute bit, git_hook_gate_script_armable): what apply
+# arms on. Whether this user can run the scripts is -x, kept apart: a script
+# of another owner can carry the owner bit, apply then arms, and every commit
+# is blocked although the deploy is "complete" (#719).
 hook_gates_deploy_complete=1
+hook_gates_unrunnable=""
 for hook_gates_script in "${hook_gates_scripts[@]}"; do
-  [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" ]] || hook_gates_deploy_complete=0
+  if ! git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script"; then
+    hook_gates_deploy_complete=0
+  elif [[ ! -x "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
+    hook_gates_unrunnable+=" $hook_gates_script"
+  fi
 done
 # The shim stages are the module's declared .config/git-hook-gates/hooks/*
 # paths (modules.yaml is the one list; #361 grew it from pre-commit /
@@ -477,8 +487,12 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "git not found, cannot check core.hooksPath"
       hook_gates_wired=0
     fi
-    if [[ "$hook_gates_deploy_complete" -eq 1 ]]; then
+    if [[ "$hook_gates_deploy_complete" -eq 1 && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
+    elif [[ "$hook_gates_deploy_complete" -eq 1 && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      warn "agent-tools deploy not executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner) — or set enableGitHookGates=false and apply"
+    elif [[ "$hook_gates_deploy_complete" -eq 1 ]]; then
+      warn "agent-tools deploy not executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them executable by this user first (agent-tools sync as this user, or fix their owner)"
     elif [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
       warn "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir — or set enableGitHookGates=false and apply"
     else
@@ -4257,9 +4271,10 @@ section "Stream Deck heal (report-only)"
 # re-enumerates nothing when it cannot append an attempt (sweep #715). The
 # judgments are streamdeck_heal_tool_state, report_streamdeck_heal_tool and
 # report_streamdeck_heal_history in lib-policy.sh, tested on fixtures in
-# test-streamdeck-heal.sh. The tool is never run, nothing is written (the
-# history is only asked about with test -w), and nothing is started or
-# stopped.
+# test-streamdeck-heal.sh. On a profile without the module, a plist left in
+# place is an action naming bootout and rm (#720). The tool is never run,
+# nothing is written (the history is only asked about with test -w), and
+# nothing is started or stopped.
 streamdeck_heal_tool="$HOME/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME"
 streamdeck_heal_label="local.dotfiles.streamdeck-heal"
 streamdeck_heal_plist="$HOME/Library/LaunchAgents/$streamdeck_heal_label.plist"
@@ -4344,6 +4359,13 @@ if module_active_for_profile "$profile" streamdeck-heal; then
     report_streamdeck_heal_job
   fi
   report_streamdeck_heal_history "$streamdeck_heal_state_dir/streamdeck-heal.stopped" "$streamdeck_heal_state_dir/streamdeck-heal.log"
+elif [[ -e "$streamdeck_heal_plist" || -L "$streamdeck_heal_plist" ]]; then
+  # As the CI runner autostart and private-backup auto sections: apply never
+  # removes the plist of a module the profile does not list, and removing
+  # the file alone leaves a loaded job running for the rest of the login.
+  action "Stream Deck heal plist left in place: $streamdeck_heal_plist (streamdeck-heal module inactive for profile $profile) — launchd still loads it at every login" \
+    "\$ launchctl bootout gui/$(id -u)/$streamdeck_heal_label   # if it is loaded" \
+    "\$ rm -i $(shell_quote_safe "$streamdeck_heal_plist")"
 else
   item "Stream Deck heal not managed for profile $profile (streamdeck-heal module inactive)"
 fi

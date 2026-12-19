@@ -324,6 +324,50 @@ else
   miss "personal with no ~/.colima/ci/colima.yaml must report the absent/creates ok line"
 fi
 
+# 5c3. The managed files of the launchd and CLI modules (#720): personal
+#      manages the plist and wrapper of ci-runner-autostart,
+#      private-backup-auto and streamdeck-heal, and the dev-tunnel command,
+#      so an existing file at any of them (a symlink to nothing included)
+#      warns that apply replaces it; work does not list these modules:
+#      left-as-is item; absent: an ok line naming the creation.
+lm_pf_home="$fixture_home/launchd-modules"
+lm_pf_targets=(
+  "ci-runner-autostart|Library/LaunchAgents/local.dotfiles.ci-runner.plist|docs/ci-runner-autostart.md"
+  "ci-runner-autostart|.config/dotfiles/ci-runner-autostart|docs/ci-runner-autostart.md"
+  "private-backup-auto|Library/LaunchAgents/local.dotfiles.private-backup.plist|docs/private-backup.md"
+  "private-backup-auto|.config/dotfiles/private-backup-auto|docs/private-backup.md"
+  "streamdeck-heal|Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist|docs/streamdeck.md"
+  "streamdeck-heal|.config/dotfiles/streamdeck-heal|docs/streamdeck.md"
+  "dev-tunnel|.local/bin/dev-tunnel|docs/dev-tunnel.md"
+)
+mkdir -p "$lm_pf_home/Library/LaunchAgents" "$lm_pf_home/.config/dotfiles" "$lm_pf_home/.local/bin"
+for lm_pf_target in "${lm_pf_targets[@]}"; do
+  lm_pf_rel="${lm_pf_target#*|}"
+  lm_pf_rel="${lm_pf_rel%%|*}"
+  printf 'own\n' > "$lm_pf_home/$lm_pf_rel"
+done
+# The dev-tunnel command as a symlink to nothing: existence counts a link too.
+rm -f "$lm_pf_home/.local/bin/dev-tunnel"
+ln -s "$lm_pf_home/no-such-command" "$lm_pf_home/.local/bin/dev-tunnel"
+lm_pf_personal="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_personal="exit $?: $lm_pf_personal"
+lm_pf_work="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || lm_pf_work="exit $?: $lm_pf_work"
+lm_pf_empty="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_empty="exit $?: $lm_pf_empty"
+for lm_pf_target in "${lm_pf_targets[@]}"; do
+  lm_pf_module="${lm_pf_target%%|*}"
+  lm_pf_rel="${lm_pf_target#*|}"
+  lm_pf_doc="${lm_pf_rel#*|}"
+  lm_pf_rel="${lm_pf_rel%%|*}"
+  if grep -Fxq "[warn] exists: $lm_pf_home/$lm_pf_rel — apply ($lm_pf_module) replaces it, so diff first (see $lm_pf_doc)" <<< "$lm_pf_personal" \
+    && grep -Fxq "[info] - exists: $lm_pf_home/$lm_pf_rel — not managed for profile work (left as-is)" <<< "$lm_pf_work" \
+    && ! grep -Fq "apply ($lm_pf_module) replaces it" <<< "$lm_pf_work" \
+    && grep -Fq "[ok] absent: $empty_home/$lm_pf_rel (apply creates " <<< "$lm_pf_empty"; then
+    pass "$lm_pf_module: an existing ~/$lm_pf_rel warns that apply replaces it, work leaves it as-is, absent is an ok line"
+  else
+    printf 'personal:\n%s\nwork:\n%s\nempty:\n%s\n' "$lm_pf_personal" "$lm_pf_work" "$lm_pf_empty" >&2
+    miss "$lm_pf_module: ~/$lm_pf_rel must warn on personal when it exists, be left as-is on work, and be an ok line when absent"
+  fi
+done
+
 # 5d. agent-tools-usage-reader apply impact (#301): personal manages
 #     ~/.config/agent-tools/usage-reader.json, so an existing one warns
 #     (agent-tools reads that one file, no .local: diff first); work does not
@@ -425,7 +469,7 @@ fi
 rm -f "$pf_hg_deploy/personal-git-identity-gate"
 pf_rc=0
 pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
-if [[ "$pf_rc" -eq 0 ]] && grep -Fxq "[warn] missing, not a regular file, or not executable: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+if [[ "$pf_rc" -eq 0 ]] && grep -Fxq "[warn] missing, not a regular file, or without the owner-execute bit: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
   && grep -Fxq "[warn] agent-tools deploy incomplete: apply will NOT arm the commit gates (two-key gate); run agent-tools sync first, then apply again. Do not arm a partial deploy — the dispatcher fails closed and would block every git commit" <<< "$pf_out" \
   && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
   pass "git hook gates: the pre-#281 deploy (identity gate missing) names it and will not arm"
@@ -438,7 +482,7 @@ mkdir "$pf_hg_deploy/personal-git-identity-gate"
 pf_rc=0
 pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
 if [[ "$pf_rc" -eq 0 ]] \
-  && grep -Fxq "[warn] missing, not a regular file, or not executable: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+  && grep -Fxq "[warn] missing, not a regular file, or without the owner-execute bit: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
   && grep -Fq "[warn] agent-tools deploy incomplete:" <<< "$pf_out" \
   && ! grep -Fq "[ok] deployed: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
   && ! grep -Fq "apply arms the commit gates" <<< "$pf_out"; then
@@ -448,6 +492,32 @@ else
   miss "git hook gates: a directory must not count as a deployed script"
 fi
 rmdir "$pf_hg_deploy/personal-git-identity-gate"
+#     Whether apply arms is the arming probe's condition, the owner-execute
+#     bit, not whether this user can run the file (#719). A gate linked to a
+#     file of another user that has the owner bit but that this user cannot
+#     execute is named, and apply is reported as arming with every commit
+#     then failing closed, never as "will NOT arm" (the render arms there,
+#     test-git-hook-gates.sh 7b). The linked file is never run. Skipped
+#     where the host has no such file (root, or none found).
+if pf_hg_other="$(other_owner_exec_file)"; then
+  ln -s "$pf_hg_other" "$pf_hg_deploy/personal-git-identity-gate"
+  pf_rc=0
+  pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] \
+    && grep -Fxq "[warn] has the owner-execute bit, but the current user cannot execute it (owned by another user?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+    && grep -Fxq "[warn] agent-tools deploy not executable by the current user: apply WILL arm the commit gates (it reads the owner-execute bit, not who can run the file), and every git commit then fails closed; make the four scripts executable by this user first (agent-tools sync as this user, or fix their owner)" <<< "$pf_out" \
+    && grep -Fxq "[ok] deployed: $pf_hg_deploy/personal-git-hook-dispatcher" <<< "$pf_out" \
+    && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
+    && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
+    pass "git hook gates: a gate of another user this user cannot execute is reported as armed by apply, with commits then failing"
+  else
+    printf 'rc=%s\n%s\n' "$pf_rc" "$pf_out" >&2
+    miss "git hook gates: a gate with the owner-execute bit that this user cannot execute must be reported as armed by apply and not runnable"
+  fi
+  rm -f "$pf_hg_deploy/personal-git-identity-gate"
+else
+  item "skipped: git hook gates with a gate of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"
+fi
 #     The capability alone arms nothing (#329): with the git-hook-gates module
 #     taken out of the profile, .chezmoiignore keeps the shims and
 #     hooks.gitconfig out of apply, so a complete deploy must be reported as a

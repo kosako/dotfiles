@@ -196,6 +196,44 @@ for pba_target in \
   fi
 done
 
+section "Stream Deck heal (apply impact)"
+# When streamdeck-heal is active (#653), apply places the launchd user agent
+# and its wrapper. launchd reads ~/Library/LaunchAgents at the next login, so
+# placing the plist installs the job; it re-enumerates nothing until a
+# person builds the tool. An existing file at either path is replaced.
+# Existence only; neither file is read here, and nothing asks launchd. See
+# docs/streamdeck.md.
+for streamdeck_heal_target in \
+  "$HOME/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist" \
+  "$HOME/.config/dotfiles/streamdeck-heal"; do
+  if module_active_for_profile "$profile" streamdeck-heal; then
+    if [[ -e "$streamdeck_heal_target" || -L "$streamdeck_heal_target" ]]; then
+      warn "exists: $streamdeck_heal_target — apply (streamdeck-heal) replaces it, so diff first (see docs/streamdeck.md)"
+    else
+      ok "absent: $streamdeck_heal_target (apply creates it; launchd starts the job from the next login, and it acts once a person builds the tool)"
+    fi
+  elif [[ -e "$streamdeck_heal_target" || -L "$streamdeck_heal_target" ]]; then
+    item "exists: $streamdeck_heal_target — not managed for profile $profile (left as-is)"
+  fi
+done
+
+section "dev-tunnel (apply impact)"
+# When dev-tunnel is active (#706), apply places the command
+# ~/.local/bin/dev-tunnel. An existing file there (a command of one's own of
+# the same name) is replaced. Existence only; the file is never read or run
+# here. The per-Mac settings file ~/.config/dotfiles/dev-tunnel.local is not
+# managed and is left alone. See docs/dev-tunnel.md.
+dev_tunnel_command="$HOME/.local/bin/dev-tunnel"
+if module_active_for_profile "$profile" dev-tunnel; then
+  if [[ -e "$dev_tunnel_command" || -L "$dev_tunnel_command" ]]; then
+    warn "exists: $dev_tunnel_command — apply (dev-tunnel) replaces it, so diff first (see docs/dev-tunnel.md)"
+  else
+    ok "absent: $dev_tunnel_command (apply creates the managed dev-tunnel command)"
+  fi
+elif [[ -e "$dev_tunnel_command" || -L "$dev_tunnel_command" ]]; then
+  item "exists: $dev_tunnel_command — not managed for profile $profile (left as-is)"
+fi
+
 section "agent-tools usage reader (apply impact)"
 # When agent-tools-usage-reader is active (#301), apply replaces
 # ~/.config/agent-tools/usage-reader.json with the managed version. agent-tools'
@@ -316,16 +354,27 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
 elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
   hook_gates_deploy_dir="$HOME/.claude/agent-tools/scripts"
   hook_gates_missing=0
+  hook_gates_unrunnable=0
+  # Whether apply arms is the template's own condition (a regular file with
+  # the owner-execute bit, git_hook_gate_script_armable), so this predicts
+  # the render. Whether this user can run what it arms is -x, asked apart:
+  # a script of another owner can carry the owner bit and still not run for
+  # this user, and the armed shims then block every commit (#719).
   for hook_gates_script in personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate; do
-    if [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
+    if ! git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script"; then
+      warn "missing, not a regular file, or without the owner-execute bit: $hook_gates_deploy_dir/$hook_gates_script"
+      hook_gates_missing=1
+    elif [[ -x "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
       ok "deployed: $hook_gates_deploy_dir/$hook_gates_script"
     else
-      warn "missing, not a regular file, or not executable: $hook_gates_deploy_dir/$hook_gates_script"
-      hook_gates_missing=1
+      warn "has the owner-execute bit, but the current user cannot execute it (owned by another user?): $hook_gates_deploy_dir/$hook_gates_script"
+      hook_gates_unrunnable=1
     fi
   done
   if [[ "$hook_gates_missing" -eq 1 ]]; then
     warn "agent-tools deploy incomplete: apply will NOT arm the commit gates (two-key gate); run agent-tools sync first, then apply again. Do not arm a partial deploy — the dispatcher fails closed and would block every git commit"
+  elif [[ "$hook_gates_unrunnable" -eq 1 ]]; then
+    warn "agent-tools deploy not executable by the current user: apply WILL arm the commit gates (it reads the owner-execute bit, not who can run the file), and every git commit then fails closed; make the four scripts executable by this user first (agent-tools sync as this user, or fix their owner)"
   else
     ok "agent-tools deploy complete: apply arms the commit gates (fail-closed on the normal git commit path)"
   fi

@@ -566,6 +566,31 @@ w_refuses "with another rule in the guard's table" "not starting serve: the guar
 w_healthy
 printf '%s\n' 'default via 192.168.5.9 dev eth0 proto dhcp' > "$w_state/route-out"
 w_refuses "when the table drops another address than the gateway" "not starting serve: the guard's nftables table is not the one the managed file writes" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call"
+# 6x) The answers doctor must judge the same way (#721, test-lib.sh's
+#     ci_vm_case table; test-doctor.sh CV-14 runs doctor on every entry):
+#     pass -> exit 0 and serve; refuse -> exit 1 and no serve.
+for w_i in "${!ci_vm_case_labels[@]}"; do
+  w_healthy
+  printf '%s\n' "${ci_vm_case_mounts[$w_i]}" > "$w_state/mount-out"
+  printf '%s\n' "${ci_vm_case_routes[$w_i]}" > "$w_state/route-out"
+  printf '%s\n' "${ci_vm_case_nfts[$w_i]}" > "$w_state/nft-out"
+  w_rc=0
+  w_run || w_rc=$?
+  if [[ "$w_rc" -eq 0 && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" ]]; then
+    w_verdict=pass
+  elif [[ "$w_rc" -eq 1 && ! -e "$w_state/runner-argv" ]]; then
+    w_verdict=refuse
+  else
+    w_verdict="exit $w_rc"
+  fi
+  if [[ "$w_verdict" == "${ci_vm_case_verdicts[$w_i]}" ]]; then
+    ok "test passed: wrapper ${ci_vm_case_labels[$w_i]} -> $w_verdict, as doctor judges it"
+  else
+    printf 'calls:\n%s\nlog:\n%s\n' "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+    fail "test failed: wrapper ${ci_vm_case_labels[$w_i]} -> want ${ci_vm_case_verdicts[$w_i]} (doctor's verdict), got $w_verdict"
+    status=1
+  fi
+done
 # 6m) A read that hangs and ignores ALRM and TERM -> the 60s deadline (held
 #     by bounded_pl's perl parent, which KILLs the read's process group)
 #     ends it: exit 1, serve not started, and no read left running. alarm
