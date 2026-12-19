@@ -203,6 +203,28 @@ rm "$fixture/gobin/fixture-go"
 mv "$fixture/linked-fixture-go" "$fixture/gobin/fixture-go"
 : > "$fixture/installs"
 ok "a GOBIN symlink to an executable counts as installed; a dangling one does not"
+
+# #724 review: find -L can list a path as a regular file that bash's test
+# then cannot stat (a link chain past the resolution limit, which differs
+# between find and the shell). Such a name is not dropped as "not
+# installed": the Go inventory is unknown and nothing is planned. A fake
+# find stands in for that (it lists a path that is not there).
+mv "$fixture/bin/find" "$fixture/bin/real-find"
+printf '#!/bin/sh\nfor last; do :; done\nprintf "%%s\\n" "$INVENTORY_TEST_ROOT/gobin/fixture-go-unseen"\nexit 0\n' > "$fixture/bin/find"
+chmod +x "$fixture/bin/find"
+: > "$fixture/installs"
+if output="$(run_fixture "$installer" --apply 2>&1)" || [[ -s "$fixture/installs" ]] \
+  || ! grep -Fq 'go_install inventory unavailable' <<< "$output"; then
+  rm -f "$fixture/bin/find"
+  mv "$fixture/bin/real-find" "$fixture/bin/find"
+  printf '%s\n' "$output" >&2
+  fail "a path find lists as a regular file that cannot be checked must leave the Go inventory unknown"
+  exit 1
+fi
+rm -f "$fixture/bin/find"
+mv "$fixture/bin/real-find" "$fixture/bin/find"
+: > "$fixture/installs"
+ok "a path find lists that bash cannot check leaves the Go inventory unknown; nothing is installed"
 cp "$fixture/gobin/fixture-go" "$fixture/gopath/bin/fixture-go"
 INVENTORY_TEST_GO_STATE=gopath expect_ok "installer --apply with fixture-go in GOPATH/bin" "$installer" --apply
 if ! grep -Fq 'already installed: fixture-go' <<< "$output" || [[ -s "$fixture/installs" ]]; then

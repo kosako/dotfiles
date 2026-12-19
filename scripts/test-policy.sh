@@ -995,8 +995,10 @@ cat > "$fixture/alias-packages.yaml" <<'YAML'
 presets:
   tracked: &tracked {name: alias-tracked, source: brew_formula, track_only: true}
   defaults: &defaults {track_only: false}
+  merging: &merging {name: alias-merging, source: brew_formula, track_only: null, <<: *defaults}
 packages:
   - *tracked
+  - *merging
   - {<<: *tracked, name: merge-tracked}
   - {name: merge-first, source: brew_formula, track_only: null, <<: *defaults}
   - {name: merge-inline, source: brew_formula, <<: {track_only: true}}
@@ -1011,6 +1013,7 @@ run_ok "track_only through an alias reads as written; a merge key marks the entr
       && grep -Fxq "merge-tracked|brew_formula|||merge-key" <<< "$rows" \
       && grep -Fxq "merge-first|brew_formula|||merge-key" <<< "$rows" \
       && grep -Fxq "merge-inline|brew_formula|||merge-key" <<< "$rows" \
+      && grep -Fxq "alias-merging|brew_formula|||merge-key" <<< "$rows" \
       && grep -Fxq "plain|brew_formula|||false" <<< "$rows"
   '
 make_fixture

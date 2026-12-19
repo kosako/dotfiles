@@ -2066,12 +2066,16 @@ known_package_sources() {
 # with a merge key (<<) prints "merge-key" instead, which validation and the
 # installer refuse: yq resolves a merge key differently by version and flag
 # (whether the entry's own keys or the merged ones win), so its track_only
-# cannot be trusted (Codex review, PR #726). The field is picked by index,
+# cannot be trusted (Codex review, PR #726). An entry that is an alias of a
+# map with a merge key counts too: has() does not see through the alias, so
+# the anchors of such maps are listed first. The field is picked by index,
 # not with if / else (a yq older than 4.54.1 must read it too) nor with a
 # literal after select (yq emits the literal even when select yields
 # nothing).
 catalog_packages() {
-  yq '[.packages[]? | has("<<")] as $merged | explode(.) | (.packages // []) | to_entries | .[] | .key as $i
+  yq '[.. | select(tag == "!!map" and has("<<")) | anchor | select(. != "")] as $merging_anchors
+    | [.packages[]? | (alias) as $a | (has("<<") or ($a != "" and ([$merging_anchors[] | select(. == $a)] | length) > 0))] as $merged
+    | explode(.) | (.packages // []) | to_entries | .[] | .key as $i
     | ([$merged | .[$i] | select(. == true)] | length) as $m
     | ([(.value | select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
     | [(.value.name // ""), (.value.source // ""), (.value.pkg // ""), (.value.bin // ""), ([$t, "merge-key"] | .[$m])] | join("|")' "$PACKAGES_FILE"
@@ -2215,7 +2219,12 @@ installed_inventory() {
       # inventory (Codex review, PR #726).
       names="$(find -L "$dir" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1
       while IFS= read -r name; do
-        [[ -n "$name" && -f "$name" && -x "$name" ]] && printf '%s\n' "${name##*/}"
+        [[ -n "$name" ]] || continue
+        # find called it a regular file: a test that cannot say so now (a
+        # link chain past the resolution limit, a race) leaves the inventory
+        # unknown instead of dropping the name (Codex review, PR #726).
+        [[ -f "$name" ]] || return 1
+        [[ -x "$name" ]] && printf '%s\n' "${name##*/}"
       done <<< "$names"
       return 0 ;;
     mas)
