@@ -121,18 +121,72 @@ path_absence_confirmed() {
   absence_confirmed "$HOME/$1"
 }
 
-# physical_path PATH — PATH with its parent directory resolved (symlinks and
-# ".." taken out, cd -P), then its last component; PATH unchanged when the
-# parent cannot be entered. Used only to compare two paths (#717).
-physical_path() {
-  local parent base resolved
-  parent="$(dirname -- "$1")"
-  base="$(basename -- "$1")"
-  if resolved="$(cd -P -- "$parent" 2>/dev/null && pwd -P)"; then
-    printf '%s/%s\n' "${resolved%/}" "$base"
-  else
-    printf '%s\n' "$1"
+# physical_dir DIR — DIR as an absolute path with symlinks and ".." resolved
+# through its longest existing directory prefix (cd -P, CDPATH cleared); the
+# components below that prefix, which do not exist yet, follow as written
+# with "." and ".." folded. Printed with a trailing "/" so that a command
+# substitution keeps a name that ends in a newline. Only for comparing two
+# paths (#717); every step is parameter expansion, not dirname / basename.
+physical_dir() {
+  local dir="$1" head rest="" comp resolved
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
+  head="$dir"
+  while [[ ! -d "$head" ]]; do
+    comp="${head##*/}"
+    rest="$comp${rest:+/$rest}"
+    head="${head%/*}"
+    [[ -n "$head" ]] || head="/"
+  done
+  if ! resolved="$(CDPATH='' cd -P -- "$head" 2>/dev/null && pwd -P && printf x)"; then
+    printf '%s/' "${dir%/}"
+    return 0
   fi
+  resolved="${resolved%x}"
+  resolved="${resolved%$'\n'}"
+  resolved="${resolved%/}"
+  while [[ -n "$rest" ]]; do
+    comp="${rest%%/*}"
+    if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+    case "$comp" in
+      "" | .) ;;
+      ..) resolved="${resolved%/*}" ;;
+      *) resolved="$resolved/$comp" ;;
+    esac
+  done
+  printf '%s/' "$resolved"
+}
+
+# lower_name NAME — NAME in ASCII lower case, with a trailing "_" so that a
+# command substitution keeps a trailing newline of NAME.
+lower_name() {
+  local lowered
+  lowered="$(printf '%s_' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  printf '%s' "$lowered"
+}
+
+# out_names_marker OUT — whether OUT is (or would create) the backup marker:
+# the same file (-ef, also through a symlink), or a last component equal to
+# the marker's when compared without case (a case-insensitive file system,
+# the macOS default, opens PRIVATE-BACKUP.JSON as the marker) in the same
+# directory, resolved as physical_dir does or the same directory by -ef. On a
+# case-sensitive file system that refuses a name that differs only by case,
+# which is harmless: name the archive differently (#717).
+out_names_marker() {
+  local out="$1" out_dir out_base marker_dir marker_base
+  [[ "$out" -ef "$MARKER_FILE" ]] && return 0
+  if [[ "$out" == */* ]]; then
+    out_dir="${out%/*}"
+    out_base="${out##*/}"
+    [[ -n "$out_dir" ]] || out_dir="/"
+  else
+    out_dir="."
+    out_base="$out"
+  fi
+  marker_dir="${MARKER_FILE%/*}"
+  marker_base="${MARKER_FILE##*/}"
+  [[ "$(lower_name "$out_base")" == "$(lower_name "$marker_base")" ]] || return 1
+  [[ "$(physical_dir "$out_dir")" == "$(physical_dir "$marker_dir")" ]] && return 0
+  [[ -d "$out_dir" && -d "$marker_dir" && "$out_dir" -ef "$marker_dir" ]]
 }
 
 # Whether a single tar member NAME is allowed in a private-backup archive.
@@ -372,11 +426,11 @@ cmd_backup() {
   fi
   # The marker is renamed over its path after the archive is renamed over
   # --out, so an --out that names the marker would end with the archive
-  # replaced by the record and exit 0 (#717). Compare the same file (-ef)
-  # and the paths with their parents resolved (another spelling, a not yet
-  # existing file). A check before the marker rename backs this up.
-  if [[ "$out" -ef "$MARKER_FILE" ]] \
-    || [[ "$(physical_path "$out")" == "$(physical_path "$MARKER_FILE")" ]]; then
+  # replaced by the record and exit 0 (#717). out_names_marker compares the
+  # same file, another spelling, a relative path, a not yet existing marker
+  # dir and a name that differs only by case. A check before the marker
+  # rename backs this up.
+  if out_names_marker "$out"; then
     fail "backup --out must not be the backup marker: $out"
     return 2
   fi

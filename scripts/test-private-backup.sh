@@ -2842,45 +2842,114 @@ mv "$nb_catalog.real" "$nb_catalog"
 
 # 43. --out that names the backup marker is refused before staging (#717):
 #     the archive was renamed over --out and then the marker record over the
-#     same path, so the run ended with exit 0 and no archive. The same path,
-#     another spelling through ".." and a relative path from the marker dir
-#     are all refused (exit 2) with the previous marker kept and no archive.
+#     same path, so the run ended with exit 0 and no archive. Refused with
+#     exit 2, before any temp (the mktemp spy of case 29 sees no call), the
+#     previous marker kept: the same path, another spelling through "..", a
+#     relative path from the marker dir (also with an inherited CDPATH=., Codex
+#     review), a name that differs only by case (a case-insensitive file
+#     system opens it as the marker; it is refused everywhere) and a symlink
+#     to the marker. A name that only starts like the marker's is backed up.
 om_home="$fixture_home/out-marker-home"
 om_marker="$om_home/.local/state/dotfiles/private-backup.json"
 mkdir -p "$(dirname "$om_marker")"
 printf 'fixture\n' > "$om_home/.zshrc.local"
 printf '{"previous":true}\n' > "$om_marker"
-for om_kind in same dotdot relative; do
+ln -s "$om_marker" "$om_home/marker-link"
+for om_kind in same dotdot relative cdpath upper link; do
+  om_cdpath=""
   case "$om_kind" in
     same) om_path="$om_marker" ;;
     dotdot) om_path="$om_home/.local/state/dotfiles/../dotfiles/private-backup.json" ;;
     relative) om_path="private-backup.json" ;;
+    cdpath) om_path="dotfiles/private-backup.json" om_cdpath="." ;;
+    upper) om_path="$om_home/.local/state/dotfiles/PRIVATE-BACKUP.JSON" ;;
+    link) om_path="$om_home/marker-link" ;;
   esac
+  om_cwd="$(dirname "$om_marker")"
+  [[ "$om_kind" == cdpath ]] && om_cwd="$om_home/.local/state"
+  rm -f "$om_home/mktemp-calls"
   om_rc=0
-  om_out="$(cd "$(dirname "$om_marker")" && backup_in "$om_home" "$om_path" 2>&1)" || om_rc=$?
+  om_out="$(cd "$om_cwd" && CDPATH="$om_cdpath" REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om_home/mktemp-calls" \
+    PATH="$out_fakebin:$PATH" backup_in "$om_home" "$om_path" 2>&1)" || om_rc=$?
   if [[ "$om_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om_out" \
-    && [[ "$(cat "$om_marker")" == '{"previous":true}' ]] && no_partial "$om_marker" \
-    && ! grep -Fq 'wrote encrypted archive' <<< "$om_out"; then
-    pass "--out that names the backup marker ($om_kind) is refused, the marker kept"
+    && [[ "$(cat "$om_marker")" == '{"previous":true}' ]] && [[ ! -e "$om_home/mktemp-calls" ]] \
+    && no_partial "$om_marker" && ! grep -Fq 'wrote encrypted archive' <<< "$om_out"; then
+    pass "--out that names the backup marker ($om_kind) is refused before staging, the marker kept"
   else
     printf '%s\n' "$om_out" >&2
-    miss "--out that names the backup marker ($om_kind) was not refused (rc=$om_rc)"
+    miss "--out that names the backup marker ($om_kind) was not refused before staging (rc=$om_rc)"
   fi
 done
-# The first backup of a home has no marker dir yet: the same path is still
-# refused (the parent cannot be entered, so the paths are compared as given).
-om2_home="$fixture_home/out-marker-first-home"
-om2_marker="$om2_home/.local/state/dotfiles/private-backup.json"
-mkdir -p "$om2_home"
-printf 'fixture\n' > "$om2_home/.zshrc.local"
-om2_rc=0
-om2_out="$(backup_in "$om2_home" "$om2_marker" 2>&1)" || om2_rc=$?
-if [[ "$om2_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om2_out" \
-  && [[ ! -e "$om2_marker" ]]; then
-  pass "--out that names the marker of a home without a marker dir is refused"
+om_rc=0
+om_out="$(backup_in "$om_home" "$om_home/.local/state/dotfiles/private-backup.json.age" 2>&1)" || om_rc=$?
+if [[ "$om_rc" -eq 0 && -f "$om_home/.local/state/dotfiles/private-backup.json.age" ]] \
+  && ! grep -Fq "must not be the backup marker" <<< "$om_out"; then
+  pass "--out next to the marker with a longer name is backed up"
 else
-  printf '%s\n' "$om2_out" >&2
-  miss "--out that names the marker of a home without a marker dir was not refused (rc=$om2_rc)"
+  printf '%s\n' "$om_out" >&2
+  miss "--out next to the marker with a longer name was refused or failed (rc=$om_rc)"
+fi
+# The first backup of a home has no marker dir yet: the same path, given
+# absolute or relative to HOME, is still refused before staging.
+for om2_kind in absolute relative; do
+  om2_home="$fixture_home/out-marker-first-$om2_kind"
+  om2_marker="$om2_home/.local/state/dotfiles/private-backup.json"
+  mkdir -p "$om2_home"
+  printf 'fixture\n' > "$om2_home/.zshrc.local"
+  om2_path="$om2_marker"
+  [[ "$om2_kind" == relative ]] && om2_path=".local/state/dotfiles/private-backup.json"
+  om2_rc=0
+  om2_out="$(cd "$om2_home" && REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om2_home/mktemp-calls" \
+    PATH="$out_fakebin:$PATH" backup_in "$om2_home" "$om2_path" 2>&1)" || om2_rc=$?
+  if [[ "$om2_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om2_out" \
+    && [[ ! -e "$om2_marker" && ! -e "$om2_home/mktemp-calls" ]]; then
+    pass "--out that names the marker of a home without a marker dir ($om2_kind) is refused before staging"
+  else
+    printf '%s\n' "$om2_out" >&2
+    miss "--out that names the marker of a home without a marker dir ($om2_kind) was not refused (rc=$om2_rc)"
+  fi
+done
+
+# 44. The check before the marker rename (#717, Codex review): when --out
+#     reaches the marker's file only after the archive rename (a shim of
+#     mv turns the marker path into a link to the new archive right after
+#     that rename), the run exits 1, keeps the archive (it verifies), leaves
+#     the marker path as it was and removes its temps (TMPDIR empty, no
+#     partial dir, no marker temp).
+ml_fakebin="$fixture_home/marker-link-fakebin"
+mkdir -p "$ml_fakebin"
+cat > "$ml_fakebin/mv" <<'SH'
+#!/bin/sh
+for last; do :; done
+if [ "$last" = "$AR_OUT" ]; then
+  "$REAL_MV" "$@" || exit 1
+  rm -f "$AR_MARKER" && ln -s "$AR_OUT" "$AR_MARKER" || exit 1
+  exit 0
+fi
+exec "$REAL_MV" "$@"
+SH
+chmod +x "$ml_fakebin/mv"
+ml_home="$fixture_home/marker-link-home"
+ml_marker="$ml_home/.local/state/dotfiles/private-backup.json"
+ml_tmp="$fixture_home/marker-link-tmp"
+mkdir -p "$ml_home" "$ml_tmp"
+printf 'fixture\n' > "$ml_home/.zshrc.local"
+ml_rc=0
+backup_in "$ml_home" "$ml_home/first.age" >/dev/null 2>&1 || ml_rc=99
+if [[ "$ml_rc" -eq 0 ]]; then
+  ml_out="$(TMPDIR="$ml_tmp" AR_OUT="$ml_home/b.age" AR_MARKER="$ml_marker" REAL_MV="$real_mv" \
+    PATH="$ml_fakebin:$PATH" backup_in "$ml_home" "$ml_home/b.age" 2>&1)" || ml_rc=$?
+fi
+ml_left="$(find "$ml_home/.local/state/dotfiles" -mindepth 1 ! -path "$ml_marker" 2>/dev/null)"
+if [[ "$ml_rc" -eq 1 ]] && grep -Fq "backup --out is the backup marker" <<< "$ml_out" \
+  && [[ -L "$ml_marker" && "$(readlink "$ml_marker")" == "$ml_home/b.age" ]] \
+  && [[ -z "$ml_left" && -z "$(find "$ml_tmp" -mindepth 1)" ]] && no_partial "$ml_home/b.age" \
+  && run verify --in "$ml_home/b.age" --identity "$fixture_home/keys/id.txt" >/dev/null 2>&1 \
+  && ! grep -Fq 'updated marker:' <<< "$ml_out"; then
+  pass "--out that reaches the marker only after the archive rename keeps the archive, exits 1 and leaves no temp"
+else
+  printf '%s\nleft: %s\ntmp: %s\n' "${ml_out:-}" "$ml_left" "$(find "$ml_tmp" -mindepth 1)" >&2
+  miss "--out that reaches the marker after the archive rename was not caught cleanly (rc=$ml_rc)"
 fi
 
 if [[ "$status" -eq 0 ]]; then

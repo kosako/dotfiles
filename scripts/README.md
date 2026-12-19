@@ -1125,8 +1125,10 @@ gate profile を与える・throwaway age 鍵)。実 home には触れない。`
 - restore が復元先と退避先に新しく作る親 directory が 0700 であること(#295)。
 - `--out` は file の path で、既存の directory と directory への symlink を書き込みの前に拒否し、引数の検査の後に
   directory が現れる競合(fake の `mv`)でも成功を表示しないこと。既存の regular file は上書きできること(#298)。
-- `--out` が marker と同じ file (同じ path、`..` を含む書き方、相対 path、marker の dir がまだ無い home) なら、staging の前に
-  exit 2 で拒否し、marker を残すこと(#717)。
+- `--out` が marker と同じ file (同じ path、`..` を含む書き方、相対 path と継承した `CDPATH`、大文字小文字だけが違う名前、marker への
+  symlink、marker の dir がまだ無い home の絶対 path と相対 path) なら、staging の前 (mktemp の前) に exit 2 で拒否し、marker を残すこと。
+  archive の rename の後に marker の path が archive を指すようになったときは、exit 1 で archive を残し、marker を更新せず、一時 file を
+  残さないこと(#717)。
 - restore が verify 不合格アーカイブ / 拒否 profile では復元を拒否すること(verify 不合格の `--apply` は exit 1 で、
   restore 先を変えない)。
 - group 書き込みの file(664)が backup → verify → restore で mode を保つこと(#141)。展開の `-p` や `cp -p` が
