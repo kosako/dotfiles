@@ -42,14 +42,38 @@ umask 022
 status=0
 tmp_roots=()
 
+# Stop every process the suite started and reap it before the fixtures go
+# (#722, as #413 did for test-private-backup and test-doctor). The hang
+# cases start the wrapper in the background (w_start_bg) and reap it only on
+# their normal path; a background job of a non-interactive shell ignores the
+# suite's INT, and the fake `colima start` of start-hang ignores TERM, so an
+# interrupted run left the wrapper running (up to its 600 s start deadline)
+# against a removed fixture.
 cleanup() {
   local dir
+  stop_child_trees
   for dir in "${tmp_roots[@]:-}"; do
     [[ -n "$dir" ]] && chmod -R u+rwx "$dir" 2>/dev/null
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
+  return 0
 }
-trap cleanup EXIT
+interrupt_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-interrupt.XXXXXX")"
+tmp_roots+=("$interrupt_root")
+trap 'trap "" INT TERM; cleanup' EXIT
+trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
+trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
+[[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$interrupt_root"
+# The traps above, checked by interrupting a run of this suite (#722). Run
+# once, from the outer run only (an inner run stops at the line above).
+if [[ -z "${CI_RUNNER_AUTOSTART_TEST_INNER:-}" ]]; then
+  if check_suite_interrupt "${BASH_SOURCE[0]}" "$interrupt_root" CI_RUNNER_AUTOSTART_TEST_INNER=1; then
+    ok "test passed: a suite interrupted while background cases run stops their whole trees and removes its fixture"
+  else
+    fail "test failed: an interrupted suite left processes behind or kept its fixture"
+    status=1
+  fi
+fi
 
 plist_rel="Library/LaunchAgents/local.dotfiles.ci-runner.plist"
 wrapper_rel=".config/dotfiles/ci-runner-autostart"
