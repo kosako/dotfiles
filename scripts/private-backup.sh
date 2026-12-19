@@ -121,6 +121,20 @@ path_absence_confirmed() {
   absence_confirmed "$HOME/$1"
 }
 
+# physical_path PATH — PATH with its parent directory resolved (symlinks and
+# ".." taken out, cd -P), then its last component; PATH unchanged when the
+# parent cannot be entered. Used only to compare two paths (#717).
+physical_path() {
+  local parent base resolved
+  parent="$(dirname -- "$1")"
+  base="$(basename -- "$1")"
+  if resolved="$(cd -P -- "$parent" 2>/dev/null && pwd -P)"; then
+    printf '%s/%s\n' "${resolved%/}" "$base"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # Whether a single tar member NAME is allowed in a private-backup archive.
 # Members carry a leading "./"; after stripping it (and any trailing "/"
 # on directory entries) only manifest.json, backup-paths.local, the files/
@@ -354,6 +368,16 @@ cmd_backup() {
   fi
   if [[ -d "$out" ]]; then
     fail "backup --out must be a file path, not an existing directory: $out"
+    return 2
+  fi
+  # The marker is renamed over its path after the archive is renamed over
+  # --out, so an --out that names the marker would end with the archive
+  # replaced by the record and exit 0 (#717). Compare the same file (-ef)
+  # and the paths with their parents resolved (another spelling, a not yet
+  # existing file). A check before the marker rename backs this up.
+  if [[ "$out" -ef "$MARKER_FILE" ]] \
+    || [[ "$(physical_path "$out")" == "$(physical_path "$MARKER_FILE")" ]]; then
+    fail "backup --out must not be the backup marker: $out"
     return 2
   fi
 
@@ -712,6 +736,12 @@ cmd_backup() {
   fi
   ok "wrote encrypted archive: $out"
 
+  # Back up the check at the start (#717): if --out reached the marker's file
+  # some other way, keep the archive and leave the marker alone.
+  if [[ "$out" -ef "$MARKER_FILE" ]]; then
+    fail "backup --out is the backup marker; the archive stays at $out and the marker was not updated"
+    return 1
+  fi
   mv -f "$marker_tmp" "$MARKER_FILE"
   if [[ -d "$MARKER_FILE" ]]; then
     # It turned into a directory after the check above, and mv moved the

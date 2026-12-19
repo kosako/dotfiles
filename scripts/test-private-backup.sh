@@ -2840,6 +2840,49 @@ fi
 rm -f "$nb_catalog"
 mv "$nb_catalog.real" "$nb_catalog"
 
+# 43. --out that names the backup marker is refused before staging (#717):
+#     the archive was renamed over --out and then the marker record over the
+#     same path, so the run ended with exit 0 and no archive. The same path,
+#     another spelling through ".." and a relative path from the marker dir
+#     are all refused (exit 2) with the previous marker kept and no archive.
+om_home="$fixture_home/out-marker-home"
+om_marker="$om_home/.local/state/dotfiles/private-backup.json"
+mkdir -p "$(dirname "$om_marker")"
+printf 'fixture\n' > "$om_home/.zshrc.local"
+printf '{"previous":true}\n' > "$om_marker"
+for om_kind in same dotdot relative; do
+  case "$om_kind" in
+    same) om_path="$om_marker" ;;
+    dotdot) om_path="$om_home/.local/state/dotfiles/../dotfiles/private-backup.json" ;;
+    relative) om_path="private-backup.json" ;;
+  esac
+  om_rc=0
+  om_out="$(cd "$(dirname "$om_marker")" && backup_in "$om_home" "$om_path" 2>&1)" || om_rc=$?
+  if [[ "$om_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om_out" \
+    && [[ "$(cat "$om_marker")" == '{"previous":true}' ]] && no_partial "$om_marker" \
+    && ! grep -Fq 'wrote encrypted archive' <<< "$om_out"; then
+    pass "--out that names the backup marker ($om_kind) is refused, the marker kept"
+  else
+    printf '%s\n' "$om_out" >&2
+    miss "--out that names the backup marker ($om_kind) was not refused (rc=$om_rc)"
+  fi
+done
+# The first backup of a home has no marker dir yet: the same path is still
+# refused (the parent cannot be entered, so the paths are compared as given).
+om2_home="$fixture_home/out-marker-first-home"
+om2_marker="$om2_home/.local/state/dotfiles/private-backup.json"
+mkdir -p "$om2_home"
+printf 'fixture\n' > "$om2_home/.zshrc.local"
+om2_rc=0
+om2_out="$(backup_in "$om2_home" "$om2_marker" 2>&1)" || om2_rc=$?
+if [[ "$om2_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om2_out" \
+  && [[ ! -e "$om2_marker" ]]; then
+  pass "--out that names the marker of a home without a marker dir is refused"
+else
+  printf '%s\n' "$om2_out" >&2
+  miss "--out that names the marker of a home without a marker dir was not refused (rc=$om2_rc)"
+fi
+
 if [[ "$status" -eq 0 ]]; then
   ok "private-backup tests passed"
 fi
