@@ -372,6 +372,24 @@ run_ok "failed requires enumeration cannot activate runtime" \
     ! module_active_for_profile personal runtime
   '
 
+# --all reads the profile list before validating any profile: a yq that
+# prints one profile and then fails must stop the run, not validate only
+# the profiles printed so far and pass (#718).
+make_fixture
+cat >> "$fixture/scripts/lib-policy.sh" <<'SH'
+yq() {
+  case "$*" in
+    *'.profiles // {} | keys | .[]'*)
+      printf 'personal\n'
+      return 1
+      ;;
+  esac
+  command yq "$@"
+}
+SH
+run_fail_contains "--all rejects failed profile enumeration with partial output" \
+  "cannot enumerate profiles from" "$fixture/scripts/validate-policy.sh" --all
+
 make_fixture
 insert_once "$fixture/.chezmoidata/modules.yaml" "      enableRuntimeManagement: true" "      notACapability: true"
 run_fail_contains \
@@ -953,6 +971,19 @@ run_fail_contains \
   "rejects invalid track_only value" \
   "package track_only must be true or false: chezmoi: tru" \
   "$fixture/scripts/validate-policy.sh" personal
+
+# An explicit empty string or null is not "absent" (#724): only a missing key
+# means false.
+for bad in '""' 'null'; do
+  make_fixture
+  replace_once "$fixture/.chezmoidata/packages.yaml" \
+    "  - { name: chezmoi, source: brew_formula }" \
+    "  - { name: chezmoi, source: brew_formula, track_only: $bad }"
+  run_fail_contains \
+    "rejects explicit track_only: $bad" \
+    "package track_only must be true or false: chezmoi:" \
+    "$fixture/scripts/validate-policy.sh" personal
+done
 
 make_fixture
 : > "$fixture/.chezmoidata/packages.yaml"

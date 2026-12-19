@@ -711,13 +711,20 @@ case "$command" in
     validate_packages || status=1
     section "validating backup paths"
     validate_backup_paths || status=1
+    # Read the list first: a process substitution drops yq's exit status, so
+    # a failure after printing some profiles would validate only those and
+    # still pass (#718). The module list and requires check theirs the same way.
+    if ! profiles_list="$(known_profiles)"; then
+      fail "cannot enumerate profiles from $PROFILES_FILE"
+      exit 1
+    fi
     profiles_found=0
     while IFS= read -r profile; do
       [[ -z "$profile" ]] && continue
       profiles_found=1
       section "validating profile: $profile"
       validate_profile "$profile" || status=1
-    done < <(known_profiles)
+    done < <(printf '%s\n' "$profiles_list")
     if [[ "$profiles_found" -eq 0 ]]; then
       fail "no profiles parsed from $PROFILES_FILE"
       exit 1

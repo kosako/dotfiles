@@ -2058,19 +2058,22 @@ known_package_sources() {
 # package identifier. Read it back with IFS='|'. Drift matching uses the
 # canonical id (pkg, defaulting to name) per source. This reads the data
 # file, not user input, so values are not passed through strenv.
+# track_only is "false" only when the key is absent: an explicit empty string
+# or null prints as "" or "null" so that validation refuses it (#724). The
+# // default would also turn null into false and leave "" as it is.
 catalog_packages() {
-  yq '.packages[]? | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ((.track_only // false) | tostring)] | join("|")' "$PACKAGES_FILE"
+  yq '.packages[]? | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), (if has("track_only") then (.track_only | tostring) else "false" end)] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as
-# catalog_packages prints it, is one validate-policy accepts: true or false
-# (empty when the entry gives an empty string). validate-policy and the
+# catalog_packages prints it, is one validate-policy accepts: true or false.
+# An explicit empty string or null is refused (#724). validate-policy and the
 # installer share it (#577): the installer re-checks the catalog it reads, as
 # it does the profile (#357), so a mistyped value in an uncommitted edit is
 # never read as "install".
 catalog_track_only_valid() {
   case "$1" in
-    true | false | "") return 0 ;;
+    true | false) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -2189,7 +2192,12 @@ installed_inventory() {
         return 0
       fi
       [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || return 1
-      find -H "$dir" -maxdepth 1 -type f -perm -u+x -exec basename {} \; 2>/dev/null ;;
+      # -L tests what an entry points to: a symlink to an executable file
+      # counts as installed, so --apply never replaces a version put there
+      # by hand (#724). A dangling link is not counted (go install puts a
+      # real file in its place); a link find cannot follow (a loop) fails
+      # the query, which leaves the inventory unknown.
+      find -L "$dir" -maxdepth 1 -type f -perm -u+x -exec basename {} \; 2>/dev/null ;;
     mas)
       inventory="$(mas list 2>/dev/null)" || return 1
       printf '%s\n' "$inventory" | LC_ALL=C awk '{print $1}' 2>/dev/null ;;
