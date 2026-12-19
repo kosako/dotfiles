@@ -1608,7 +1608,9 @@ render する)と destination の path、template の残りが無いこと。
 次の設定は、ssh を起動する前に exit 2 で止めること: file が無い、symlink、知らない key、1〜65535 の外や先頭が 0 の
 ポート、ポートの重複、host が 2 回、host が 2 語、host が `-` で始まる、host に `user@`、host の行が無い、制御文字。設定に誤りが
 あっても `status` は接続の状態を出し、記録どおりのポートを設定と比べずに出して(`fixed*` も `no longer in` も出さず、`pending` の
-種類は `unknown`)、`up` と同じ行の誤りを最後に 1 回出して exit 2 で終わること(接続中、`down` の後、state の無いとき)。`up` が master を
+種類は `unknown`)、`up` と同じ行の誤りを最後に 1 回出して exit 2 で終わること(接続中、`down` の後、state の無いとき)。
+誤りの前にある転送していない有効なポートも、接続中と未接続のどちらでも行に出さないこと。lock を取れないときと state の
+directory を確かめられないときは、その理由を出してから設定の誤りを最後に出し、exit 2 で終わること。`up` が master を
 1 つだけ、専用の制御ソケットと pin した option(`ClearAllForwardings=yes`、keepalive など)で起動し、各ポートを `127.0.0.1` と
 `[::1]` から相手の `localhost` へだけ転送すること、master 以外の ssh がすべて `-F none` と `ProxyCommand=false` と固定の宛先で
 動くこと、state の directory が 0700、2 回目の `up` が接続も転送も増やさないこと。`status` が転送とアプリの応答(相手での

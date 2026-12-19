@@ -17,7 +17,8 @@
 #   one per Mac): "host <ssh alias>" and "ports <port> ...". The alias, its
 #   HostName and user live in ~/.ssh/config.local (docs/ssh.md). up and add
 #   stop at an error in it before any ssh runs; status still shows the
-#   connection, then the error (exit 2); remove and down do not read it.
+#   connection, or why it cannot be checked, then the error (exit 2);
+#   remove and down do not read it.
 #   add, like up, refuses a connection to another host than the configured
 #   one (the host was changed while connected): down, then up.
 # - One SSH connection of its own carries every forward: a master started
@@ -75,8 +76,9 @@ exit: 0 done / 1 failed / 2 usage or configuration
   up, add, remove  1 also when one port of several was not done, and
                    (add, remove) when not connected
   status  0 when connected, whatever each port shows; 1 when not connected
-          or the connection is unknown; 2 when the configuration has an
-          error (the connection is still shown)
+          or the connection cannot be checked (the reason is shown); 2 when
+          the configuration has an error, reported last, after the
+          connection or the reason it could not be checked
   down    0 also when not connected (nothing to close)
 EOF
 }
@@ -995,7 +997,9 @@ show_status() {
 
 # cmd_status — the configuration read once, then the report, which still
 # shows the connection when the configuration has an error (it only looks:
-# no connection is made); that error is reported last, and wins (exit 2).
+# no connection is made), or why the connection cannot be checked (the
+# state directory, the lock); the configuration's error is reported last,
+# and wins (exit 2).
 cmd_status() {
   local cfg_ok=1 rc=0
   parse_config || cfg_ok=0
