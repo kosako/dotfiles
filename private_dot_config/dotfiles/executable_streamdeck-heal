@@ -25,15 +25,17 @@
 #   number), and used only when its inode is the same before and after the
 #   read (a log replaced while it was read waits for the next run; Codex
 #   review, PR #691).
-# - At most 3 re-enumerations in 30 minutes: at the 4th, this stops (a stop
-#   file) and posts a notification, and does nothing more until a person
-#   removes the stop file (doctor's "Stream Deck heal" section says how).
-#   Failure lines that come while stopped are passed over, so once the stop
-#   file goes, only a new one is acted on, and only with fewer than 3
-#   attempts in the last 30 minutes. When the stop file cannot be made,
-#   this does not say it stopped: it records and notifies that it could not
-#   (stop-failed), and the limit of 3 in 30 minutes still holds (sweep
-#   #715).
+# - At most 3 attempts to re-enumerate in 30 minutes: at the 4th failure,
+#   this stops (a stop file) and posts a notification, and does nothing
+#   more until a person removes the stop file (doctor's "Stream Deck heal"
+#   section says how). A failure line a run reads while the stop file is
+#   there is passed over (where the log was read to moves past it); one not
+#   read yet when the stop file goes is acted on, but only while the
+#   history holds fewer than 3 attempts in the last 30 minutes (counted by
+#   the attempts' times, not by the time since the stop), else this stops
+#   again. When the stop file cannot be made, this does not say it stopped:
+#   it records and notifies that it could not (stop-failed), and the limit
+#   of 3 in 30 minutes still holds (sweep #715).
 #   The limit counts the history's attempt lines, so each attempt is written
 #   there before the tool runs. Every line of the history must be one this
 #   job writes; when one is not, or the history cannot be read or written,
@@ -317,7 +319,9 @@ if [[ "$recent" -ge "$limit" ]]; then
 fi
 
 # The listing opens nothing: it tells whether the device is on the bus, how
-# many there are, and gives the ids before.
+# many there are, and gives the ids before. Its exit 3 is no device; any
+# other failure is list-failed (2 also when an id could not be read: the
+# tool makes none up).
 rc=0
 listing="$("$tool" 2>/dev/null)" || rc=$?
 if [[ "$rc" -ne 0 ]]; then

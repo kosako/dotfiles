@@ -24,15 +24,17 @@
 // one device, and passes its id: a device added or swapped in between is
 // then never opened (sweep #714).
 //
-// Output, one line each: "found registry id 0x<hex>" per device, and with
-// --reenumerate "open: 0x<kern_return_t>" and "reenumerate: 0x<...>", or
-// "not the one device: 0x<hex>". The registry id is the IORegistry entry's
-// id, not the device's serial number; nothing else of the device is
-// printed.
+// Output, one line each: "found registry id 0x<hex>" per device (or
+// "registry id: 0x<kern_return_t>" for one whose id could not be read: no
+// id is made up), and with --reenumerate "open: 0x<kern_return_t>" and
+// "reenumerate: 0x<...>", or "not the one device: 0x<hex>". The registry
+// id is the IORegistry entry's id, not the device's serial number; nothing
+// else of the device is printed.
 // Exit status: 0 done, 1 an open or the re-enumeration failed, 2 the
-// registry could not be searched, 3 no matching device, 4 (--reenumerate)
-// the matching devices are not just the one with ID (it is not there, or
-// another one is too): nothing is opened, 64 usage.
+// registry could not be searched or a matching device's id could not be
+// read (nothing is opened), 3 (listing) no matching device, 4
+// (--reenumerate) the matching devices are not just the one with ID (none,
+// another one, or more than one: nothing is opened), 64 usage.
 //
 // Built by scripts/streamdeck-heal-build.sh (a person runs it; chezmoi apply
 // never builds): no root, IOKit and CoreFoundation only.
@@ -138,16 +140,21 @@ int main(int argc, char **argv) {
     return 2;
   }
   // Every matching device is counted first; the one with the id asked for
-  // is kept, and opened only when it is the only one. The service object
-  // is that registry entry: a device that comes or goes after the count is
-  // not the one opened.
-  int found = 0, rc = 0;
+  // is kept, and opened only when it is the only one and every id could be
+  // read. The service object is that registry entry: a device that comes
+  // or goes after the count is not the one opened.
+  int found = 0, unread = 0, rc = 0;
   io_service_t service, target = IO_OBJECT_NULL;
   while ((service = IOIteratorNext(it)) != IO_OBJECT_NULL) {
     found++;
     uint64_t id = 0;
     kern_return_t idkr = IORegistryEntryGetRegistryEntryID(service, &id);
-    printf("found registry id 0x%llx\n", (unsigned long long)id);
+    if (idkr != KERN_SUCCESS) {
+      printf("registry id: 0x%x\n", idkr);
+      unread++;
+    } else {
+      printf("found registry id 0x%llx\n", (unsigned long long)id);
+    }
     if (doit && idkr == KERN_SUCCESS && id == want && target == IO_OBJECT_NULL) {
       target = service;
     } else {
@@ -155,20 +162,21 @@ int main(int argc, char **argv) {
     }
   }
   IOObjectRelease(it);
-  if (found == 0) {
-    printf("no device\n");
-    return 3;
-  }
-  if (doit) {
+  if (unread > 0) {
+    rc = 2;
+  } else if (doit) {
     if (found != 1 || target == IO_OBJECT_NULL) {
       printf("not the one device: 0x%llx\n", (unsigned long long)want);
       rc = 4;
     } else {
       rc = reenumerate(target);
     }
-    if (target != IO_OBJECT_NULL) {
-      IOObjectRelease(target);
-    }
+  } else if (found == 0) {
+    printf("no device\n");
+    rc = 3;
+  }
+  if (target != IO_OBJECT_NULL) {
+    IOObjectRelease(target);
   }
   return rc;
 }

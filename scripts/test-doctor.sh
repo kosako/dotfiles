@@ -2586,8 +2586,9 @@ rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 #      job's state line -> not checked. A managed file missing ->
 #      action naming the apply, and the job is not asked about. The wrapper's
 #      stop file -> action naming the rm; its last record -> item; a history
-#      this user cannot write -> action naming the mv (sweep #715). The tool
-#      and record states are in test-streamdeck-heal.sh.
+#      this user cannot write -> action giving the write permission back
+#      (its attempts still count; sweep #715). The tool and record states
+#      are in test-streamdeck-heal.sh.
 sdh_home="$fixture_home/sdh"
 sdh_fakebin="$fixture_home/sdhfake"
 sdh_state="$fixture_home/sdhstate"
@@ -2681,9 +2682,9 @@ chmod 444 "$sdh_sd/streamdeck-heal.log"
 if [[ -w "$sdh_sd/streamdeck-heal.log" ]]; then
   ok "test skipped: Stream Deck heal unwritable history (this user writes a mode-444 file)"
 else
-  sdh_expect "a history this user cannot write -> action naming the mv" -- \
-    "[warn] Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): look at $sdh_sd/streamdeck-heal.log, then move it aside" \
-    "        \$ mv $(printf '%q' "$sdh_sd/streamdeck-heal.log") $(printf '%q' "$sdh_sd/streamdeck-heal.log.bad")"
+  sdh_expect "a history this user cannot write -> action giving the write permission back" -- \
+    "[warn] Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): give the write permission back, which keeps the attempts it counts" \
+    "        \$ chmod u+w $(printf '%q' "$sdh_sd/streamdeck-heal.log")"
 fi
 chmod 644 "$sdh_sd/streamdeck-heal.log"
 rm -rf "${sdh_home:?}" "${sdh_fakebin:?}" "${sdh_state:?}"
