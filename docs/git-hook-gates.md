@@ -85,8 +85,9 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
    probe する)。doctor / preflight も、武装するかを同じ条件(`lib-policy.sh` の
    `git_hook_gate_script_armable`)で判定する(#719)。template は今の user が実行できるかを
    調べられない(chezmoi の `stat` は持ち主を返さず、`lookPath` は実行できない file で render を
-   止める)。そのため doctor / preflight は今の user の `-x` を別に見る。別の user の持ち物で
-   今の user が実行できない script は、apply が武装し、commit が止まるので warn する。逆に、持ち主の実行 bit が無くても
+   止める)。そのため doctor / preflight は、今の user が読めて実行できるか(`-r` と `-x`)を別に見る。
+   interpreter が本体を読むので、持ち主が 0100 にした dispatcher は実行の bit があっても動かない。
+   別の user の持ち物や読めない script で、今の user が動かせないものは、apply が武装し、commit が止まるので warn する。逆に、持ち主の実行 bit が無くても
    今の user が実行できる script では、commit は gate を通るが、次の apply で武装が外れるので doctor が warn する。dispatcher 1 本や
    presence だけでは判定しない — gate 欠け・非実行の部分配備でも dispatcher は
    fail-closed なので、4 本が実行可能にそろって初めて安全に武装(arm)できる。
@@ -105,8 +106,10 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
   するまでの間は fail-closed で commit が止まる(doctor が最も強く warn)。
 - `preflight` は apply **前**に 4 本の配備状態と「apply が武装するか」を報告する
   (apply impact)。`doctor` は apply **後**の配線 chain(shim とその中身 / hooksPath /
-  4 script)を report-only で監視し、「配線済みなのに配備不完全 = commit が
+  4 script)を report-only で監視し、「配線済みで、今の user が実行できない script がある = commit が
   止まっている」を最も強い警告にする(shim の中身の検査は下記「hook を入れる tool との衝突」)。
+  `core.hooksPath` が未設定で、apply が今の user の動かせない script で武装するときは、apply を案内する
+  action に、持ち主と mode を直す手順を先に入れる(`--actions-only` でも出る)。
   capability off で配線が残置していれば
   それも warn する(git-hook-gates module が active な profile で capability を off に
   した場合は apply で prune される。profile 切替で module 自体が非 active になった場合は

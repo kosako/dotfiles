@@ -357,24 +357,25 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
   hook_gates_unrunnable=0
   # Whether apply arms is the template's own condition (a regular file with
   # the owner-execute bit, git_hook_gate_script_armable), so this predicts
-  # the render. Whether this user can run what it arms is -x, asked apart:
-  # a script of another owner can carry the owner bit and still not run for
-  # this user, and the armed shims then block every commit (#719).
+  # the render. Whether this user can run what it arms is -x and -r (its
+  # interpreter reads it), asked apart: a script can carry the owner bit and
+  # still not run for this user (another owner, or no read bit), and the
+  # armed shims then block every commit (#719, Codex review on PR #731).
   for hook_gates_script in personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate; do
     if ! git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script"; then
       warn "missing, not a regular file, or without the owner-execute bit: $hook_gates_deploy_dir/$hook_gates_script"
       hook_gates_missing=1
-    elif [[ -x "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
+    elif [[ -x "$hook_gates_deploy_dir/$hook_gates_script" && -r "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
       ok "deployed: $hook_gates_deploy_dir/$hook_gates_script"
     else
-      warn "has the owner-execute bit, but the current user cannot execute it (owned by another user?): $hook_gates_deploy_dir/$hook_gates_script"
+      warn "has the owner-execute bit, but the current user cannot read and execute it (another owner, or no read bit?): $hook_gates_deploy_dir/$hook_gates_script"
       hook_gates_unrunnable=1
     fi
   done
   if [[ "$hook_gates_missing" -eq 1 ]]; then
     warn "agent-tools deploy incomplete: apply will NOT arm the commit gates (two-key gate); run agent-tools sync first, then apply again. Do not arm a partial deploy — the dispatcher fails closed and would block every git commit"
   elif [[ "$hook_gates_unrunnable" -eq 1 ]]; then
-    warn "agent-tools deploy not executable by the current user: apply WILL arm the commit gates (it reads the owner-execute bit, not who can run the file), and every git commit then fails closed; make the four scripts executable by this user first (agent-tools sync as this user, or fix their owner)"
+    warn "agent-tools deploy not readable and executable by the current user: apply WILL arm the commit gates (it reads the owner-execute bit, not who can run the file), and every git commit then fails closed; make the four scripts readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
   else
     ok "agent-tools deploy complete: apply arms the commit gates (fail-closed on the normal git commit path)"
   fi

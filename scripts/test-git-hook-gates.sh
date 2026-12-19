@@ -604,12 +604,15 @@ fi
 #     (git_hook_gate_script_armable: a regular file with the owner-execute
 #     bit, #719), so for each deploy shape its verdict before apply must be
 #     what the render then does. The shapes sit where the owner-execute bit
-#     and -x could part ways: the dispatcher at 0100 (owner execute only:
-#     arms), at 0611 (execute for group and other only: does not arm, even
-#     for root, who could run it), and linked to a file of another user
-#     that has the owner bit but that this user cannot execute (arms, and
-#     preflight says commits would then fail; skipped where the host has no
-#     such file). The linked file is never run: nothing here commits.
+#     and running the file could part ways: the dispatcher at 0500 (owner
+#     bits only: arms), at 0100 (owner execute without read: arms, and
+#     preflight says commits would then fail, since ruby cannot read it;
+#     root reads it, so there it is complete), at 0611 (execute for group
+#     and other only: does not arm, even for root, who could run it), and
+#     linked to a file of another user that has the owner bit but that this
+#     user cannot execute (arms, and commits would fail; skipped where the
+#     host has no such file). The linked file is never run: nothing here
+#     commits.
 # arming_prediction HOME — preflight's apply-impact verdict on HOME: "arm"
 # (deploy complete), "arm-unrunnable" (apply arms what this user cannot
 # run), "no" (apply will NOT arm), or "unclear" (none or several of them, or
@@ -621,7 +624,7 @@ arming_prediction() {
     said=arm
     n=$((n + 1))
   fi
-  if grep -Fq "[warn] agent-tools deploy not executable by the current user: apply WILL arm the commit gates" <<< "$out"; then
+  if grep -Fq "[warn] agent-tools deploy not readable and executable by the current user: apply WILL arm the commit gates" <<< "$out"; then
     said=arm-unrunnable
     n=$((n + 1))
   fi
@@ -635,7 +638,7 @@ arming_prediction() {
   fi
   printf '%s\n' "$said"
 }
-for arm_case in complete owner-only group-other-only other-owner; do
+for arm_case in complete owner-only owner-exec-only group-other-only other-owner; do
   arm_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-git-hook-gates-arm.XXXXXX")"
   tmp_roots+=("$arm_root")
   mkdir -p "$arm_root/home"
@@ -644,8 +647,16 @@ for arm_case in complete owner-only group-other-only other-owner; do
   case "$arm_case" in
     complete) arm_want=arm ;;
     owner-only)
-      chmod 0100 "$arm_dispatcher"
+      chmod 0500 "$arm_dispatcher"
       arm_want=arm
+      ;;
+    owner-exec-only)
+      chmod 0100 "$arm_dispatcher"
+      if [[ -r "$arm_dispatcher" ]]; then
+        arm_want=arm
+      else
+        arm_want=arm-unrunnable
+      fi
       ;;
     group-other-only)
       chmod 0611 "$arm_dispatcher"

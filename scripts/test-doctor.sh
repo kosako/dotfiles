@@ -6211,29 +6211,70 @@ hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> ea
   "$hg_complete" \
   ! "shims present, executable and managed" "shim missing, not a regular file, or not executable: $hg_shims/pre-commit" "$hg_canary" "shim overwritten"
 # HG-3d) complete is the arming probe's condition, the owner-execute bit
-#        (#719): a dispatcher with that bit alone (0100) is complete; a gate
-#        linked to a file of another user that has the owner bit but that
-#        this user cannot execute keeps the deploy "complete" for apply, so
-#        doctor warns that commits are blocked while wired, and that apply
-#        would arm a deploy this user cannot run while not wired. The linked
-#        file is never run. Skipped where the host has no such file (root,
-#        or none found).
+#        (#719), with each script readable and executable by this user: a
+#        dispatcher at 0500 (owner bits alone) is complete. Without the read
+#        bit (0100) it still arms but cannot run (ruby cannot open it; Codex
+#        review on PR #731): wired, commits are blocked; not wired, the
+#        hooksPath action puts the fix of owner and mode before its apply,
+#        also under --actions-only, where the warn is muted. A gate linked to
+#        a file of another user that has the owner bit but that this user
+#        cannot execute is the same split. The linked file is never run.
+#        Skipped where the host has no such file, and the read-bit cases
+#        under root (root reads a mode-0100 file).
+hg_unrunnable_wired() {
+  printf '[warn] agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry): %s in %s — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode) — or set enableGitHookGates=false and apply' "$1" "$hg_deploy"
+}
+hg_unrunnable_unwired() {
+  printf '[warn] agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry): %s in %s — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)' "$1" "$hg_deploy"
+}
+hg_setup 1 "${hg_all[@]}"
+chmod 0500 "$hg_deploy/personal-git-hook-dispatcher"
+hg_expect "wired + a dispatcher with the owner bits alone (0500) -> complete" -- \
+  "$hg_complete" ! "deploy INCOMPLETE" "not readable and executable by the current user"
 hg_setup 1 "${hg_all[@]}"
 chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
-hg_expect "wired + a dispatcher with the owner-execute bit alone -> complete" -- \
-  "$hg_complete" ! "deploy INCOMPLETE" "not executable by the current user"
+if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
+  ok "test skipped: hook gates readiness with an unreadable dispatcher (this user reads a mode-0100 file)"
+else
+  hg_expect "wired + a dispatcher with the owner-execute bit but no read bit (0100) -> BLOCKED, not complete" -- \
+    "$(hg_unrunnable_wired personal-git-hook-dispatcher)" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_setup 0 "${hg_all[@]}"
+  chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+  hg_fix_reason="global core.hooksPath is not set, and chezmoi apply would arm the commit gates on scripts this user cannot read and execute: personal-git-hook-dispatcher in $hg_deploy — every git commit would then fail closed, so fix them before the apply"
+  hg_fix_ls="        \$ ls -l $(printf '%q' "$hg_deploy/personal-git-hook-dispatcher")   # the owner and mode of each"
+  hg_fix_how="        deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
+  hg_fix_apply="        \$ chezmoi apply   # only after that (docs/git-hook-gates.md)"
+  hg_expect "not wired + an unreadable dispatcher (0100) -> apply would arm what cannot run, and the hooksPath action fixes it first" -- \
+    "$(hg_unrunnable_unwired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_how" "$hg_fix_apply" \
+    ! "$hg_complete" "$hg_both_incomplete" "after agent-tools has deployed the dispatcher"
+  hg_rc=0
+  hg_out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || hg_rc=$?
+  hg_line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$hg_out" | grep -F -- ". $hg_fix_reason" || true)"
+  if [[ "$hg_rc" -eq 0 && -n "$hg_line" && "$hg_line" != *$'\n'* ]] \
+    && steps_consecutive "$hg_out" "$hg_line" "$hg_fix_ls" \
+    && steps_consecutive "$hg_out" "$hg_fix_ls" "$hg_fix_how" \
+    && steps_consecutive "$hg_out" "$hg_fix_how" "$hg_fix_apply" \
+    && ! grep -Fq "after agent-tools has deployed the dispatcher" <<< "$hg_out"; then
+    ok "test passed: hook gates readiness under --actions-only: the hooksPath action names the fix of owner and mode before its apply"
+  else
+    printf '%s\n' "${hg_out:-<no output>}" >&2
+    fail "test failed: under --actions-only the hooksPath action must name ls -l and the fix before its chezmoi apply (exit $hg_rc)"
+    status=1
+  fi
+fi
 if hg_other="$(other_owner_exec_file)"; then
   hg_setup 1 "${hg_all[@]}"
   rm -f "$hg_deploy/personal-ai-trailer-gate"
   ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
   hg_expect "wired + a gate of another user this user cannot execute -> BLOCKED, not complete" -- \
-    "[warn] agent-tools deploy not executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry): personal-ai-trailer-gate in $hg_deploy — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner) — or set enableGitHookGates=false and apply" \
+    "$(hg_unrunnable_wired personal-ai-trailer-gate)" \
     ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
   hg_setup 0 "${hg_all[@]}"
   rm -f "$hg_deploy/personal-ai-trailer-gate"
   ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
   hg_expect "not wired + a gate of another user this user cannot execute -> apply would arm what cannot run" -- \
-    "[warn] agent-tools deploy not executable by the current user (apply arms on the owner-execute bit, which these carry): personal-ai-trailer-gate in $hg_deploy — chezmoi apply would arm the commit gates and every git commit then fail closed; make them executable by this user first (agent-tools sync as this user, or fix their owner)" \
+    "$(hg_unrunnable_unwired personal-ai-trailer-gate)" \
     ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
 else
   item "skipped: hook gates readiness with a gate of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"

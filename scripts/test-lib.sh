@@ -708,8 +708,10 @@ ci_vm_case "the answers as measured" pass \
 ci_vm_case "the guard's table with spaces for tabs, blanks and a CR at each line end, and a blank line" pass \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" \
   "$(printf '%s\n' "$ci_vm_nft_measured" | sed $'s/\t/    /g; s/$/ \r/; 2s/^/\\\n/')"
-ci_vm_case "blank lines in the mount table and after the default route" pass \
-  $'\n'"$ci_vm_mount_healthy"$'\n\n' "$ci_vm_route_healthy"$'\n\n' "$ci_vm_nft_measured"
+# The wrapper reads each answer with $(cat ...), which drops the blank lines
+# at the end, so the route has blank lines before it too.
+ci_vm_case "blank lines in the mount table and around the default route" pass \
+  $'\n'"$ci_vm_mount_healthy"$'\n\n' $'\n\n'"$ci_vm_route_healthy"$'\n\n' "$ci_vm_nft_measured"
 ci_vm_case "a share line between the others" refuse \
   "$(printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'mount0 on /Users/someone type virtiofs (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw)')" \
   "$ci_vm_route_healthy" "$ci_vm_nft_measured"

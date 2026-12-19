@@ -378,17 +378,20 @@ hook_gates_scripts=(personal-git-hook-dispatcher personal-public-safety-gate per
 # Two counts, kept apart (#719). Armable is the arming probe's own condition
 # (a regular file with the owner-execute bit, git_hook_gate_script_armable):
 # what apply arms on, so the next apply keeps or prunes the wiring by it.
-# Runnable is what a commit needs now: a regular file this user can execute.
-# A script of another owner can carry the owner bit and not run for this
-# user (apply arms, and every commit is blocked), or lack the owner bit and
-# still run for this user through its group or other bit (commits run the
-# gates, and the next apply disarms them; Codex review on PR #731).
+# Runnable is what a commit needs now: a regular file this user can execute
+# and read (each is a script its interpreter opens: a dispatcher at 0100
+# execs, and ruby then cannot read it). A script can carry the owner bit and
+# not run for this user (another owner, or no read bit: apply arms, and every
+# commit is blocked), or lack the owner bit and still run for this user
+# through its group or other bits (commits run the gates, and the next apply
+# disarms them; Codex review on PR #731).
 hook_gates_unarmable=""
 hook_gates_unrunnable=""
 for hook_gates_script in "${hook_gates_scripts[@]}"; do
   git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script" \
     || hook_gates_unarmable+=" $hook_gates_script"
-  [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" ]] \
+  [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" \
+    && -r "$hook_gates_deploy_dir/$hook_gates_script" ]] \
     || hook_gates_unrunnable+=" $hook_gates_script"
 done
 # The shim stages are the module's declared .config/git-hook-gates/hooks/*
@@ -476,8 +479,23 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
           ok "global core.hooksPath -> managed shim directory"
           ;;
         "")
-          action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-            "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
+          if [[ -z "$hook_gates_unarmable" && -n "$hook_gates_unrunnable" ]]; then
+            # The apply this action names would arm scripts this user cannot
+            # run, and --actions-only drops the warn below that says so:
+            # the fix of their owner and mode comes first, in the action
+            # itself (Codex review on PR #731).
+            hook_gates_fix_paths=""
+            for hook_gates_script in $hook_gates_unrunnable; do
+              hook_gates_fix_paths+=" $(shell_quote_safe "$hook_gates_deploy_dir/$hook_gates_script")"
+            done
+            action "global core.hooksPath is not set, and chezmoi apply would arm the commit gates on scripts this user cannot read and execute:$hook_gates_unrunnable in $hook_gates_deploy_dir — every git commit would then fail closed, so fix them before the apply" \
+              "\$ ls -l$hook_gates_fix_paths   # the owner and mode of each" \
+              "deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each" \
+              "\$ chezmoi apply   # only after that (docs/git-hook-gates.md)"
+          else
+            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+              "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
+          fi
           hook_gates_wired=0
           ;;
         *)
@@ -492,9 +510,9 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     if [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
     elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
-      warn "agent-tools deploy not executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner) — or set enableGitHookGates=false and apply"
+      warn "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode) — or set enableGitHookGates=false and apply"
     elif [[ -z "$hook_gates_unarmable" ]]; then
-      warn "agent-tools deploy not executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them executable by this user first (agent-tools sync as this user, or fix their owner)"
+      warn "agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
       warn "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unrunnable" ]]; then

@@ -500,6 +500,31 @@ else
   miss "git hook gates: a directory must not count as a deployed script"
 fi
 rmdir "$pf_hg_deploy/personal-git-identity-gate"
+pf_hg_unrunnable_script="[warn] has the owner-execute bit, but the current user cannot read and execute it (another owner, or no read bit?): $pf_hg_deploy/personal-git-identity-gate"
+pf_hg_unrunnable_summary="[warn] agent-tools deploy not readable and executable by the current user: apply WILL arm the commit gates (it reads the owner-execute bit, not who can run the file), and every git commit then fails closed; make the four scripts readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
+#     A gate with the owner-execute bit but no read bit (0100) arms, and its
+#     interpreter cannot read it, so it is named and apply is reported as
+#     arming with every commit then failing closed (Codex review on PR #731).
+#     Skipped under root, which reads a mode-0100 file.
+printf '#!/bin/sh\nexit 0\n' > "$pf_hg_deploy/personal-git-identity-gate"
+chmod 0100 "$pf_hg_deploy/personal-git-identity-gate"
+if [[ -r "$pf_hg_deploy/personal-git-identity-gate" ]]; then
+  item "skipped: git hook gates with an unreadable gate (this user reads a mode-0100 file)"
+else
+  pf_rc=0
+  pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] \
+    && grep -Fxq "$pf_hg_unrunnable_script" <<< "$pf_out" \
+    && grep -Fxq "$pf_hg_unrunnable_summary" <<< "$pf_out" \
+    && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
+    && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
+    pass "git hook gates: a gate with the owner-execute bit and no read bit is reported as armed by apply, with commits then failing"
+  else
+    printf 'rc=%s\n%s\n' "$pf_rc" "$pf_out" >&2
+    miss "git hook gates: a gate at 0100 must be reported as armed by apply and not runnable"
+  fi
+fi
+rm -f "$pf_hg_deploy/personal-git-identity-gate"
 #     Whether apply arms is the arming probe's condition, the owner-execute
 #     bit, not whether this user can run the file (#719). A gate linked to a
 #     file of another user that has the owner bit but that this user cannot
@@ -512,8 +537,8 @@ if pf_hg_other="$(other_owner_exec_file)"; then
   pf_rc=0
   pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] \
-    && grep -Fxq "[warn] has the owner-execute bit, but the current user cannot execute it (owned by another user?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
-    && grep -Fxq "[warn] agent-tools deploy not executable by the current user: apply WILL arm the commit gates (it reads the owner-execute bit, not who can run the file), and every git commit then fails closed; make the four scripts executable by this user first (agent-tools sync as this user, or fix their owner)" <<< "$pf_out" \
+    && grep -Fxq "$pf_hg_unrunnable_script" <<< "$pf_out" \
+    && grep -Fxq "$pf_hg_unrunnable_summary" <<< "$pf_out" \
     && grep -Fxq "[ok] deployed: $pf_hg_deploy/personal-git-hook-dispatcher" <<< "$pf_out" \
     && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
     && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
