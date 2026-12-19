@@ -890,20 +890,26 @@ report_streamdeck_heal_tool() {
 # report_streamdeck_heal_history STOP HISTORY — the wrapper's own record
 # (#653): STOP the stop file it leaves after 3 re-enumerations in 30
 # minutes, HISTORY its history (one line each: epoch, UTC time, kind,
-# detail). A stop file is an action (look at the history, then remove it);
-# the last history line is shown as is (it holds the time, the result and
-# registry ids, never the device's serial number). The wrapper counts the
-# attempts only in a history whose every line is exactly one it writes (each
-# kind has its own shape), and does nothing otherwise (Codex review, PR
-# #691), so a line of another shape is
-# an action (look at it, then move the history aside). A history that
-# cannot be read is "not checked".
+# detail). A stop file is an action (look at the history, then remove it;
+# the failures passed over while stopped stay passed over, and the limit
+# still counts the attempts of the last 30 minutes: sweep #715). The last
+# history line is shown as is (it holds the time, the result and registry
+# ids, never the device's serial number); when the last line but a failed
+# notification says the stop file could not be made (stop-failed), that is
+# a warning, as the wrapper is then not stopped. The wrapper counts the
+# attempts only in a history whose every line is exactly one it writes
+# (each kind has its own shape) and that it can append to, and does nothing
+# otherwise (Codex review, PR #691), so a line of another shape, or a
+# history this user cannot write (sweep #715), is an action (look at it,
+# then move the history aside). A history that cannot be read is "not
+# checked". Nothing is written: whether the history can be written is asked
+# of the file's mode only (test -w).
 report_streamdeck_heal_history() {
-  local stop="$1" history="$2" last="" line bad=0 kind_re
+  local stop="$1" history="$2" last="" last_event="" line bad=0 kind_re
   # Each kind's own shape, as the wrapper checks it (its history_count).
-  kind_re='^[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z (reenumerate before=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|result rc=[0-9]+ after=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|no-device -|list-failed rc=[0-9]+|several-devices count=[0-9]+|stopped after [0-9]+ re-enumerations in [0-9]+ minutes|notify-failed -)$'
+  kind_re='^[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z (reenumerate before=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|result rc=[0-9]+ after=(-|0x[0-9a-f]+(,0x[0-9a-f]+)*)|no-device -|list-failed rc=[0-9]+|several-devices count=[0-9]+|stopped after [0-9]+ re-enumerations in [0-9]+ minutes|stop-failed after [0-9]+ re-enumerations in [0-9]+ minutes|notify-failed -)$'
   if [[ -e "$stop" || -L "$stop" ]]; then
-    action "Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $history first)" \
+    action "Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $history first). Failures while stopped are passed over: after the stop file goes, only a new failure is acted on, and only with fewer than 3 attempts in the last 30 minutes (replug a device that is still dropped)" \
       "\$ rm $(shell_quote_safe "$stop")"
   fi
   if [[ ! -e "$history" && ! -L "$history" ]]; then
@@ -917,12 +923,24 @@ report_streamdeck_heal_history() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" =~ $kind_re ]] || bad=1
     last="$line"
+    # The wrapper notifies right after it records: a notification that
+    # failed comes after the line it was about.
+    [[ "${line#* * }" == "notify-failed -" ]] || last_event="$line"
   done < "$history"
-  if [[ "$bad" -eq 1 ]]; then
+  # Moving the history aside clears both causes, so one action is enough.
+  if [[ ! -w "$history" ]]; then
+    action "Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): look at $history, then move it aside" \
+      "\$ mv $(shell_quote_safe "$history") $(shell_quote_safe "$history.bad")"
+  elif [[ "$bad" -eq 1 ]]; then
     action "Stream Deck heal history has a line this job does not write, so the wrapper re-enumerates nothing (a broken line could hide an attempt): look at $history, then move it aside" \
       "\$ mv $(shell_quote_safe "$history") $(shell_quote_safe "$history.bad")"
+  fi
+  if [[ "$bad" -eq 1 ]]; then
+    return 0
   elif [[ -z "$last" ]]; then
     item "Stream Deck heal: nothing re-enumerated yet ($history is empty)"
+  elif [[ "${last_event#* * }" == "stop-failed "* && ! -e "$stop" && ! -L "$stop" ]]; then
+    warn "Stream Deck heal could not stop: its last record says the stop file could not be made, so the wrapper is not stopped and goes on with at most 3 re-enumerations in 30 minutes (look at $history and ${stop%/*}): ${last_event#* }"
   else
     item "Stream Deck heal: last record: ${last#* }"
   fi

@@ -6,7 +6,10 @@ set -euo pipefail
 # paths), and scripts/streamdeck-heal-build.sh with PATH-front fakes of
 # uname, xcrun and clang (a fixture HOME; the real home is never written).
 # On macOS with the Command Line Tools the source is also compiled for real
-# (--check: nothing installed). doctor's wiring is in test-doctor.sh.
+# (--check: nothing installed; then into a fixture HOME, never run), and its
+# parse_id is checked through a harness that never reaches IOKit; on the
+# macOS CI job a missing clang is a failure (ci_gate). The wrapper is run on
+# a fixture HOME with a fake tool. doctor's wiring is in test-doctor.sh.
 # Contract:
 #   - system/streamdeck-heal/reenum.c starts with the managed-by header;
 #     the module exists without paths (chezmoi never places or builds the
@@ -24,14 +27,25 @@ set -euo pipefail
 #     the build script, stale and broken an action whose step is the build
 #     script, unchecked a warning, never ok;
 #   - the build script installs the compiled tool (mode 0755) and the
-#     record of the source's sha256, replaces both on a second build, and
+#     record of the source's sha256, replaces both on a second build (the
+#     tool in place is the new build's file, not the old one), and
 #     installs nothing with --check, off macOS, without clang, when the
 #     compiler fails (an installed tool stays), when a directory or a link
 #     is where the tool goes (it stays as it was), or when ~/.local or a
 #     directory under it on the way is a link or not a directory (nothing is
 #     written through it); a failure while installing leaves no .new file,
 #     and one after the old record is gone leaves no record (doctor: broken),
-#     never a record for another tool; other arguments are a usage error.
+#     never a record for another tool; other arguments are a usage error;
+#   - the wrapper gives the tool the one registry id its listing showed, so
+#     a device added or swapped in after the listing is not re-enumerated,
+#     and a tool built before that re-enumerates nothing; a failed listing
+#     and a failed re-enumeration are recorded with their codes, and only
+#     the attempt counts toward the limit; a stop file that cannot be made
+#     is recorded and notified as stop-failed, never as a stop;
+#   - report_streamdeck_heal_history: a stop file is an action saying what
+#     happens once it goes, a history this user cannot write is an action
+#     to move it aside (the wrapper re-enumerates nothing), and a last
+#     stop-failed record without a stop file is a warning.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
@@ -216,6 +230,9 @@ if [ "\$1" = clang ]; then
 fi
 exit 97
 SH
+# Each build writes another tool (a build count in it) and keeps a copy of
+# it, so a case can tell which build's tool is in place (sweep #716: one
+# that kept the old tool and only renewed the record looked the same).
 cat > "$fake/clang" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> $(shell_single_quote "$fstate/clang-calls")
@@ -225,7 +242,10 @@ while [ \$# -gt 0 ]; do
   case "\$1" in -o) out="\$2"; shift ;; esac
   shift
 done
-printf '#!/bin/sh\necho built\n' > "\$out"
+n=\$(( \$(cat $(shell_single_quote "$fstate/clang-count") 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "\$n" > $(shell_single_quote "$fstate/clang-count")
+printf '#!/bin/sh\necho built %s\n' "\$n" > "\$out"
+cp "\$out" $(shell_single_quote "$fstate/last-built")
 SH
 # mv and chmod pass through to the real ones unless the case asks them to
 # fail: mv only for the record's rename, chmod for any call.
@@ -256,7 +276,7 @@ build() {
 }
 reset_build() {
   rm -rf "$bhome" "$fstate/clang-fail" "$fstate/no-clang" "$fstate/clang-calls" \
-    "$fstate/mv-record-fail" "$fstate/chmod-fail" "$tmp/outside"
+    "$fstate/mv-record-fail" "$fstate/chmod-fail" "$tmp/outside" "$fstate/clang-count" "$fstate/last-built"
   printf 'Darwin\n' > "$fstate/uname"
   mkdir -p "$bhome"
 }
@@ -266,6 +286,7 @@ build
 if [[ "$build_rc" -eq 0 && -f "$btool" && ! -L "$btool" && "$(file_mode "$btool")" == 755 \
   && "$(cat "$brecord")" == "$want" \
   && "$(streamdeck_heal_tool_state "$btool" "$brecord" "$want")" == current ]] \
+  && cmp -s "$btool" "$fstate/last-built" \
   && grep -Fq -- "-Wall -Wextra -Werror -framework IOKit -framework CoreFoundation -o " "$fstate/clang-calls" \
   && grep -Fq -- "$source_file" "$fstate/clang-calls"; then
   pass "a build installs the tool (0755) and the source's sha256; doctor reads it as current"
@@ -273,12 +294,14 @@ else
   printf '%s\n' "$build_out" >&2
   flunk "a build must install the tool with mode 0755 and the record of the source's sha256 (rc $build_rc)"
 fi
+cp "$btool" "$tmp/first-tool"
 printf 'old\n' > "$brecord"
 build
-if [[ "$build_rc" -eq 0 && "$(cat "$brecord")" == "$want" ]]; then
-  pass "a second build replaces the record"
+if [[ "$build_rc" -eq 0 && "$(cat "$brecord")" == "$want" ]] \
+  && cmp -s "$btool" "$fstate/last-built" && ! cmp -s "$btool" "$tmp/first-tool"; then
+  pass "a second build replaces the tool itself (the new build's file) and the record"
 else
-  flunk "a second build must replace the record (rc $build_rc)"
+  flunk "a second build must replace both the tool and the record, never the record alone (rc $build_rc)"
 fi
 if [[ -z "$(find "$bhome/.local/libexec/dotfiles" -name '*.new' -print)" ]]; then
   pass "no .new file is left behind"
@@ -375,7 +398,9 @@ build
 cp "$btool" "$tmp/installed-tool"
 : > "$fstate/chmod-fail"
 build
-if [[ "$build_rc" -ne 0 ]] && cmp -s "$btool" "$tmp/installed-tool" && [[ "$(cat "$brecord")" == "$want" ]] \
+# The failed build compiled another tool (last-built); the old one stays.
+if [[ "$build_rc" -ne 0 ]] && cmp -s "$btool" "$tmp/installed-tool" && ! cmp -s "$btool" "$fstate/last-built" \
+  && [[ "$(cat "$brecord")" == "$want" ]] \
   && [[ -z "$(find "${btool%/*}" -name '*.new' -print)" ]]; then
   pass "a failure before the rename leaves no .new file, and the installed tool and record stay"
 else
@@ -386,7 +411,8 @@ reset_build
 build
 : > "$fstate/mv-record-fail"
 build
-if [[ "$build_rc" -ne 0 && -f "$btool" && ! -e "$brecord" ]] \
+# The tool went in (the second build's file), then its record failed.
+if [[ "$build_rc" -ne 0 && -f "$btool" && ! -e "$brecord" ]] && cmp -s "$btool" "$fstate/last-built" \
   && [[ -z "$(find "${btool%/*}" -name '*.new' -print)" ]] \
   && [[ "$(streamdeck_heal_tool_state "$btool" "$brecord" "$want")" == broken ]]; then
   pass "a failure after the tool's rename leaves no record and no .new file (doctor: broken, build again)"
@@ -487,7 +513,26 @@ if [ -e $(shell_single_quote "$wstate/rot2") ]; then
 fi
 exec $(shell_single_quote "$real_tail") "\$@"
 SH
-chmod +x "$wfake/osascript" "$wfake/sleep" "$wfake/tail"
+# mv passes through to the real one; when the case asks, right after the
+# state is saved it makes the state directory read-only, so the stop file
+# that comes next cannot be made (the history, already there, can still be
+# appended to).
+real_mv_w="$(command -v mv)"
+cat > "$wfake/mv" <<SH
+#!/bin/sh
+$(shell_single_quote "$real_mv_w") "\$@" || exit \$?
+for last in "\$@"; do :; done
+case "\$last" in
+  */streamdeck-heal.state)
+    if [ -e $(shell_single_quote "$wstate/lock-after-save") ]; then
+      rm -f $(shell_single_quote "$wstate/lock-after-save")
+      chmod 555 "\${last%/*}"
+    fi
+    ;;
+esac
+exit 0
+SH
+chmod +x "$wfake/osascript" "$wfake/sleep" "$wfake/tail" "$wfake/mv"
 wtool="$whome/.local/libexec/dotfiles/streamdeck-reenum"
 wlog="$whome/Library/Logs/ElgatoStreamDeck/StreamDeck.log"
 wsd="$whome/.local/state/dotfiles"
@@ -495,23 +540,54 @@ serial="SERIALX1234567"
 fail_line="2026-12-06T12:00:00.000+09:00  1-2 DeviceComm                    err [$serial]: Preheat                          Read FW version: FAILED"
 ok_line="2026-12-06T12:00:01.000+09:00  1-2 DeviceManager                 inf CORE                                               waking up"
 # wreset — a fresh fixture HOME: the built tool (a fake that answers from
-# files and logs its calls) and an app log with one ordinary line.
+# files and logs its calls) and an app log with one ordinary line. The fake
+# keeps the real tool's contract (system/streamdeck-heal/reenum.c): the
+# device is 0x100, 0x200 once re-enumerated, 0x500 once swapped, and 0x300
+# is a second one; `--reenumerate ID` re-enumerates only when ID is the one
+# device on the bus (exit 4 otherwise), and another number of arguments is
+# a usage error (64; the real tool's check of the id's form is in the real
+# compiler's section). Files in $wstate make it fail: list-rc (the listing exits with that
+# code), list-empty (it names no device and exits 0), reenum-rc (the
+# re-enumeration fails with that code), old-tool (a build from before the
+# id: only a bare --reenumerate), and add-after-list / swap-after-list (a
+# second device comes, or the device is swapped, right after the listing).
 wreset() {
+  if [[ -d "$whome" ]]; then
+    chmod -R u+rwx "$whome" 2>/dev/null || true
+  fi
   rm -rf "${whome:?}"
   rm -f "${wstate:?}/tool-calls" "${wstate:?}/no-device" "${wstate:?}/reenumerated" "${wstate:?}/two" \
-    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut" "${wstate:?}/rot2"
+    "${wstate:?}/osascript-calls" "${wstate:?}/sleep-calls" "${wstate:?}/swap" "${wstate:?}/cut" "${wstate:?}/rot2" \
+    "${wstate:?}/list-rc" "${wstate:?}/list-empty" "${wstate:?}/reenum-rc" "${wstate:?}/old-tool" \
+    "${wstate:?}/add-after-list" "${wstate:?}/swap-after-list" "${wstate:?}/swapped" "${wstate:?}/lock-after-save"
   mkdir -p "${wtool%/*}" "${wlog%/*}"
   cat > "$wtool" <<SH
 #!/bin/sh
-printf '%s\n' "\$*" >> $(shell_single_quote "$wstate/tool-calls")
-[ -e $(shell_single_quote "$wstate/no-device") ] && { echo "no device"; exit 3; }
+w=$(shell_single_quote "$wstate")
+printf '%s\n' "\$*" >> "\$w/tool-calls"
+[ -e "\$w/no-device" ] && { echo "no device"; exit 3; }
+if [ -e "\$w/swapped" ]; then a=0x500; elif [ -e "\$w/reenumerated" ]; then a=0x200; else a=0x100; fi
 if [ "\$1" = --reenumerate ]; then
-  : > $(shell_single_quote "$wstate/reenumerated")
+  if [ -e "\$w/old-tool" ]; then
+    [ \$# -eq 1 ] || { echo "usage: streamdeck-reenum [--reenumerate]" >&2; exit 64; }
+    : > "\$w/reenumerated"
+    exit 0
+  fi
+  [ \$# -eq 2 ] || exit 64
+  if [ -e "\$w/two" ] || [ "\$2" != "\$a" ]; then echo "not the one device: \$2"; exit 4; fi
+  if [ -e "\$w/reenum-rc" ]; then printf 'open: 0x0\nreenumerate: 0xe00002c0\n'; exit "\$(cat "\$w/reenum-rc")"; fi
+  : > "\$w/reenumerated"
   printf 'open: 0x0\nreenumerate: 0x0\n'
   exit 0
 fi
-[ -e $(shell_single_quote "$wstate/two") ] && echo "found registry id 0x300"
-if [ -e $(shell_single_quote "$wstate/reenumerated") ]; then echo "found registry id 0x200"; else echo "found registry id 0x100"; fi
+[ \$# -eq 0 ] || exit 64
+[ -e "\$w/list-rc" ] && { echo "match: 0xe00002bc"; exit "\$(cat "\$w/list-rc")"; }
+[ -e "\$w/list-empty" ] && exit 0
+[ -e "\$w/two" ] && echo "found registry id 0x300"
+echo "found registry id \$a"
+[ -e "\$w/add-after-list" ] && { rm -f "\$w/add-after-list"; : > "\$w/two"; }
+[ -e "\$w/swap-after-list" ] && { rm -f "\$w/swap-after-list"; : > "\$w/swapped"; }
+exit 0
 SH
   chmod 755 "$wtool"
   printf '%s\n' "$ok_line" > "$wlog"
@@ -522,7 +598,10 @@ wrun() {
   env -i HOME="$whome" PATH="$wfake:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$wrapper" >/dev/null 2>&1
 }
 calls() { cat "$wstate/tool-calls" 2>/dev/null || true; }
-reenumerated() { grep -Fxq -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null; }
+# reenumerated — whether the wrapper asked the tool to re-enumerate (with
+# any argument); reenum_count — how many times.
+reenumerated() { grep -Eq -- '^--reenumerate( |$)' "$wstate/tool-calls" 2>/dev/null; }
+reenum_count() { grep -Ec -- '^--reenumerate( |$)' "$wstate/tool-calls" 2>/dev/null || true; }
 
 wreset
 rm -f "$wtool"
@@ -555,14 +634,14 @@ fi
 printf '%s\n' "$fail_line" >> "$wlog"
 wrun
 size="$(wc -c < "$wlog" | tr -d ' ')"
-if [[ "$(wc -l < "$wstate/tool-calls" | tr -d ' ')" == 3 && "$(sed -n 2p "$wstate/tool-calls")" == --reenumerate \
+if [[ "$(wc -l < "$wstate/tool-calls" | tr -d ' ')" == 3 && "$(sed -n 2p "$wstate/tool-calls")" == "--reenumerate 0x100" \
   && -z "$(sed -n 1p "$wstate/tool-calls")$(sed -n 3p "$wstate/tool-calls")" \
   && "$(cut -d' ' -f1,2 "$wsd/streamdeck-heal.state")" == "$inode $size" ]] \
   && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate before=0x100$' "$wsd/streamdeck-heal.log" \
   && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=0 after=0x200$' "$wsd/streamdeck-heal.log" \
   && [[ "$(wc -l < "$wsd/streamdeck-heal.log" | tr -d ' ')" == 2 ]] \
   && ! grep -Fq "$serial" "$wsd/streamdeck-heal.log" && [[ "$(cat "$wstate/sleep-calls")" == 5 ]]; then
-  pass "a new failure line: list, record the attempt, re-enumerate once, list again; the history has the ids and no serial"
+  pass "a new failure line: list, record the attempt, re-enumerate the listed id once, list again; the history has the ids and no serial"
 else
   calls >&2
   cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
@@ -736,7 +815,8 @@ else
 fi
 wreset
 wrun
-: > "$wsd/streamdeck-heal.log"
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=0x100\n' "$((now - 100))" > "$wsd/streamdeck-heal.log"
 chmod 444 "$wsd/streamdeck-heal.log"
 printf '%s\n' "$fail_line" >> "$wlog"
 if [[ -w "$wsd/streamdeck-heal.log" ]]; then
@@ -747,6 +827,16 @@ else
     pass "a history the attempt cannot be appended to: nothing is re-enumerated"
   else
     flunk "a history the attempt cannot be appended to must stop the re-enumeration"
+  fi
+  # Sweep #715 (U4-F03): doctor, on the same history, tells why.
+  sd_out="$( { report_streamdeck_heal_history "$wsd/streamdeck-heal.stopped" "$wsd/streamdeck-heal.log"; report_actions; } 2>&1)"
+  if expect_report "$sd_out" \
+    "[warn] Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): look at $wsd/streamdeck-heal.log, then move it aside" \
+    "[info] == next actions (1) ==" \
+    "        \$ mv $(shell_quote_safe "$wsd/streamdeck-heal.log") $(shell_quote_safe "$wsd/streamdeck-heal.log.bad")"; then
+    pass "doctor reports the history the wrapper cannot append to as an action to move it aside"
+  else
+    flunk "doctor must report the history the wrapper cannot append to"
   fi
 fi
 chmod 644 "$wsd/streamdeck-heal.log"
@@ -779,7 +869,7 @@ else
 fi
 rmdir "$wsd/streamdeck-heal.state.new"
 wrun
-if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls")" == 1 ]]; then
+if [[ "$(reenum_count)" == 1 ]]; then
   pass "once the state can be saved, the same failure line is acted on once (the attempt cut short still counts toward the limit)"
 else
   flunk "once the state can be saved, the failure line must be acted on once"
@@ -884,7 +974,7 @@ else
 fi
 wrun
 wrun
-if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+if [[ "$(reenum_count)" == 1 ]]; then
   pass "the replaced log is then read from its start, and its failure line is acted on once"
 else
   flunk "the replaced log's failure line must be acted on exactly once"
@@ -999,7 +1089,7 @@ if command -v perl >/dev/null 2>&1; then
   fi
   wrun
   wrun
-  if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+  if [[ "$(reenum_count)" == 1 ]]; then
     pass "the log cut in place is then read from its start, and its failure line is acted on once"
   else
     flunk "the failure line of the log cut in place must be acted on exactly once"
@@ -1020,7 +1110,7 @@ mv "$wlog" "${wlog%.log}.1.log"
 printf '%s\n' "$ok_line" > "$wlog"
 wrun
 wrun
-if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+if [[ "$(reenum_count)" == 1 ]]; then
   pass "a failure line only in the replaced log (StreamDeck.1.log) is acted on, once"
 else
   flunk "a failure line only in the replaced log must be acted on exactly once"
@@ -1088,7 +1178,7 @@ mv "$wlog" "${wlog%.log}.1.log"
 printf '%s\n' "$ok_line" > "$wlog"
 wrun
 wrun
-if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+if [[ "$(reenum_count)" == 1 ]]; then
   pass "a failure only in the log between two replacements (StreamDeck.1.log, the last read one at .2) is acted on, once"
 else
   flunk "a failure only in the log between two replacements must be acted on exactly once"
@@ -1134,11 +1224,188 @@ mv "$wlog" "${wlog%.log}.1.log"
 printf '%s\n' "$ok_line" > "$wlog"
 wrun
 wrun
-if [[ "$(grep -cx -- '--reenumerate' "$wstate/tool-calls" 2>/dev/null)" == 1 ]]; then
+if [[ "$(reenum_count)" == 1 ]]; then
   pass "after the replacement, the log between (now .2) is read and its failure acted on once"
 else
   flunk "after the replacement, the failure of the log between must be acted on exactly once"
 fi
+
+# Sweep #714: the tool is given the registry id the listing showed, so a
+# device added or swapped in right after the listing is not re-enumerated
+# (the tool exits 4), and a tool built before that refuses the id (usage,
+# 64). Sweep #716 (U5-F05): a listing that fails and a re-enumeration that
+# fails are recorded with their codes, and only the attempt counts toward
+# the limit. Sweep #715 (U2-F04): a stop file that cannot be made is not
+# reported as a stop.
+# call_list — the tool's calls, one per line, joined with "|".
+call_list() { paste -s -d '|' - < "$wstate/tool-calls" 2>/dev/null || true; }
+wreset
+wrun
+: > "$wstate/add-after-list"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ "$(call_list)" == "|--reenumerate 0x100|" && ! -e "$wstate/reenumerated" ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate before=0x100$' "$wsd/streamdeck-heal.log" \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=4 after=0x300,0x100$' "$wsd/streamdeck-heal.log" \
+  && ! grep -Fq 'several-devices' "$wsd/streamdeck-heal.log"; then
+  pass "a second device that comes after the listing: the tool gets the listed id only, and re-enumerates nothing (rc=4)"
+else
+  call_list >&2
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a second device that comes after the listing must not be re-enumerated"
+fi
+wreset
+wrun
+: > "$wstate/swap-after-list"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ "$(call_list)" == "|--reenumerate 0x100|" && ! -e "$wstate/reenumerated" ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ reenumerate before=0x100$' "$wsd/streamdeck-heal.log" \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=4 after=0x500$' "$wsd/streamdeck-heal.log"; then
+  pass "a device swapped after the listing: the record names the listed one, and nothing is re-enumerated (rc=4)"
+else
+  call_list >&2
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a device swapped after the listing must not be re-enumerated"
+fi
+wreset
+wrun
+: > "$wstate/old-tool"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ "$(call_list)" == "|--reenumerate 0x100|" && ! -e "$wstate/reenumerated" ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=64 after=0x100$' "$wsd/streamdeck-heal.log"; then
+  pass "a tool built before the id refuses it (usage, rc=64), and nothing is re-enumerated"
+else
+  call_list >&2
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a tool built before the id must re-enumerate nothing"
+fi
+
+for list_rc in 1 2; do
+  wreset
+  wrun
+  printf '%s' "$list_rc" > "$wstate/list-rc"
+  printf '%s\n' "$fail_line" >> "$wlog"
+  wrun
+  size="$(wc -c < "$wlog" | tr -d ' ')"
+  if [[ "$(call_list)" == "" && "$(wc -l < "$wstate/tool-calls" | tr -d ' ')" == 1 ]] \
+    && grep -Eq "^[0-9]+ [0-9TZ:-]+ list-failed rc=$list_rc\$" "$wsd/streamdeck-heal.log" \
+    && ! grep -Fq ' reenumerate ' "$wsd/streamdeck-heal.log" \
+    && [[ "$(cut -d' ' -f2 "$wsd/streamdeck-heal.state")" == "$size" ]]; then
+    pass "a listing that fails with exit $list_rc: list-failed rc=$list_rc, no attempt, and the line is passed"
+  else
+    calls >&2
+    cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+    flunk "a listing that fails with exit $list_rc must be recorded as list-failed, with no attempt"
+  fi
+done
+wreset
+wrun
+: > "$wstate/list-empty"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if ! reenumerated && grep -Eq '^[0-9]+ [0-9TZ:-]+ list-failed rc=0$' "$wsd/streamdeck-heal.log" \
+  && ! grep -Fq ' reenumerate ' "$wsd/streamdeck-heal.log"; then
+  pass "a listing that exits 0 but names no device: no id to give, list-failed rc=0, nothing re-enumerated"
+else
+  calls >&2
+  flunk "a listing that names no device must not re-enumerate"
+fi
+# A failed listing is no attempt: with 2 attempts in the last 30 minutes,
+# one, then a failure line with the device listed, re-enumerates (the 3rd),
+# and does not stop.
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=0x100\n' "$((now - 100))" "$((now - 200))" > "$wsd/streamdeck-heal.log"
+printf '1' > "$wstate/list-rc"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+rm -f "$wstate/list-rc"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ "$(reenum_count)" == 1 && ! -e "$wsd/streamdeck-heal.stopped" ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ list-failed rc=1$' "$wsd/streamdeck-heal.log"; then
+  pass "a failed listing does not count toward the limit (the next failure re-enumerates, without a stop)"
+else
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a failed listing must not count toward the limit"
+fi
+# A failed re-enumeration is an attempt: with 2 before it, the next failure
+# stops without calling the tool again.
+wreset
+wrun
+now="$(date +%s)"
+printf '%s 2026-01-01T00:00:00Z reenumerate before=0x100\n' "$((now - 100))" "$((now - 200))" > "$wsd/streamdeck-heal.log"
+printf '1' > "$wstate/reenum-rc"
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ "$(reenum_count)" == 1 && ! -e "$wstate/reenumerated" ]] \
+  && grep -Eq '^[0-9]+ [0-9TZ:-]+ result rc=1 after=0x100$' "$wsd/streamdeck-heal.log"; then
+  pass "a re-enumeration that fails is recorded with its code (result rc=1, the id unchanged)"
+else
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a re-enumeration that fails must be recorded with its code"
+fi
+printf '%s\n' "$fail_line" >> "$wlog"
+wrun
+if [[ "$(reenum_count)" == 1 && -e "$wsd/streamdeck-heal.stopped" ]] \
+  && grep -Eq ' stopped after 3 re-enumerations in 30 minutes$' "$wsd/streamdeck-heal.log"; then
+  pass "a failed re-enumeration counts toward the limit (the next failure stops)"
+else
+  cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+  flunk "a failed re-enumeration must count toward the limit"
+fi
+
+# The stop file cannot be made (the fake mv makes the state directory
+# read-only right after the state is saved): neither the record nor the
+# notification says it stopped, doctor warns, and the next failure line,
+# while the 3 attempts are still in the last 30 minutes, stops.
+mkdir -p "$tmp/rodir"
+chmod 555 "$tmp/rodir"
+if [[ -w "$tmp/rodir" ]]; then
+  ok "test skipped: stop file that cannot be made (this user writes in a mode-555 directory)"
+else
+  wreset
+  wrun
+  now="$(date +%s)"
+  printf '%s 2026-01-01T00:00:00Z reenumerate before=0x100\n' "$((now - 100))" "$((now - 200))" "$((now - 300))" > "$wsd/streamdeck-heal.log"
+  : > "$wstate/lock-after-save"
+  printf '%s\n' "$fail_line" >> "$wlog"
+  wrun
+  chmod 755 "$wsd"
+  if [[ ! -e "$wsd/streamdeck-heal.stopped" && ! -e "$wstate/lock-after-save" ]] && ! reenumerated \
+    && grep -Eq '^[0-9]+ [0-9TZ:-]+ stop-failed after 3 re-enumerations in 30 minutes$' "$wsd/streamdeck-heal.log" \
+    && ! grep -Fq ' stopped ' "$wsd/streamdeck-heal.log" \
+    && grep -Fq 'Stream Deck heal could not stop' "$wstate/osascript-calls" 2>/dev/null \
+    && ! grep -Fq 'Stream Deck heal stopped' "$wstate/osascript-calls" 2>/dev/null; then
+    pass "a stop file that cannot be made: stop-failed is recorded and notified, never stopped"
+  else
+    cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+    flunk "a stop file that cannot be made must not be recorded or notified as a stop"
+  fi
+  sd_out="$( { report_streamdeck_heal_history "$wsd/streamdeck-heal.stopped" "$wsd/streamdeck-heal.log"; report_actions; } 2>&1)"
+  if expect_report "$sd_out" \
+    "~[warn] Stream Deck heal could not stop: its last record says the stop file could not be made, so the wrapper is not stopped" \
+    "[info] == next actions (0) ==" ! "Stream Deck heal stopped"; then
+    pass "doctor warns that the wrapper could not stop, with no stop action"
+  else
+    flunk "doctor must warn that the wrapper could not stop"
+  fi
+  rm -f "$wstate/osascript-calls"
+  printf '%s\n' "$fail_line" >> "$wlog"
+  wrun
+  if [[ -e "$wsd/streamdeck-heal.stopped" ]] && ! reenumerated \
+    && grep -Eq ' stopped after 3 re-enumerations in 30 minutes$' "$wsd/streamdeck-heal.log" \
+    && grep -Fq 'Stream Deck heal stopped' "$wstate/osascript-calls" 2>/dev/null; then
+    pass "once the stop file can be made, the next failure line within the limit stops (the stop-failed line is one this job writes)"
+  else
+    cat "$wsd/streamdeck-heal.log" >&2 2>/dev/null || true
+    flunk "once the stop file can be made, the next failure line within the limit must stop"
+  fi
+fi
+chmod 755 "$tmp/rodir"
 
 section "unit: report_streamdeck_heal_history"
 hdir="$tmp/history"
@@ -1177,27 +1444,142 @@ check_history "a result line with more than its shape is an action too" \
   "[info] == next actions (1) ==" ! "last record"
 printf '1765000200 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes\n' > "$hdir/log"
 : > "$hdir/stopped"
-check_history "a stop file is an action whose step removes it" \
-  "[warn] Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $hdir/log first)" \
+check_history "a stop file is an action whose step removes it, saying what happens after" \
+  "[warn] Stream Deck heal stopped: it re-enumerated the device 3 times in 30 minutes and the app failed again, so it does nothing until the stop file goes (look at $hdir/log first). Failures while stopped are passed over: after the stop file goes, only a new failure is acted on, and only with fewer than 3 attempts in the last 30 minutes (replug a device that is still dropped)" \
   "[info] == next actions (1) ==" "        \$ rm $(shell_quote_safe "$hdir/stopped")"
-rm -f "$hdir/stopped" "$hdir/log"
+# Sweep #715 (U2-F04): a last record saying the stop file could not be made
+# is a warning while there is no stop file (a failed notification after it
+# too), and only the last record once the stop file is there.
+printf '1765000200 2026-12-06T03:03:20Z stop-failed after 3 re-enumerations in 30 minutes\n' > "$hdir/log"
+rm -f "$hdir/stopped"
+check_history "a last stop-failed record without a stop file is a warning, not a stop" \
+  "[warn] Stream Deck heal could not stop: its last record says the stop file could not be made, so the wrapper is not stopped and goes on with at most 3 re-enumerations in 30 minutes (look at $hdir/log and $hdir): 2026-12-06T03:03:20Z stop-failed after 3 re-enumerations in 30 minutes" \
+  "[info] == next actions (0) ==" ! "Stream Deck heal stopped" "Stream Deck heal: last record"
+printf '1765000201 2026-12-06T03:03:21Z notify-failed -\n' >> "$hdir/log"
+check_history "a stop-failed record followed by a failed notification is a warning too" \
+  "~[warn] Stream Deck heal could not stop: " "~: 2026-12-06T03:03:20Z stop-failed after 3 re-enumerations in 30 minutes" \
+  "[info] == next actions (0) =="
+: > "$hdir/stopped"
+check_history "a stop-failed record with a stop file now there is the stop action and the last record" \
+  "[info] - Stream Deck heal: last record: 2026-12-06T03:03:21Z notify-failed -" \
+  "[info] == next actions (1) ==" ! "could not stop"
+rm -f "$hdir/stopped"
+printf '1765000200 2026-12-06T03:03:20Z stop-failed after 3 re-enumerations in 30 minutes\n1765000300 2026-12-06T03:05:00Z reenumerate before=0x100\n' > "$hdir/log"
+check_history "a stop-failed record with later records is history, not a warning" \
+  "[info] - Stream Deck heal: last record: 2026-12-06T03:05:00Z reenumerate before=0x100" ! "could not stop"
+# Sweep #715 (U4-F03): a history this user cannot write is an action (the
+# wrapper re-enumerates nothing), one even when it also has a bad line.
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n1765000005 2026-12-06T03:00:05Z result rc=0 after=0x200\n' > "$hdir/log"
+chmod 444 "$hdir/log"
+if [[ -w "$hdir/log" ]]; then
+  ok "test skipped: unwritable history (this user writes a mode-444 file)"
+else
+  check_history "a history this user cannot write is an action to move it aside, with the last record" \
+    "[warn] Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): look at $hdir/log, then move it aside" \
+    "[info] - Stream Deck heal: last record: 2026-12-06T03:00:05Z result rc=0 after=0x200" \
+    "[info] == next actions (1) ==" "        \$ mv $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")"
+  chmod 644 "$hdir/log"
+  printf 'garbled\n' >> "$hdir/log"
+  chmod 444 "$hdir/log"
+  check_history "a history that cannot be written and has a bad line is one action" \
+    "~[warn] Stream Deck heal history cannot be written by this user" \
+    "[info] == next actions (1) ==" ! "has a line this job does not write" "Stream Deck heal: last record"
+  : > "$hdir/log.empty"
+  chmod 444 "$hdir/log.empty"
+  out="$( { report_streamdeck_heal_history "$hdir/stopped" "$hdir/log.empty"; report_actions; } 2>&1)"
+  if expect_report "$out" "[info] - Stream Deck heal: nothing re-enumerated yet ($hdir/log.empty is empty)" \
+    "~[warn] Stream Deck heal history cannot be written by this user" "[info] == next actions (1) =="; then
+    pass "an empty history that cannot be written is an action too"
+  else
+    flunk "an empty history that cannot be written must be an action"
+  fi
+  chmod 644 "$hdir/log.empty"
+fi
+chmod 644 "$hdir/log"
+rm -f "$hdir/stopped" "$hdir/log" "$hdir/log.empty"
 mkdir "$hdir/log"
 check_history "a history that is no regular file is not checked" \
   "[warn] Stream Deck heal history not checked: $hdir/log is not a regular file this user can read"
 
 section "build script (the real compiler)"
-if [[ "$(uname -s)" == Darwin ]] && xcrun --find clang >/dev/null 2>&1; then
-  real_rc=0
-  real_out="$(env -i PATH="$PATH" HOME="$tmp/realhome" TMPDIR="$tmp" "$build_script" --check 2>&1)" || real_rc=$?
-  if [[ "$real_rc" -eq 0 && ! -e "$tmp/realhome/.local" ]]; then
-    pass "reenum.c compiles with every warning an error (--check, nothing installed)"
-  else
-    printf '%s\n' "$real_out" >&2
-    flunk "reenum.c must compile with every warning an error (rc $real_rc)"
-  fi
-else
-  ok "test skipped: no macOS clang here (the source is compiled on the macOS CI job)"
+# Off macOS the source cannot be compiled (IOKit): a skip. On macOS a clang
+# that cannot be found is a skip by hand, and a failure on CI (ci_gate,
+# sweep #716): the macOS CI job is where the source is compiled.
+real_gate=skip
+if [[ "$(uname -s)" == Darwin ]]; then
+  real_gate="$(ci_gate xcrun --find clang)"
 fi
+case "$real_gate" in
+  run)
+    real_rc=0
+    real_out="$(env -i PATH="$PATH" HOME="$tmp/realhome" TMPDIR="$tmp" "$build_script" --check 2>&1)" || real_rc=$?
+    if [[ "$real_rc" -eq 0 && ! -e "$tmp/realhome/.local" ]]; then
+      pass "reenum.c compiles with every warning an error (--check, nothing installed)"
+    else
+      printf '%s\n' "$real_out" >&2
+      flunk "reenum.c must compile with every warning an error (rc $real_rc)"
+    fi
+    # A real build into a fixture HOME: doctor reads it as current. The
+    # tool is not run.
+    real_rc=0
+    mkdir -p "$tmp/realhome2"
+    real_out="$(env -i PATH="$PATH" HOME="$tmp/realhome2" TMPDIR="$tmp" "$build_script" 2>&1)" || real_rc=$?
+    real_tool="$tmp/realhome2/.local/libexec/dotfiles/streamdeck-reenum"
+    if [[ "$real_rc" -eq 0 && "$(streamdeck_heal_tool_state "$real_tool" "$real_tool.source-sha256" "$want")" == current ]]; then
+      pass "a real build into a fixture HOME installs a tool doctor reads as current"
+    else
+      printf '%s\n' "$real_out" >&2
+      flunk "a real build into a fixture HOME must install a tool doctor reads as current (rc $real_rc)"
+    fi
+    # The id's form (sweep #714): a harness includes reenum.c with its main
+    # renamed and calls parse_id alone, so no case reaches the registry or a
+    # device, whatever the source does with the id.
+    cat > "$tmp/parse-harness.c" <<'C'
+#define main reenum_main
+#include "reenum.c"
+#undef main
+int main(int argc, char **argv) {
+  uint64_t value = 0;
+  if (argc != 2) {
+    return 2;
+  }
+  if (!parse_id(argv[1], &value)) {
+    printf("refused\n");
+    return 1;
+  }
+  printf("0x%llx\n", (unsigned long long)value);
+  return 0;
+}
+C
+    harness_rc=0
+    harness_out="$(xcrun clang -O2 -Wall -Wextra -Werror -framework IOKit -framework CoreFoundation \
+      -I "${source_file%/*}" -o "$tmp/parse-harness" "$tmp/parse-harness.c" 2>&1)" || harness_rc=$?
+    if [[ "$harness_rc" -eq 0 ]]; then
+      bad_ids=""
+      for id_case in 0x0 0x1f 0x100000abc 0xffffffffffffffff; do
+        [[ "$("$tmp/parse-harness" "$id_case" 2>&1)" == "$id_case" ]] || bad_ids="$bad_ids [$id_case not read back]"
+      done
+      for id_case in 0X1f 0x01f 0x00 0x 1f 0x1g 0x11111111111111111 0xAB " 0x1f" "0x1f " "" -0x1f 0x+1 "0x1f,0x2f"; do
+        [[ "$("$tmp/parse-harness" "$id_case" 2>&1)" == refused ]] || bad_ids="$bad_ids [$id_case accepted]"
+      done
+      if [[ -z "$bad_ids" ]]; then
+        pass "parse_id takes an id only in the listing's form (0x, 1 to 16 lowercase hex digits, no leading zero) and reads it back"
+      else
+        printf 'parse_id:%s\n' "$bad_ids" >&2
+        flunk "parse_id must take an id only in the listing's form"
+      fi
+    else
+      printf '%s\n' "$harness_out" >&2
+      flunk "the parse_id harness must compile with every warning an error"
+    fi
+    ;;
+  fail)
+    flunk "no clang on the macOS CI job (xcrun --find clang failed): reenum.c must be compiled there"
+    ;;
+  *)
+    ok "test skipped: no macOS clang here (the source is compiled on the macOS CI job)"
+    ;;
+esac
 
 if [[ "$status" -eq 0 ]]; then
   ok "streamdeck-heal tests passed"
