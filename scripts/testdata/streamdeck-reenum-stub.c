@@ -20,8 +20,8 @@
 // stderr for each call that reaches the registry or a device ("stub:
 // search", "stub: valid?" when the iterator's validity is asked, "stub:
 // plugin 0x<id>", "stub: open 0x<id>", "stub: reenumerate 0x<id>", "stub:
-// close 0x<id>"), and last "stub: unreleased <n>", the
-// objects handed out and not released. Exit status: the tool's, or 99 for
+// close 0x<id>", "stub: release of no object" when no object is released),
+// and last "stub: unreleased <n>", the objects handed out and not released. Exit status: the tool's, or 99 for
 // a usage error of the harness.
 #include <stdint.h>
 #include <stdio.h>
@@ -104,8 +104,9 @@ kern_return_t stub_IORegistryEntryGetRegistryEntryID(io_registry_entry_t entry, 
 
 kern_return_t stub_IOObjectRelease(io_object_t object) {
   // No object (a search that handed back no iterator): IOKit refuses it
-  // and nothing changes.
+  // and nothing changes. The tool releases only what it was handed (#732).
   if (object == IO_OBJECT_NULL) {
+    fprintf(stderr, "stub: release of no object\n");
     return KERN_INVALID_ARGUMENT;
   }
   if (object == kStubIterator && stub_iterator_live) {

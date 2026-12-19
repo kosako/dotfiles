@@ -171,7 +171,9 @@ int main(int argc, char **argv) {
     printf("match: iterator invalid\n");
     cut = 1;
   }
-  IOObjectRelease(it);
+  if (it != IO_OBJECT_NULL) {
+    IOObjectRelease(it);
+  }
   if (unread > 0 || cut) {
     rc = 2;
   } else if (doit) {
