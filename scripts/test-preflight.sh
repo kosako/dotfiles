@@ -329,7 +329,8 @@ fi
 #      private-backup-auto and streamdeck-heal, and the dev-tunnel command,
 #      so an existing file at any of them (a symlink to nothing included)
 #      warns that apply replaces it; work does not list these modules:
-#      left-as-is item; absent: an ok line naming the creation.
+#      left-as-is item; absent: an ok line naming the creation. Every run
+#      exits 0 (report-only).
 lm_pf_home="$fixture_home/launchd-modules"
 lm_pf_targets=(
   "ci-runner-autostart|Library/LaunchAgents/local.dotfiles.ci-runner.plist|docs/ci-runner-autostart.md"
@@ -349,22 +350,29 @@ done
 # The dev-tunnel command as a symlink to nothing: existence counts a link too.
 rm -f "$lm_pf_home/.local/bin/dev-tunnel"
 ln -s "$lm_pf_home/no-such-command" "$lm_pf_home/.local/bin/dev-tunnel"
-lm_pf_personal="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_personal="exit $?: $lm_pf_personal"
-lm_pf_work="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || lm_pf_work="exit $?: $lm_pf_work"
-lm_pf_empty="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_empty="exit $?: $lm_pf_empty"
+# Each run is report-only: exit 0 whatever exists (its status is kept and
+# checked with every target).
+lm_pf_rc_personal=0
+lm_pf_personal="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_rc_personal=$?
+lm_pf_rc_work=0
+lm_pf_work="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || lm_pf_rc_work=$?
+lm_pf_rc_empty=0
+lm_pf_empty="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_rc_empty=$?
 for lm_pf_target in "${lm_pf_targets[@]}"; do
   lm_pf_module="${lm_pf_target%%|*}"
   lm_pf_rel="${lm_pf_target#*|}"
   lm_pf_doc="${lm_pf_rel#*|}"
   lm_pf_rel="${lm_pf_rel%%|*}"
-  if grep -Fxq "[warn] exists: $lm_pf_home/$lm_pf_rel — apply ($lm_pf_module) replaces it, so diff first (see $lm_pf_doc)" <<< "$lm_pf_personal" \
+  if [[ "$lm_pf_rc_personal $lm_pf_rc_work $lm_pf_rc_empty" == "0 0 0" ]] \
+    && grep -Fxq "[warn] exists: $lm_pf_home/$lm_pf_rel — apply ($lm_pf_module) replaces it, so diff first (see $lm_pf_doc)" <<< "$lm_pf_personal" \
     && grep -Fxq "[info] - exists: $lm_pf_home/$lm_pf_rel — not managed for profile work (left as-is)" <<< "$lm_pf_work" \
     && ! grep -Fq "apply ($lm_pf_module) replaces it" <<< "$lm_pf_work" \
     && grep -Fq "[ok] absent: $empty_home/$lm_pf_rel (apply creates " <<< "$lm_pf_empty"; then
     pass "$lm_pf_module: an existing ~/$lm_pf_rel warns that apply replaces it, work leaves it as-is, absent is an ok line"
   else
-    printf 'personal:\n%s\nwork:\n%s\nempty:\n%s\n' "$lm_pf_personal" "$lm_pf_work" "$lm_pf_empty" >&2
-    miss "$lm_pf_module: ~/$lm_pf_rel must warn on personal when it exists, be left as-is on work, and be an ok line when absent"
+    printf 'personal (exit %s):\n%s\nwork (exit %s):\n%s\nempty (exit %s):\n%s\n' "$lm_pf_rc_personal" "$lm_pf_personal" \
+      "$lm_pf_rc_work" "$lm_pf_work" "$lm_pf_rc_empty" "$lm_pf_empty" >&2
+    miss "$lm_pf_module: ~/$lm_pf_rel must warn on personal when it exists, be left as-is on work, and be an ok line when absent, every run exiting 0"
   fi
 done
 

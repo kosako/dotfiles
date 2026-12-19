@@ -81,6 +81,21 @@ steps_consecutive() {
   grep -F -x -A1 -- "$first" <<< "$out" | grep -Fxq -- "$second"
 }
 
+# leftover_plist_actions_ok OUTPUT REASON BOOTOUT RM — OUTPUT (a run with
+# --actions-only) lists REASON as one next action, its BOOTOUT step right
+# after it and its RM step right after that, and the plist's removal (a line
+# holding RM) nowhere else: the managed-path orphan scan must not add a
+# second rm -i of a launchd plist, which for the sections after it came
+# before the bootout (Codex review on PR #731).
+leftover_plist_actions_ok() {
+  local out="$1" reason="$2" bootout="$3" rm_step="$4" line
+  line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$out" | grep -F -- ". $reason" || true)"
+  [[ -n "$line" && "$line" != *$'\n'* ]] \
+    && steps_consecutive "$out" "$line" "$bootout" \
+    && steps_consecutive "$out" "$bootout" "$rm_step" \
+    && [[ "$(grep -cF -- "$rm_step" <<< "$out")" -eq 1 ]]
+}
+
 # doctor_exit_fail LABEL RC OUTPUT — the doctor run of LABEL did not exit 0:
 # show its output and its exit status, then fail. A failure seen once is then
 # readable from the CI log (#378: CX-c failed once on the macOS runner with
@@ -2586,11 +2601,24 @@ fi
 #        naming bootout and rm (launchd still loads it at every login); none
 #        -> not managed. Nothing probed either way.
 ca_healthy
+ca_left="CI runner autostart plist left in place: $ca_plist (ci-runner-autostart module inactive for profile work) — launchd still loads it at every login"
+ca_bootout="        \$ launchctl bootout $ca_domain/$ca_label   # if it is loaded"
+ca_rm="        \$ rm -i $(printf '%q' "$ca_plist")"
 doctor_expect "CI runner autostart work with a plist left in place -> action naming bootout and rm" ca_doctor "$ca_path" work -- \
-  "[warn] CI runner autostart plist left in place: $ca_plist (ci-runner-autostart module inactive for profile work) — launchd still loads it at every login" \
-  "        \$ launchctl bootout $ca_domain/$ca_label   # if it is loaded" \
-  "        \$ rm -i $(printf '%q' "$ca_plist")" \
+  "[warn] $ca_left" "$ca_bootout" "$ca_rm" \
   ! "$ca_plist_ok"
+# The managed plist carries the managed-by header, so the orphan scan sees
+# it too: under --actions-only its removal is still one step, after the
+# bootout (Codex review on PR #731).
+ca_rc=0
+ca_out="$(env -i PATH="$ca_path" HOME="$ca_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || ca_rc=$?
+if [[ "$ca_rc" -eq 0 ]] && leftover_plist_actions_ok "$ca_out" "$ca_left" "$ca_bootout" "$ca_rm"; then
+  ok "test passed: CI runner autostart plist left in place is one action under --actions-only, bootout then its only rm"
+else
+  printf '%s\n' "${ca_out:-<no output>}" >&2
+  fail "test failed: --actions-only must carry the CI runner autostart plist left in place as one action, bootout then rm, and no other rm of it (exit $ca_rc)"
+  status=1
+fi
 rm -f "$ca_plist"
 doctor_expect "CI runner autostart work without a plist -> not managed" ca_doctor "$ca_path" work -- \
   "[ok] CI runner autostart not managed (ci-runner-autostart module inactive for profile work)" \
@@ -2727,14 +2755,11 @@ doctor_expect "Stream Deck heal work with a plist left in place -> action naming
   ! "[ok] Stream Deck heal: managed" "Stream Deck heal not managed"
 sdh_rc=0
 sdh_out="$(env -i PATH="$sdh_fakebin:$PATH" HOME="$sdh_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || sdh_rc=$?
-sdh_line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$sdh_out" | grep -F -- ". $sdh_left" || true)"
-if [[ "$sdh_rc" -eq 0 && -n "$sdh_line" && "$sdh_line" != *$'\n'* ]] \
-  && steps_consecutive "$sdh_out" "$sdh_line" "$sdh_bootout" \
-  && steps_consecutive "$sdh_out" "$sdh_bootout" "$sdh_rm"; then
-  ok "test passed: Stream Deck heal plist left in place is an action under --actions-only too, bootout before rm"
+if [[ "$sdh_rc" -eq 0 ]] && leftover_plist_actions_ok "$sdh_out" "$sdh_left" "$sdh_bootout" "$sdh_rm"; then
+  ok "test passed: Stream Deck heal plist left in place is one action under --actions-only, bootout then its only rm"
 else
   printf '%s\n' "${sdh_out:-<no output>}" >&2
-  fail "test failed: --actions-only must carry the Stream Deck heal plist left in place, with bootout then rm (exit $sdh_rc)"
+  fail "test failed: --actions-only must carry the Stream Deck heal plist left in place as one action, bootout then rm, and no other rm of it (exit $sdh_rc)"
   status=1
 fi
 rm -f "$sdh_plist"
@@ -2984,11 +3009,22 @@ fi
 # PA-7) work does not list the module: a plist left in place -> action
 #       naming bootout and rm; none -> not managed. Nothing probed.
 pa_healthy
+pa_left="private-backup auto plist left in place: $pa_plist (private-backup-auto module inactive for profile work) — launchd still loads it at every login"
+pa_bootout="        \$ launchctl bootout $pa_domain/$pa_label   # if it is loaded"
+pa_rm="        \$ rm -i $(printf '%q' "$pa_plist")"
 doctor_expect "private-backup auto work with a plist left in place -> action naming bootout and rm" pa_doctor "$pa_path" work -- \
-  "[warn] private-backup auto plist left in place: $pa_plist (private-backup-auto module inactive for profile work) — launchd still loads it at every login" \
-  "        \$ launchctl bootout $pa_domain/$pa_label   # if it is loaded" \
-  "        \$ rm -i $(printf '%q' "$pa_plist")" \
+  "[warn] $pa_left" "$pa_bootout" "$pa_rm" \
   ! "$pa_plist_ok"
+# As CA-10: the orphan scan adds no second removal of the plist.
+pa_rc=0
+pa_out="$(env -i PATH="$pa_path" HOME="$pa_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || pa_rc=$?
+if [[ "$pa_rc" -eq 0 ]] && leftover_plist_actions_ok "$pa_out" "$pa_left" "$pa_bootout" "$pa_rm"; then
+  ok "test passed: private-backup auto plist left in place is one action under --actions-only, bootout then its only rm"
+else
+  printf '%s\n' "${pa_out:-<no output>}" >&2
+  fail "test failed: --actions-only must carry the private-backup auto plist left in place as one action, bootout then rm, and no other rm of it (exit $pa_rc)"
+  status=1
+fi
 rm -f "$pa_plist"
 doctor_expect "private-backup auto work without a plist -> not managed" pa_doctor "$pa_path" work -- \
   "[ok] private-backup auto not managed (private-backup-auto module inactive for profile work)" \
@@ -6202,6 +6238,36 @@ if hg_other="$(other_owner_exec_file)"; then
 else
   item "skipped: hook gates readiness with a gate of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"
 fi
+# HG-3e) the other split (Codex review on PR #731): a dispatcher of another
+#        user at 0655 lacks the owner-execute bit the arming probe reads, yet
+#        this user runs it through its group / other bit. Wired, commits run
+#        the gates now and the next apply disarms them: never "BLOCKED".
+#        Not wired, apply will not arm. A test cannot chown, so a PATH-front
+#        stat answers 655 for the dispatcher alone (the file stays 0755 and
+#        this user's, so -x holds); every other stat goes to the real one.
+hg_fakestat="$fixture_home/hg-fakestat"
+hg_real_stat="$(command -v stat)"
+mkdir -p "$hg_fakestat"
+cat > "$hg_fakestat/stat" <<SH
+#!/bin/sh
+last=""
+for arg in "\$@"; do last="\$arg"; done
+if [ "\$last" = $(shell_single_quote "$hg_deploy/personal-git-hook-dispatcher") ]; then
+  echo 655
+  exit 0
+fi
+exec $(shell_single_quote "$hg_real_stat") "\$@"
+SH
+chmod +x "$hg_fakestat/stat"
+hg_setup 1 "${hg_all[@]}"
+PATH="$hg_fakestat:$PATH" hg_expect "wired + a dispatcher without the owner-execute bit that this user runs -> the next apply disarms, not BLOCKED" -- \
+  "[warn] agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack): personal-git-hook-dispatcher in $hg_deploy — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)" \
+  ! "BLOCKED" "$hg_complete" "$hg_both_incomplete"
+hg_setup 0 "${hg_all[@]}"
+PATH="$hg_fakestat:$PATH" hg_expect "not wired + a dispatcher without the owner-execute bit that this user runs -> apply will not arm" -- \
+  "[warn] agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack): personal-git-hook-dispatcher in $hg_deploy — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)" \
+  ! "BLOCKED" "$hg_complete" "$hg_both_incomplete"
+rm -rf "$hg_fakestat"
 # HG-4) nothing wired + the dispatcher alone -> both halves incomplete.
 hg_setup 0 personal-git-hook-dispatcher
 hg_expect "not wired + dispatcher only -> deploy and wiring both incomplete" -- \

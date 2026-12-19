@@ -375,19 +375,21 @@ section "git hook gates (report-only)"
 hook_gates_dir="$HOME/.config/git-hook-gates"
 hook_gates_deploy_dir="$HOME/.claude/agent-tools/scripts"
 hook_gates_scripts=(personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate)
-# Complete is the arming probe's own condition for each script (a regular
-# file with the owner-execute bit, git_hook_gate_script_armable): what apply
-# arms on. Whether this user can run the scripts is -x, kept apart: a script
-# of another owner can carry the owner bit, apply then arms, and every commit
-# is blocked although the deploy is "complete" (#719).
-hook_gates_deploy_complete=1
+# Two counts, kept apart (#719). Armable is the arming probe's own condition
+# (a regular file with the owner-execute bit, git_hook_gate_script_armable):
+# what apply arms on, so the next apply keeps or prunes the wiring by it.
+# Runnable is what a commit needs now: a regular file this user can execute.
+# A script of another owner can carry the owner bit and not run for this
+# user (apply arms, and every commit is blocked), or lack the owner bit and
+# still run for this user through its group or other bit (commits run the
+# gates, and the next apply disarms them; Codex review on PR #731).
+hook_gates_unarmable=""
 hook_gates_unrunnable=""
 for hook_gates_script in "${hook_gates_scripts[@]}"; do
-  if ! git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script"; then
-    hook_gates_deploy_complete=0
-  elif [[ ! -x "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
-    hook_gates_unrunnable+=" $hook_gates_script"
-  fi
+  git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script" \
+    || hook_gates_unarmable+=" $hook_gates_script"
+  [[ -f "$hook_gates_deploy_dir/$hook_gates_script" && -x "$hook_gates_deploy_dir/$hook_gates_script" ]] \
+    || hook_gates_unrunnable+=" $hook_gates_script"
 done
 # The shim stages are the module's declared .config/git-hook-gates/hooks/*
 # paths (modules.yaml is the one list; #361 grew it from pre-commit /
@@ -487,12 +489,16 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "git not found, cannot check core.hooksPath"
       hook_gates_wired=0
     fi
-    if [[ "$hook_gates_deploy_complete" -eq 1 && -z "$hook_gates_unrunnable" ]]; then
+    if [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
-    elif [[ "$hook_gates_deploy_complete" -eq 1 && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
       warn "agent-tools deploy not executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner) — or set enableGitHookGates=false and apply"
-    elif [[ "$hook_gates_deploy_complete" -eq 1 ]]; then
+    elif [[ -z "$hook_gates_unarmable" ]]; then
       warn "agent-tools deploy not executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them executable by this user first (agent-tools sync as this user, or fix their owner)"
+    elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      warn "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)"
+    elif [[ -z "$hook_gates_unrunnable" ]]; then
+      warn "agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
       warn "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir — or set enableGitHookGates=false and apply"
     else
@@ -1482,6 +1488,13 @@ section "managed-path orphans"
 # #207): recursing into directories swept unrelated tool data that merely
 # quotes the header — ~/.claude session logs / paste-cache — into false
 # orphans (#174).
+# The plists of the launchd modules are left out of the actions here: their
+# own sections (private-backup auto, CI runner autostart, Stream Deck heal)
+# report a plist left on a profile without the module as one action,
+# launchctl bootout before rm -i. An rm -i here as well would put the
+# removal twice in the next actions, and for the later sections before the
+# bootout (Codex review on PR #731). They still count as orphans.
+orphan_launchd_plists=" Library/LaunchAgents/local.dotfiles.private-backup.plist Library/LaunchAgents/local.dotfiles.ci-runner.plist Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist "
 orphan_count=0
 while IFS= read -r module; do
   [[ -z "$module" ]] && continue
@@ -1492,6 +1505,9 @@ while IFS= read -r module; do
     grep -q "Managed by chezmoi" "$target" 2>/dev/null || continue
     if module_active_for_profile "$profile" "$module"; then
       item "managed and active: $target"
+    elif [[ "$orphan_launchd_plists" == *" $managed_path "* ]]; then
+      orphan_count=$((orphan_count + 1))
+      item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
     else
       orphan_count=$((orphan_count + 1))
       action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
