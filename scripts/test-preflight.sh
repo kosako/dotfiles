@@ -525,6 +525,49 @@ else
   fi
 fi
 rm -f "$pf_hg_deploy/personal-git-identity-gate"
+#     A mode stat cannot read (it fails, as a GNU stat given BSD's -f, or
+#     prints no octal mode) makes "apply arms" unknown, never "will NOT arm":
+#     chezmoi reads the mode itself (Codex review on PR #731). A PATH-front
+#     stat answers so for the identity gate alone (the file is 0755 and this
+#     user's); every other stat goes to the real one.
+printf '#!/bin/sh\nexit 0\n' > "$pf_hg_deploy/personal-git-identity-gate"
+chmod 0755 "$pf_hg_deploy/personal-git-identity-gate"
+pf_hg_fakestat="$fixture_home/hook-gates-fakestat"
+mkdir -p "$pf_hg_fakestat"
+cat > "$pf_hg_fakestat/stat" <<SH
+#!/bin/sh
+last=""
+for arg in "\$@"; do last="\$arg"; done
+if [ "\$last" = $(shell_single_quote "$pf_hg_deploy/personal-git-identity-gate") ]; then
+  case "\$(cat $(shell_single_quote "$pf_hg_fakestat/answer"))" in
+    fail) echo "  File: x"; exit 1 ;;
+    *) echo "-rwxr-xr-x"; exit 0 ;;
+  esac
+fi
+exec $(shell_single_quote "$(command -v stat)") "\$@"
+SH
+chmod +x "$pf_hg_fakestat/stat"
+for pf_hg_answer in fail junk; do
+  pf_hg_what="fails"
+  [[ "$pf_hg_answer" == junk ]] && pf_hg_what="prints no mode"
+  printf '%s\n' "$pf_hg_answer" > "$pf_hg_fakestat/answer"
+  pf_rc=0
+  pf_out="$(env -i PATH="$pf_hg_fakestat:$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] \
+    && grep -Fxq "[warn] its owner-execute bit could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+    && grep -Fxq "[warn] whether apply arms the commit gates is not checked: the owner-execute bit of a deploy script could not be read (chezmoi reads it itself, so the render does not depend on this stat)" <<< "$pf_out" \
+    && grep -Fxq "[ok] deployed: $pf_hg_deploy/personal-git-hook-dispatcher" <<< "$pf_out" \
+    && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
+    && ! grep -Fq "apply WILL arm" <<< "$pf_out" \
+    && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
+    pass "git hook gates: a stat that $pf_hg_what on a gate leaves the arming unknown, not will NOT arm"
+  else
+    printf 'rc=%s\n%s\n' "$pf_rc" "$pf_out" >&2
+    miss "git hook gates: a stat that $pf_hg_what on a gate must report the arming as not checked"
+  fi
+done
+rm -rf "$pf_hg_fakestat"
+rm -f "$pf_hg_deploy/personal-git-identity-gate"
 #     Whether apply arms is the arming probe's condition, the owner-execute
 #     bit, not whether this user can run the file (#719). A gate linked to a
 #     file of another user that has the owner bit but that this user cannot

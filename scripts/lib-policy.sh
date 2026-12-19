@@ -2733,17 +2733,22 @@ git_excludes_file_setting() {
 # the render's (#719). It is not whether the current user may run the file:
 # a template cannot ask that (chezmoi's stat carries no owner, and lookPath
 # fails the render on a file it may not execute), so the observers check -x
-# on their own and warn when an armed deploy could not run. 1 when PATH is
-# not such a file or its mode cannot be read.
+# on their own and warn when an armed deploy could not run. Returns 0 when
+# it is such a file, 1 when it is not (missing, not a regular file, or no
+# owner-execute bit), and 2 when the mode could not be read: stat failed or
+# printed no octal mode (a GNU stat ahead of the system one on macOS takes
+# -f for --file-system). chezmoi reads the mode itself, so 2 says nothing
+# about the render: the caller must report it as unknown, never as "does
+# not arm" (Codex review on PR #731).
 git_hook_gate_script_armable() {
   local mode
   [[ -f "$1" ]] || return 1
   if [[ "$(uname)" == "Darwin" ]]; then
-    mode="$(stat -L -f '%Lp' "$1" 2>/dev/null)" || return 1
+    mode="$(stat -L -f '%Lp' "$1" 2>/dev/null)" || return 2
   else
-    mode="$(stat -L -c '%a' "$1" 2>/dev/null)" || return 1
+    mode="$(stat -L -c '%a' "$1" 2>/dev/null)" || return 2
   fi
-  [[ -n "$mode" && "$mode" != *[!0-7]* ]] || return 1
+  [[ -n "$mode" && "$mode" != *[!0-7]* ]] || return 2
   (( (8#$mode / 64) % 2 == 1 ))
 }
 

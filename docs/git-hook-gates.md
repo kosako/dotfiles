@@ -108,8 +108,9 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
   (apply impact)。`doctor` は apply **後**の配線 chain(shim とその中身 / hooksPath /
   4 script)を report-only で監視し、「配線済みで、今の user が実行できない script がある = commit が
   止まっている」を最も強い警告にする(shim の中身の検査は下記「hook を入れる tool との衝突」)。
-  `core.hooksPath` が未設定で、apply が今の user の動かせない script で武装するときは、apply を案内する
-  action に、持ち主と mode を直す手順を先に入れる(`--actions-only` でも出る)。
+  apply が今の user の動かせない script で武装するときは、持ち主と mode を直す action(`ls -l` と `ls -lL`)を、
+  next actions の先頭に出す。ほかの action が案内する `chezmoi apply` より先に並び、`--actions-only` でも出る。
+  stat が mode を読めないときは、武装するかを「確かめられない」と出し、武装しないとは言わない(chezmoi は mode を自分で読む)。
   capability off で配線が残置していれば
   それも warn する(git-hook-gates module が active な profile で capability を off に
   した場合は apply で prune される。profile 切替で module 自体が非 active になった場合は
