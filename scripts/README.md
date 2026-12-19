@@ -1569,7 +1569,7 @@ ci-runner-autostart module(#656 の後半)を検証する。personal で launchd
 start・mount の一覧・default route・規則の table のどれかが通らなければ exit 1 で runner を起こさないことを見る。止まる読み取りを
 60 秒の期限が切ること(test の側で見張りを付ける)、止まった start の最中の TERM で 143 で終わり何も残らないこと、孫が出力を持った
 まま残る読み取りで待たずに先へ進み、TERM を無視する孫も止まること、起動の直後の TERM でも何も残らないこと(wrapper から取り出した trap の関数が、pid を変数に持たない job を止めることも見る)、一時 directory を
-残さないことも見る。suite 自身が中断されたとき(TERM)、background で起動した wrapper と偽の command の木を残さず、fixture を消すことも見る(#722。test-lib.sh の `check_suite_interrupt`。cleanup は background の wrapper に後始末の時間を与え、全部の子を止め、親が終わった偽の command も fixture の path で止めてから fixture を消す。この最後の段も単独の case で確かめる)。VM の答えは doctor の test と同じもの(`test-lib.sh`)。chezmoi・yq・python3 が必要(render job)。実 home にも launchd にも Colima にも触れない。
+残さないことも見る。suite 自身が中断されたとき(TERM)、background で起動した wrapper と偽の command の木を残さず、fixture を消すことも見る(#722。test-lib.sh の `check_suite_interrupt`。cleanup は background の wrapper に後始末の時間を与え、全部の子を止め、親が終わった偽の command も fixture の path で見つけて子ごと止めてから fixture を消す。この最後の段も単独の case で確かめる)。VM の答えは doctor の test と同じもの(`test-lib.sh`)。chezmoi・yq・python3 が必要(render job)。実 home にも launchd にも Colima にも触れない。
 
 ## test-private-backup-auto.sh
 
