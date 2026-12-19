@@ -152,12 +152,18 @@ trap 'orphan_held=TERM' TERM
 # recorded and the held signal is sent again (Codex review, PR #728).
 orphan_start_rc=0
 sh -c '"$1" "$2" "$3" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready" "$orphan_sleep" || orphan_start_rc=$?
+# The PIDs are read with the read builtin, not a command substitution: a
+# TERM to the whole group would end that subshell too, and set -e would then
+# leave before the PIDs are recorded (Codex review, PR #728).
+orphan_pid="" orphan_child=""
 for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
-  [[ -e "$orphan_root/ready" && -s "$orphan_root/ready.pid" && -s "$orphan_root/ready.child" ]] && break
+  if [[ -e "$orphan_root/ready" ]]; then
+    [[ -n "$orphan_pid" ]] || read -r orphan_pid < "$orphan_root/ready.pid" 2>/dev/null || true
+    [[ -n "$orphan_child" ]] || read -r orphan_child < "$orphan_root/ready.child" 2>/dev/null || true
+    [[ -n "$orphan_pid" && -n "$orphan_child" ]] && break
+  fi
   sleep 0.1 || true
 done
-orphan_pid="$(cat "$orphan_root/ready.pid" 2>/dev/null || true)"
-orphan_child="$(cat "$orphan_root/ready.child" 2>/dev/null || true)"
 known_pids+=("$orphan_pid" "$orphan_child")
 trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
 trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
@@ -197,7 +203,7 @@ if [[ "$orphan_ok" -eq 1 ]]; then
   ok "test passed: the cleanup stops a fake that outlived its parent, with its child, and removes the fixture root"
 else
   for pid in "$orphan_pid" "$orphan_child"; do
-    [[ "$pid" =~ ^[0-9]+$ ]] && kill -KILL "$pid" 2>/dev/null
+    [[ "$pid" =~ ^[0-9]+$ ]] && { kill -KILL "$pid" 2>/dev/null || true; }
   done
   printf 'starter exit %s, pids %s %s\n' "$orphan_start_rc" "${orphan_pid:-?}" "${orphan_child:-?}" >&2
   fail "test failed: the cleanup left a fake that outlived its parent (or its child), or kept the fixture root"
