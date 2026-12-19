@@ -544,3 +544,14 @@ for mode in dry-run apply; do
   fi
 done
 ok "a catalog with a merge key refuses every entry (exit 1); nothing is planned or installed"
+# doctor's catalog drift reads the same rows: with the catalog refused it warns
+# and judges no entry (a track-only one would read as "not installed").
+INVENTORY_TEST_STATE=empty expect_ok "catalog drift with a merge key in the catalog" bash -c \
+  'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+if ! grep -Fq 'catalog uses YAML anchors, aliases or merge keys (<<); skipping drift (run validate-policy)' <<< "$output" \
+  || grep -Eq 'not installed:|undeclared:|no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "catalog drift must warn and judge no entry when the catalog uses a merge key"
+  exit 1
+fi
+ok "catalog drift warns and judges no entry when the catalog uses a merge key (exit 0)"

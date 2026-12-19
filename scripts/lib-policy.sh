@@ -2257,6 +2257,14 @@ report_catalog_drift() {
     warn "could not read catalog packages; skipping drift"
     return 0
   fi
+  # A catalog with YAML anchors, aliases or merge keys marks every row
+  # "merge-key" (catalog_packages): its track_only cannot be trusted, so no
+  # entry is judged against the inventories (a track-only one would read as
+  # "not installed"). validate-policy refuses such a catalog (#724).
+  if LC_ALL=C awk -F'|' '$5 == "merge-key" { found = 1 } END { exit !found }' <<< "$rows"; then
+    warn "catalog uses YAML anchors, aliases or merge keys (<<); skipping drift (run validate-policy)"
+    return 0
+  fi
 
   # The inventories and declared sets are held in variables, one id per
   # line, not temp files: an interrupt (Ctrl-C while brew / npm answer)
