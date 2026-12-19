@@ -4252,11 +4252,14 @@ section "Stream Deck heal (report-only)"
 # does nothing until the tool is built, and stops itself after 3
 # re-enumerations in 30 minutes. This section reports the built tool and the
 # sha256 of the source it was built from, the two managed files, the job's
-# state from `launchctl print` (bounded_probe), the wrapper's stop file and
-# its last history line (streamdeck_heal_tool_state,
-# report_streamdeck_heal_tool and report_streamdeck_heal_history in
-# lib-policy.sh, tested on fixtures in test-streamdeck-heal.sh). The tool is
-# never run, and nothing is started or stopped.
+# state from `launchctl print` (bounded_probe), the wrapper's stop file, its
+# last history line, and whether the history can be written: the wrapper
+# re-enumerates nothing when it cannot append an attempt (sweep #715). The
+# judgments are streamdeck_heal_tool_state, report_streamdeck_heal_tool and
+# report_streamdeck_heal_history in lib-policy.sh, tested on fixtures in
+# test-streamdeck-heal.sh. The tool is never run, nothing is written (the
+# history is only asked about with test -w), and nothing is started or
+# stopped.
 streamdeck_heal_tool="$HOME/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME"
 streamdeck_heal_label="local.dotfiles.streamdeck-heal"
 streamdeck_heal_plist="$HOME/Library/LaunchAgents/$streamdeck_heal_label.plist"

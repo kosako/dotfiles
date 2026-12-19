@@ -2585,8 +2585,10 @@ rm -rf "$ca_home" "$ca_fakebin" "$ca_state" "$ca_tools" "$ca_sysbin"
 #      bootstrap; another last exit code -> warn; an answer without the
 #      job's state line -> not checked. A managed file missing ->
 #      action naming the apply, and the job is not asked about. The wrapper's
-#      stop file -> action naming the rm; its last record -> item. The tool
-#      and record states are in test-streamdeck-heal.sh.
+#      stop file -> action naming the rm; its last record -> item; a history
+#      this user cannot write -> action giving the write permission back
+#      (its attempts still count; sweep #715). The tool and record states
+#      are in test-streamdeck-heal.sh.
 sdh_home="$fixture_home/sdh"
 sdh_fakebin="$fixture_home/sdhfake"
 sdh_state="$fixture_home/sdhstate"
@@ -2673,6 +2675,18 @@ printf '1765000200 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 mi
 sdh_expect "stop file -> action naming the rm, and the last record" -- \
   "[info] - Stream Deck heal: last record: 2026-12-06T03:03:20Z stopped after 3 re-enumerations in 30 minutes" \
   "        \$ rm $(printf '%q' "$sdh_sd/streamdeck-heal.stopped")"
+sdh_ready "not running" 0
+mkdir -p "$sdh_sd"
+printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\n' > "$sdh_sd/streamdeck-heal.log"
+chmod 444 "$sdh_sd/streamdeck-heal.log"
+if [[ -w "$sdh_sd/streamdeck-heal.log" ]]; then
+  ok "test skipped: Stream Deck heal unwritable history (this user writes a mode-444 file)"
+else
+  sdh_expect "a history this user cannot write -> action giving the write permission back" -- \
+    "[warn] Stream Deck heal history cannot be written by this user, so the wrapper re-enumerates nothing (it records each attempt there before the tool runs): give the write permission back, which keeps the attempts it counts" \
+    "        \$ chmod u+w $(printf '%q' "$sdh_sd/streamdeck-heal.log")"
+fi
+chmod 644 "$sdh_sd/streamdeck-heal.log"
 rm -rf "${sdh_home:?}" "${sdh_fakebin:?}" "${sdh_state:?}"
 
 # PA) private-backup auto (private-backup-auto module, #671). doctor stays
