@@ -1127,7 +1127,8 @@ gate profile を与える・throwaway age 鍵)。実 home には触れない。`
   directory が現れる競合(fake の `mv`)でも成功を表示しないこと。既存の regular file は上書きできること(#298)。
 - `--out` が marker と同じ file (同じ path、`..` を含む書き方、相対 path と継承した `CDPATH`、大文字小文字だけが違う名前、marker への
   symlink) なら、staging の前 (mktemp の前) に exit 2 で拒否し、marker を残すこと。marker がまだ無い home でも同じで、dir の無い home の
-  絶対 path・相対 path・大文字小文字だけが違う dir の名前、dir だけがある home の `CDPATH`・大文字小文字・Kelvin の記号 (U+212A) を確かめる。
+  絶対 path・相対 path・大文字小文字だけが違う dir の名前、dir だけがある home の `CDPATH`・大文字小文字・Kelvin の記号 (U+212A)・`PERL_UNICODE=A` の下の U+017F、cd -P が入れない親を別の綴り
+  (symlink) で指す path を確かめる。
   archive の rename の後に marker の path が archive を指すようになったときは、exit 1 で archive を残し、marker を更新せず、一時 file を
   残さないこと(#717)。
 - restore が verify 不合格アーカイブ / 拒否 profile では復元を拒否すること(verify 不合格の `--apply` は exit 1 で、

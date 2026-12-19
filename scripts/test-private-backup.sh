@@ -2897,12 +2897,19 @@ fi
 # and one whose "k" is the Kelvin sign U+212A (a case-insensitive file system
 # such as APFS opens both as the marker).
 om2_kelvin="$(printf 'private-bac\342\204\252up.json')"
-for om2_kind in absolute relative upperdir cdpath upper kelvin; do
+# Also: the long s U+017F (APFS folds it to "s") with an inherited
+# PERL_UNICODE=A, which made perl decode the arguments twice (Codex review),
+# and the marker's parent reached through another spelling (a symlink) when
+# cd -P cannot enter it: the deepest existing directories are compared by
+# -ef, as for a firmlink. That last one is skipped where permissions do not
+# bind (root).
+om2_longs="$(printf 'private-backup.j\305\277on')"
+for om2_kind in absolute relative upperdir cdpath upper kelvin longs unenterable; do
   om2_home="$fixture_home/out-marker-first-$om2_kind"
   om2_marker="$om2_home/.local/state/dotfiles/private-backup.json"
   mkdir -p "$om2_home"
   printf 'fixture\n' > "$om2_home/.zshrc.local"
-  om2_cwd="$om2_home" om2_cdpath=""
+  om2_cwd="$om2_home" om2_cdpath="" om2_perl_unicode=""
   case "$om2_kind" in
     absolute) om2_path="$om2_marker" ;;
     relative) om2_path=".local/state/dotfiles/private-backup.json" ;;
@@ -2910,13 +2917,32 @@ for om2_kind in absolute relative upperdir cdpath upper kelvin; do
     cdpath) om2_path="dotfiles/private-backup.json" om2_cwd="$om2_home/.local/state" om2_cdpath="." ;;
     upper) om2_path="$om2_home/.local/state/dotfiles/PRIVATE-BACKUP.JSON" ;;
     kelvin) om2_path="$om2_home/.local/state/dotfiles/$om2_kelvin" ;;
+    longs) om2_path="$om2_home/.local/state/dotfiles/$om2_longs" om2_perl_unicode="A" ;;
+    unenterable) om2_path="$om2_home/link-state/dotfiles/private-backup.json" ;;
   esac
   case "$om2_kind" in
-    cdpath | upper | kelvin) mkdir -p "$(dirname "$om2_marker")" ;;
+    cdpath | upper | kelvin | longs) mkdir -p "$(dirname "$om2_marker")" ;;
+    unenterable)
+      mkdir -p "$om2_home/.local/state"
+      : > "$om2_home/.local/state/probe"
+      ln -s "$om2_home/.local/state" "$om2_home/link-state"
+      chmod 600 "$om2_home/.local/state"
+      if [[ -e "$om2_home/.local/state/probe" ]]; then
+        chmod 700 "$om2_home/.local/state"
+        warn "a directory without search permission is still searchable here (root?); the unenterable --out case is skipped"
+        continue
+      fi
+      ;;
   esac
   om2_rc=0
-  om2_out="$(cd "$om2_cwd" && CDPATH="$om2_cdpath" REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om2_home/mktemp-calls" \
-    PATH="$out_fakebin:$PATH" backup_in "$om2_home" "$om2_path" 2>&1)" || om2_rc=$?
+  if [[ -n "$om2_perl_unicode" ]]; then
+    om2_out="$(cd "$om2_cwd" && PERL_UNICODE="$om2_perl_unicode" REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om2_home/mktemp-calls" \
+      PATH="$out_fakebin:$PATH" backup_in "$om2_home" "$om2_path" 2>&1)" || om2_rc=$?
+  else
+    om2_out="$(cd "$om2_cwd" && CDPATH="$om2_cdpath" REAL_MKTEMP="$real_mktemp" MKTEMP_CALLS="$om2_home/mktemp-calls" \
+      PATH="$out_fakebin:$PATH" backup_in "$om2_home" "$om2_path" 2>&1)" || om2_rc=$?
+  fi
+  [[ "$om2_kind" != unenterable ]] || { chmod 700 "$om2_home/.local/state"; rm -f "$om2_home/.local/state/probe"; }
   if [[ "$om2_rc" -eq 2 ]] && grep -Fq "backup --out must not be the backup marker" <<< "$om2_out" \
     && [[ ! -e "$om2_marker" && ! -e "$om2_home/mktemp-calls" ]] \
     && [[ -z "$(find "$om2_home/.local" -type f 2>/dev/null)" ]]; then
