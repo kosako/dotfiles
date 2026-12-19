@@ -147,7 +147,11 @@ chmod +x "$orphan_root/stubborn"
 orphan_held=""
 trap 'orphan_held=INT' INT
 trap 'orphan_held=TERM' TERM
-sh -c '"$1" "$2" "$3" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready" "$orphan_sleep"
+# The starter's status is kept: when it is interrupted too (Ctrl-C reaches
+# the whole foreground group), set -e must not leave before the PIDs are
+# recorded and the held signal is sent again (Codex review, PR #728).
+orphan_start_rc=0
+sh -c '"$1" "$2" "$3" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready" "$orphan_sleep" || orphan_start_rc=$?
 for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
   [[ -e "$orphan_root/ready" && -s "$orphan_root/ready.pid" && -s "$orphan_root/ready.child" ]] && break
   sleep 0.1 || true
@@ -195,6 +199,7 @@ else
   for pid in "$orphan_pid" "$orphan_child"; do
     [[ "$pid" =~ ^[0-9]+$ ]] && kill -KILL "$pid" 2>/dev/null
   done
+  printf 'starter exit %s, pids %s %s\n' "$orphan_start_rc" "${orphan_pid:-?}" "${orphan_child:-?}" >&2
   fail "test failed: the cleanup left a fake that outlived its parent (or its child), or kept the fixture root"
   status=1
 fi
