@@ -6216,12 +6216,12 @@ hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> ea
 #        bit (0100) it still arms but cannot run (ruby cannot open it; Codex
 #        review on PR #731): wired, commits are blocked; either way the fix
 #        of owner and mode is the FIRST next action, before every chezmoi
-#        apply any action names (the signing file's, the hooksPath's), so
-#        a list run from the top fixes the deploy before it is armed; this
-#        is checked across the whole --actions-only list, where the warns
-#        are muted. A gate linked to
-#        a file of another user that has the owner bit but that this user
-#        cannot execute is the same split. The linked file is never run.
+#        apply any action names (the signing file's, the hooksPath's), so a
+#        list run from the top fixes the deploy before it is armed; this is
+#        checked across the whole --actions-only list, where the warns are
+#        muted. A gate linked to a file of another user that has the owner
+#        bit but that this user cannot execute (-x fails, not -r) is the
+#        same split, wired and not wired. The linked file is never run.
 #        Skipped where the host has no such file, and the read-bit cases
 #        under root (root reads a mode-0100 file).
 hg_unrunnable_wired() {
@@ -6230,49 +6230,82 @@ hg_unrunnable_wired() {
 hg_unrunnable_unwired() {
   printf '[warn] agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry): %s in %s — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)' "$1" "$hg_deploy"
 }
+# hg_fix_lines NAME [WHY] — set hg_fix_reason, hg_fix_ls and hg_fix_lsl to
+# the fix-first action for the one script NAME and its two ls steps; WHY is
+# what follows the dash (the sure "arms" unless given).
+hg_fix_lines() {
+  local why="${2:-chezmoi apply arms the commit gates on it (each carries the owner-execute bit), and every git commit then fails closed}"
+  hg_fix_reason="agent-tools deploy this user cannot read and execute: $1 in $hg_deploy — $why: fix it before any chezmoi apply, the ones the next actions name included"
+  hg_fix_ls="        \$ ls -l $(printf '%q' "$hg_deploy/$1")   # each file or link itself: owner and mode"
+  hg_fix_lsl="        \$ ls -lL $(printf '%q' "$hg_deploy/$1")   # what a link points to"
+}
+hg_fix_how="        deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
+hg_fix_apply="        \$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+# hg_fix_first_ok LABEL — a --actions-only run on personal in $hg_home (with
+# the caller's PATH) lists the fix of hg_fix_lines as one action with its
+# three steps in a row, the hooksPath action's apply waits for it, and every
+# chezmoi apply step of the whole list comes after the fix (two at least:
+# the signing file's and the hooksPath's).
+hg_fix_first_ok() {
+  local out rc=0 line fix_end applies apply_first
+  out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || rc=$?
+  line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$out" | grep -F -- ". $hg_fix_reason" || true)"
+  # || true: with pipefail a grep that finds nothing would end the suite
+  # under set -e instead of failing this case.
+  fix_end="$(grep -nFx -- "$hg_fix_how" <<< "$out" | head -n 1 | cut -d: -f1 || true)"
+  applies="$(grep -nF -- '        $ chezmoi apply' <<< "$out" | cut -d: -f1 | tr '\n' ' ' || true)"
+  apply_first="$(grep -nF -- '        $ chezmoi apply' <<< "$out" | head -n 1 | cut -d: -f1 || true)"
+  if [[ "$rc" -eq 0 && -n "$line" && "$line" != *$'\n'* ]] \
+    && steps_consecutive "$out" "$line" "$hg_fix_ls" \
+    && steps_consecutive "$out" "$hg_fix_ls" "$hg_fix_lsl" \
+    && steps_consecutive "$out" "$hg_fix_lsl" "$hg_fix_how" \
+    && grep -Fxq -- "$hg_fix_apply" <<< "$out" \
+    && [[ -n "$fix_end" && -n "$apply_first" && "$apply_first" -gt "$fix_end" ]] \
+    && [[ "$(wc -w <<< "$applies" | tr -d ' ')" -ge 2 ]]; then
+    ok "test passed: hook gates readiness under --actions-only, $1: the fix of owner and mode comes before every chezmoi apply in the list (applies on lines $applies, fix ending on line $fix_end)"
+  else
+    printf '%s\n' "${out:-<no output>}" >&2
+    fail "test failed: under --actions-only, $1: the fix of owner and mode must come before every chezmoi apply in the list, and the hooksPath and signing actions must still name theirs (exit $rc; applies on lines ${applies:-none}, fix ending on line ${fix_end:-none})"
+    status=1
+  fi
+}
 hg_setup 1 "${hg_all[@]}"
 chmod 0500 "$hg_deploy/personal-git-hook-dispatcher"
 hg_expect "wired + a dispatcher with the owner bits alone (0500) -> complete" -- \
-  "$hg_complete" ! "deploy INCOMPLETE" "not readable and executable by the current user"
+  "$hg_complete" ! "deploy INCOMPLETE" "not readable and executable by the current user" "agent-tools deploy this user cannot read and execute"
 hg_setup 1 "${hg_all[@]}"
 chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
 if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
   ok "test skipped: hook gates readiness with an unreadable dispatcher (this user reads a mode-0100 file)"
 else
-  hg_expect "wired + a dispatcher with the owner-execute bit but no read bit (0100) -> BLOCKED, not complete" -- \
-    "$(hg_unrunnable_wired personal-git-hook-dispatcher)" \
+  hg_fix_lines personal-git-hook-dispatcher
+  hg_expect "wired + a dispatcher with the owner-execute bit but no read bit (0100) -> BLOCKED, not complete, and the fix comes first" -- \
+    "$(hg_unrunnable_wired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" \
     ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
   hg_setup 0 "${hg_all[@]}"
   chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
-  hg_fix_reason="agent-tools deploy this user cannot read and execute: personal-git-hook-dispatcher in $hg_deploy — chezmoi apply arms the commit gates on it (each carries the owner-execute bit), and every git commit then fails closed: fix it before any chezmoi apply, the ones the next actions name included"
-  hg_fix_ls="        \$ ls -l $(printf '%q' "$hg_deploy/personal-git-hook-dispatcher")   # each file or link itself: owner and mode"
-  hg_fix_lsl="        \$ ls -lL $(printf '%q' "$hg_deploy/personal-git-hook-dispatcher")   # what a link points to"
-  hg_fix_how="        deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
-  hg_fix_apply="        \$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
   hg_expect "not wired + an unreadable dispatcher (0100) -> apply would arm what cannot run, the fix is its own action and the hooksPath apply waits for it" -- \
     "$(hg_unrunnable_unwired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
     ! "$hg_complete" "$hg_both_incomplete" "after agent-tools has deployed the dispatcher"
-  hg_rc=0
-  hg_out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || hg_rc=$?
-  hg_line="$(grep -E '^\[info\] [0-9]+\. ' <<< "$hg_out" | grep -F -- ". $hg_fix_reason" || true)"
-  # The line numbers of the fix's last step and of every step that runs a
-  # chezmoi apply: all of the applies must come after the fix.
-  hg_fix_end="$(grep -nFx -- "$hg_fix_how" <<< "$hg_out" | head -n 1 | cut -d: -f1)"
-  hg_applies="$(grep -nF -- '        $ chezmoi apply' <<< "$hg_out" | cut -d: -f1 | tr '\n' ' ')"
-  hg_apply_first="$(grep -nF -- '        $ chezmoi apply' <<< "$hg_out" | head -n 1 | cut -d: -f1)"
-  if [[ "$hg_rc" -eq 0 && -n "$hg_line" && "$hg_line" != *$'\n'* ]] \
-    && steps_consecutive "$hg_out" "$hg_line" "$hg_fix_ls" \
-    && steps_consecutive "$hg_out" "$hg_fix_ls" "$hg_fix_lsl" \
-    && steps_consecutive "$hg_out" "$hg_fix_lsl" "$hg_fix_how" \
-    && grep -Fxq -- "$hg_fix_apply" <<< "$hg_out" \
-    && [[ -n "$hg_fix_end" && -n "$hg_apply_first" && "$hg_apply_first" -gt "$hg_fix_end" ]] \
-    && [[ "$(wc -w <<< "$hg_applies" | tr -d ' ')" -ge 2 ]]; then
-    ok "test passed: hook gates readiness under --actions-only: the fix of owner and mode comes before every chezmoi apply in the list (applies on lines $hg_applies, fix ending on line $hg_fix_end)"
-  else
-    printf '%s\n' "${hg_out:-<no output>}" >&2
-    fail "test failed: under --actions-only the fix of owner and mode must come before every chezmoi apply in the list, and the hooksPath and signing actions must still name theirs (exit $hg_rc; applies on lines ${hg_applies:-none}, fix ending on line ${hg_fix_end:-none})"
-    status=1
-  fi
+  hg_fix_first_ok "not wired + an unreadable dispatcher (0100)"
+fi
+if hg_other="$(other_owner_exec_file)"; then
+  hg_fix_lines personal-ai-trailer-gate
+  hg_setup 1 "${hg_all[@]}"
+  rm -f "$hg_deploy/personal-ai-trailer-gate"
+  ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
+  hg_expect "wired + a gate of another user this user cannot execute -> BLOCKED, not complete, and the fix comes first" -- \
+    "$(hg_unrunnable_wired personal-ai-trailer-gate)" "[warn] $hg_fix_reason" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_setup 0 "${hg_all[@]}"
+  rm -f "$hg_deploy/personal-ai-trailer-gate"
+  ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
+  hg_expect "not wired + a gate of another user this user cannot execute -> apply would arm what cannot run, the fix is its own action" -- \
+    "$(hg_unrunnable_unwired personal-ai-trailer-gate)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
+    ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
+  hg_fix_first_ok "not wired + a gate of another user this user cannot execute"
+else
+  item "skipped: hook gates readiness with a gate of another user (no file of another user with the owner-execute bit that this user cannot execute: root, or none on this host)"
 fi
 # HG-3e) the other split (Codex review on PR #731): a dispatcher of another
 #        user at 0655 lacks the owner-execute bit the arming probe reads, yet
@@ -6315,7 +6348,9 @@ PATH="$hg_fakestat:$PATH" hg_expect "not wired + a dispatcher without the owner-
 #        unknown, never "DISARMS" or "will NOT arm": chezmoi reads the mode
 #        itself, so a GNU stat ahead of the system one says nothing about the
 #        render (Codex review on PR #731). The file is 0755 and this user's,
-#        so commits are not blocked, and no fix-first action is named.
+#        so commits are not blocked, and no fix-first action is named. With
+#        the dispatcher at 0100 as well, this user cannot run it and chezmoi
+#        may arm, so the fix still comes first (the last case).
 hg_unknown="[warn] whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of: personal-git-hook-dispatcher in $hg_deploy could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)"
 printf 'fail\n' > "$hg_fakestat/answer"
 hg_setup 1 "${hg_all[@]}"
@@ -6327,6 +6362,22 @@ hg_setup 0 "${hg_all[@]}"
 PATH="$hg_fakestat:$PATH" hg_expect "not wired + a stat that prints no mode for the dispatcher -> arming not checked, not will NOT arm" -- \
   "$hg_unknown" \
   ! "DISARMS" "BLOCKED" "will NOT arm" "$hg_complete" "$hg_both_incomplete" "agent-tools deploy this user cannot read and execute"
+# The mode unknown and the dispatcher at 0100 (this user cannot read it):
+# chezmoi may well arm, so the fix still comes first, before every chezmoi
+# apply in the list, with the arming named as not checked (Codex review on
+# PR #731). Skipped under root (it reads a mode-0100 file).
+printf 'fail\n' > "$hg_fakestat/answer"
+hg_setup 0 "${hg_all[@]}"
+chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
+  ok "test skipped: hook gates readiness with an unreadable dispatcher and a failing stat (this user reads a mode-0100 file)"
+else
+  hg_fix_lines personal-git-hook-dispatcher "whether chezmoi apply arms the commit gates on it is not checked (the owner-execute bit of: personal-git-hook-dispatcher could not be read), and if it does, every git commit fails closed"
+  PATH="$hg_fakestat:$PATH" hg_expect "not wired + a failing stat and an unreadable dispatcher (0100) -> arming not checked, and the fix still comes first" -- \
+    "$hg_unknown; this user cannot read and execute: personal-git-hook-dispatcher either" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
+    ! "DISARMS" "will NOT arm" "$hg_complete" "$hg_both_incomplete"
+  PATH="$hg_fakestat:$PATH" hg_fix_first_ok "not wired + a failing stat and an unreadable dispatcher (0100)"
+fi
 rm -rf "$hg_fakestat"
 # HG-4) nothing wired + the dispatcher alone -> both halves incomplete.
 hg_setup 0 personal-git-hook-dispatcher

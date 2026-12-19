@@ -529,7 +529,9 @@ rm -f "$pf_hg_deploy/personal-git-identity-gate"
 #     prints no octal mode) makes "apply arms" unknown, never "will NOT arm":
 #     chezmoi reads the mode itself (Codex review on PR #731). A PATH-front
 #     stat answers so for the identity gate alone (the file is 0755 and this
-#     user's); every other stat goes to the real one.
+#     user's); every other stat goes to the real one. With the gate at 0100
+#     as well, chezmoi may arm what this user cannot run, so that is named
+#     too, and apply is to wait for the fix (skipped under root).
 printf '#!/bin/sh\nexit 0\n' > "$pf_hg_deploy/personal-git-identity-gate"
 chmod 0755 "$pf_hg_deploy/personal-git-identity-gate"
 pf_hg_fakestat="$fixture_home/hook-gates-fakestat"
@@ -559,6 +561,7 @@ for pf_hg_answer in fail junk; do
     && grep -Fxq "[ok] deployed: $pf_hg_deploy/personal-git-hook-dispatcher" <<< "$pf_out" \
     && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
     && ! grep -Fq "apply WILL arm" <<< "$pf_out" \
+    && ! grep -Fq "cannot read and execute" <<< "$pf_out" \
     && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
     pass "git hook gates: a stat that $pf_hg_what on a gate leaves the arming unknown, not will NOT arm"
   else
@@ -566,6 +569,25 @@ for pf_hg_answer in fail junk; do
     miss "git hook gates: a stat that $pf_hg_what on a gate must report the arming as not checked"
   fi
 done
+printf 'fail\n' > "$pf_hg_fakestat/answer"
+chmod 0100 "$pf_hg_deploy/personal-git-identity-gate"
+if [[ -r "$pf_hg_deploy/personal-git-identity-gate" ]]; then
+  item "skipped: git hook gates with a failing stat and an unreadable gate (this user reads a mode-0100 file)"
+else
+  pf_rc=0
+  pf_out="$(env -i PATH="$pf_hg_fakestat:$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] \
+    && grep -Fxq "[warn] its owner-execute bit could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+    && grep -Fxq "[warn] the current user cannot read and execute it either: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+    && grep -Fxq "[warn] whether apply arms the commit gates is not checked (the owner-execute bit of a deploy script could not be read), and the current user cannot read and execute a deploy script: if apply arms them, every git commit fails closed; make the four scripts readable and executable by this user before apply (agent-tools sync as this user, or fix their owner and mode)" <<< "$pf_out" \
+    && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
+    && ! grep -Fq "agent-tools deploy complete" <<< "$pf_out"; then
+    pass "git hook gates: a failing stat on a gate this user cannot read leaves the arming unknown and asks for the fix before apply"
+  else
+    printf 'rc=%s\n%s\n' "$pf_rc" "$pf_out" >&2
+    miss "git hook gates: a failing stat on a gate at 0100 must report the arming as not checked and the gate as not runnable, the fix before apply"
+  fi
+fi
 rm -rf "$pf_hg_fakestat"
 rm -f "$pf_hg_deploy/personal-git-identity-gate"
 #     Whether apply arms is the arming probe's condition, the owner-execute

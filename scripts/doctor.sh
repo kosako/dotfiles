@@ -114,23 +114,32 @@ for hook_gates_script in "${hook_gates_scripts[@]}"; do
     && -r "$hook_gates_deploy_dir/$hook_gates_script" ]] \
     || hook_gates_unrunnable+=" $hook_gates_script"
 done
-# When any chezmoi apply would arm the gates on scripts this user cannot run
-# (all four armable, one not runnable), the fix comes first among the next
-# actions: report_actions lists them in the order they are registered, and
-# the sections below name a whole chezmoi apply for other reasons (the
-# signing file, the gh credential helper, the hooksPath). An apply before
-# the fix arms gates that block every commit (Codex review on PR #731).
+# When a chezmoi apply would arm (or may arm) the gates on scripts this user
+# cannot run, the fix comes first among the next actions: report_actions
+# lists them in the order they are registered, and the sections below name a
+# whole chezmoi apply for other reasons (the signing file, the gh credential
+# helper, the hooksPath). An apply before the fix arms gates that block
+# every commit (Codex review on PR #731). "May arm" is a mode stat could not
+# read: chezmoi reads it itself and may well arm, so a script this user
+# cannot run is still fixed first. Only a script that is sure not to arm
+# (no owner-execute bit, missing) keeps the apply from arming, and then
+# nothing is named here.
 hook_gates_fix_first=0
 if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
   && module_active_for_profile "$profile" git-hook-gates \
-  && [[ -z "$hook_gates_unarmable" && -z "$hook_gates_armunknown" && -n "$hook_gates_unrunnable" ]]; then
+  && [[ -z "$hook_gates_unarmable" && -n "$hook_gates_unrunnable" ]]; then
   hook_gates_fix_first=1
   section "git hook gates deploy (before any chezmoi apply)"
   hook_gates_fix_paths=""
   for hook_gates_script in $hook_gates_unrunnable; do
     hook_gates_fix_paths+=" $(shell_quote_safe "$hook_gates_deploy_dir/$hook_gates_script")"
   done
-  action "agent-tools deploy this user cannot read and execute:$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply arms the commit gates on it (each carries the owner-execute bit), and every git commit then fails closed: fix it before any chezmoi apply, the ones the next actions name included" \
+  if [[ -z "$hook_gates_armunknown" ]]; then
+    hook_gates_fix_reason="chezmoi apply arms the commit gates on it (each carries the owner-execute bit), and every git commit then fails closed"
+  else
+    hook_gates_fix_reason="whether chezmoi apply arms the commit gates on it is not checked (the owner-execute bit of:$hook_gates_armunknown could not be read), and if it does, every git commit fails closed"
+  fi
+  action "agent-tools deploy this user cannot read and execute:$hook_gates_unrunnable in $hook_gates_deploy_dir — $hook_gates_fix_reason: fix it before any chezmoi apply, the ones the next actions name included" \
     "\$ ls -l$hook_gates_fix_paths   # each file or link itself: owner and mode" \
     "\$ ls -lL$hook_gates_fix_paths   # what a link points to" \
     "deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"

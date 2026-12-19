@@ -111,6 +111,7 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
   apply が今の user の動かせない script で武装するときは、持ち主と mode を直す action(`ls -l` と `ls -lL`)を、
   next actions の先頭に出す。ほかの action が案内する `chezmoi apply` より先に並び、`--actions-only` でも出る。
   stat が mode を読めないときは、武装するかを「確かめられない」と出し、武装しないとは言わない(chezmoi は mode を自分で読む)。
+  そのときも、今の user が動かせない script があれば、直す action を先頭に出す(chezmoi が武装しうるため)。
   capability off で配線が残置していれば
   それも warn する(git-hook-gates module が active な profile で capability を off に
   した場合は apply で prune される。profile 切替で module 自体が非 active になった場合は

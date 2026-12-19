@@ -363,7 +363,8 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
   # still not run for this user (another owner, or no read bit), and the
   # armed shims then block every commit (#719, Codex review on PR #731). A
   # mode stat could not read is unknown, never "will NOT arm": chezmoi reads
-  # the mode itself.
+  # the mode itself, and may arm, so whether this user can run that script
+  # is still asked.
   for hook_gates_script in personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate; do
     hook_gates_armable=0
     git_hook_gate_script_armable "$hook_gates_deploy_dir/$hook_gates_script" || hook_gates_armable=$?
@@ -373,6 +374,10 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ "$hook_gates_armable" -ne 0 ]]; then
       warn "its owner-execute bit could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?): $hook_gates_deploy_dir/$hook_gates_script"
       hook_gates_unknown=1
+      if [[ ! -x "$hook_gates_deploy_dir/$hook_gates_script" || ! -r "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
+        warn "the current user cannot read and execute it either: $hook_gates_deploy_dir/$hook_gates_script"
+        hook_gates_unrunnable=1
+      fi
     elif [[ -x "$hook_gates_deploy_dir/$hook_gates_script" && -r "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
       ok "deployed: $hook_gates_deploy_dir/$hook_gates_script"
     else
@@ -382,6 +387,8 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
   done
   if [[ "$hook_gates_missing" -eq 1 ]]; then
     warn "agent-tools deploy incomplete: apply will NOT arm the commit gates (two-key gate); run agent-tools sync first, then apply again. Do not arm a partial deploy — the dispatcher fails closed and would block every git commit"
+  elif [[ "$hook_gates_unknown" -eq 1 && "$hook_gates_unrunnable" -eq 1 ]]; then
+    warn "whether apply arms the commit gates is not checked (the owner-execute bit of a deploy script could not be read), and the current user cannot read and execute a deploy script: if apply arms them, every git commit fails closed; make the four scripts readable and executable by this user before apply (agent-tools sync as this user, or fix their owner and mode)"
   elif [[ "$hook_gates_unknown" -eq 1 ]]; then
     warn "whether apply arms the commit gates is not checked: the owner-execute bit of a deploy script could not be read (chezmoi reads it itself, so the render does not depend on this stat)"
   elif [[ "$hook_gates_unrunnable" -eq 1 ]]; then
