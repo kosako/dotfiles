@@ -2079,11 +2079,12 @@ catalog_packages() {
   # the file is scanned for the merge-key syntax as text too (Codex review,
   # PR #726). The catalog has no use for merge keys, so this refuses nothing
   # it needs.
-  # ... walks map keys too, and every merge key carries the !!merge tag
-  # (also a quoted "<<" tagged !!merge, or "? <<" on a line of its own). A
-  # count that cannot be read stops the read: fail closed.
+  # ... walks map keys too. A merge key carries the !!merge tag (also a
+  # quoted "<<" tagged !!merge, or "? <<" on a line of its own), and a map
+  # with a plain quoted "<<" key (tagged !!str, which explode still merges)
+  # has("<<"). A count that cannot be read stops the read: fail closed.
   local anywhere=0 merges
-  merges="$(yq '[... | select(tag == "!!merge")] | length' "$PACKAGES_FILE")" || return 1
+  merges="$(yq '[... | select(tag == "!!merge" or has("<<"))] | length' "$PACKAGES_FILE")" || return 1
   [[ "$merges" =~ ^[0-9]+$ ]] || return 1
   [[ "$merges" -eq 0 ]] || anywhere=1
   if LC_ALL=C grep -Eq '(^|[[:space:]{,?])<<[[:space:]]*:' "$PACKAGES_FILE" 2>/dev/null; then

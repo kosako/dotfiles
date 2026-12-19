@@ -1000,7 +1000,7 @@ packages:
   - *tracked
   - {name: plain, source: brew_formula}
 YAML
-for merge_case in entry-first inline alias tagged complex complex-quoted complex-lines; do
+for merge_case in entry-first inline alias tagged complex complex-quoted complex-plain-quoted complex-lines; do
   case "$merge_case" in
     entry-first) printf '%s\n' 'defaults: &d {track_only: false}' 'packages:' '  - {name: m, source: brew_formula, track_only: null, <<: *d}' '  - {name: plain, source: brew_formula}' ;;
     inline) printf '%s\n' 'packages:' '  - {name: m, source: brew_formula, <<: {track_only: true}}' '  - {name: plain, source: brew_formula}' ;;
@@ -1008,6 +1008,7 @@ for merge_case in entry-first inline alias tagged complex complex-quoted complex
     tagged) printf '%s\n' 'd: &d {track_only: false}' 'p: &p !pkg {name: m, source: brew_formula, track_only: null, <<: *d}' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
     complex) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, <<: *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
     complex-quoted) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, !!merge "<<": *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    complex-plain-quoted) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, "<<": *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
     complex-lines) printf '%s\n' 'd: &d {track_only: false}' '? &p' '  name: m' '  source: brew_formula' '  track_only: null' '  ? <<' '  : *d' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
   esac > "$fixture/merge-$merge_case.yaml"
 done
@@ -1018,7 +1019,7 @@ run_ok "track_only through an alias reads as written; a merge key anywhere marks
     rows="$(catalog_packages 2>/dev/null)"
     grep -Fxq "alias-tracked|brew_formula|||true" <<< "$rows" \
       && grep -Fxq "plain|brew_formula|||false" <<< "$rows" || exit 1
-    for merge_case in entry-first inline alias tagged complex complex-quoted complex-lines; do
+    for merge_case in entry-first inline alias tagged complex complex-quoted complex-plain-quoted complex-lines; do
       PACKAGES_FILE="$FIXTURE_DIR/merge-$merge_case.yaml"
       rows="$(catalog_packages 2>/dev/null)"
       grep -Fxq "m|brew_formula|||merge-key" <<< "$rows" \
