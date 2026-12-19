@@ -2061,41 +2061,32 @@ known_package_sources() {
 # track_only is "false" only when the key is absent: an explicit empty string
 # or null prints as "" or "null" so that validation refuses it (#724). The
 # // default alone would also turn null into false and leave "" as it is.
-# explode(.) resolves aliases first: has() does not see through them, so a
-# track_only: true reached through an alias would read as absent. An entry
-# with a merge key (<<) prints "merge-key" instead, which validation and the
-# installer refuse: yq resolves a merge key differently by version and flag
-# (whether the entry's own keys or the merged ones win), so its track_only
-# cannot be trusted (Codex review, PR #726). An entry that is an alias of a
-# map with a merge key counts too: has() does not see through the alias, so
-# the anchors of such maps are listed first (any map, whatever its tag: a
-# custom tag such as !pkg is still a map). The field is picked by index,
-# not with if / else (a yq older than 4.54.1 must read it too) nor with a
-# literal after select (yq emits the literal even when select yields
-# nothing).
+#
+# The catalog uses no YAML anchors, aliases or merge keys (<<): yq resolves a
+# merge key differently by version and flag (whether an entry's own keys or
+# the merged ones win), so track_only could not be trusted, and each new way
+# of writing one (through an alias, a custom tag, a complex key, a quoted or
+# !!merge-tagged "<<", an alias that expands to "<<") slipped past a check
+# for the one before (Codex review, PR #726). When the file has any of them,
+# every row's track_only field is "merge-key", which validate-policy and the
+# installer refuse. ... walks map keys too; an alias node has an empty tag
+# (the alias operator is no help: it returns a scalar's value), an anchored
+# node a non-empty anchor. The merge-key syntax is also looked for as text.
+# A count that cannot be read stops the read: fail closed. The field is
+# picked by index, not with if / else (a yq older than 4.54.1 must read it
+# too) nor with a literal after select (yq emits the literal even when
+# select yields nothing).
 catalog_packages() {
-  # A merge key that the per-entry detection cannot place (a map used as a
-  # complex key and aliased, which .. does not walk) still marks every entry:
-  # the file is scanned for the merge-key syntax as text too (Codex review,
-  # PR #726). The catalog has no use for merge keys, so this refuses nothing
-  # it needs.
-  # ... walks map keys too. A merge key carries the !!merge tag (also a
-  # quoted "<<" tagged !!merge, or "? <<" on a line of its own), and a map
-  # with a plain quoted "<<" key (tagged !!str, which explode still merges)
-  # has("<<"). A count that cannot be read stops the read: fail closed.
-  local anywhere=0 merges
-  merges="$(yq '[... | select(tag == "!!merge" or has("<<"))] | length' "$PACKAGES_FILE")" || return 1
-  [[ "$merges" =~ ^[0-9]+$ ]] || return 1
-  [[ "$merges" -eq 0 ]] || anywhere=1
+  local refs anywhere=0
+  refs="$(yq '[... | select(tag == "" or anchor != "" or tag == "!!merge" or (tag == "!!str" and . == "<<") or has("<<"))] | length' "$PACKAGES_FILE")" || return 1
+  [[ "$refs" =~ ^[0-9]+$ ]] || return 1
+  [[ "$refs" -eq 0 ]] || anywhere=1
   if LC_ALL=C grep -Eq '(^|[[:space:]{,?])<<[[:space:]]*:' "$PACKAGES_FILE" 2>/dev/null; then
     anywhere=1
   fi
-  MERGE_ANYWHERE="$anywhere" yq '[.. | select(has("<<")) | anchor | select(. != "")] as $merging_anchors
-    | [.packages[]? | (alias) as $a | (has("<<") or ($a != "" and ([$merging_anchors[] | select(. == $a)] | length) > 0))] as $merged
-    | explode(.) | (.packages // []) | to_entries | .[] | .key as $i
-    | ([$merged | .[$i] | select(. == true)] | length) as $m
-    | ([(.value | select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
-    | [(.value.name // ""), (.value.source // ""), (.value.pkg // ""), (.value.bin // ""), ([$t, "merge-key", "merge-key"] | .[$m + (strenv(MERGE_ANYWHERE) | tonumber)])] | join("|")' "$PACKAGES_FILE"
+  REFS_ANYWHERE="$anywhere" yq 'explode(.) | .packages[]?
+    | ([(select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
+    | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ([$t, "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as

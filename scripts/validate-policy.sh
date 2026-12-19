@@ -325,7 +325,7 @@ validate_packages() {
       # catalog_packages marks every entry when the catalog uses a merge key
       # (<<): yq versions resolve it differently, so track_only cannot be
       # trusted (#724).
-      fail "package catalog must not use YAML merge keys (<<), which yq versions resolve differently: $name"
+      fail "package catalog must not use YAML anchors, aliases or merge keys (<<): $name"
       status=1
       entry_ok=0
     elif ! catalog_track_only_valid "$track_only"; then

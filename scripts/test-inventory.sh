@@ -534,9 +534,9 @@ for mode in dry-run apply; do
     merge_exit=$?
   fi
   if [[ "$merge_exit" -ne 1 ]] \
-    || ! grep -Fxq "[warn] skip fixture-merge-tracked: the catalog uses a YAML merge key (<<); refusing to install (run validate-policy)" <<< "$output" \
-    || ! grep -Fxq "[warn] skip fixture-formula: the catalog uses a YAML merge key (<<); refusing to install (run validate-policy)" <<< "$output" \
-    || [[ "$(grep -c 'the catalog uses a YAML merge key' <<< "$output")" -ne "$merge_entries" ]] \
+    || ! grep -Fxq "[warn] skip fixture-merge-tracked: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-formula: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || [[ "$(grep -c 'the catalog uses YAML anchors, aliases or merge keys' <<< "$output")" -ne "$merge_entries" ]] \
     || grep -Fq 'install: ' <<< "$output" || [[ -s "$fixture/installs" ]]; then
     printf 'exit %s, entries %s\n%s\n' "$merge_exit" "$merge_entries" "$output" >&2
     fail "a catalog with a merge key must refuse every entry, never planning or installing one ($mode)"

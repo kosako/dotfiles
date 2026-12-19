@@ -136,7 +136,7 @@ main() {
       # The catalog uses a merge key (<<): yq versions resolve it
       # differently, so whether an entry is track-only cannot be trusted
       # (#724).
-      warn "skip $name: the catalog uses a YAML merge key (<<); refusing to install (run validate-policy)"
+      warn "skip $name: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
     if ! catalog_track_only_valid "$track_only"; then
