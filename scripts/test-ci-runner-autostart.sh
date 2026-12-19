@@ -42,14 +42,176 @@ umask 022
 status=0
 tmp_roots=()
 
-cleanup() {
-  local dir
-  for dir in "${tmp_roots[@]:-}"; do
-    [[ -n "$dir" ]] && chmod -R u+rwx "$dir" 2>/dev/null
-    [[ -n "$dir" ]] && rm -rf "$dir"
-  done
+# Stop every process the suite started and reap it before the fixtures go
+# (#722, as #413 did for test-private-backup and test-doctor). The hang
+# cases start the wrapper in the background (w_start_bg) and reap it only on
+# their normal path; a background job of a non-interactive shell ignores the
+# suite's INT, and the fake `colima start` of start-hang ignores TERM, so an
+# interrupted run left the wrapper running (up to its 600 s start deadline)
+# against a removed fixture.
+#
+# A fake can also outlive its parent: the fake colima of case 6o2 starts
+# `stubborn` (which ignores TERM) in the background and exits, so `stubborn`
+# is no longer a descendant anything here can walk, and only the wrapper's
+# Perl ends it (TERM to the group, then KILL 0.2 s later). So the background
+# wrapper is first asked to stop and given time to finish that, then every
+# child is stopped, then whatever still runs from a fixture root (by its path
+# on the command line) before the root goes (Codex review, PR #728). Each
+# step goes on when the one before fails (set -e must not cut the cleanup or
+# the signal re-sent after it).
+# ere_escape TEXT — TEXT with the characters an ERE gives meaning to escaped,
+# for a pgrep / pkill -f pattern built from a fixture path (a TMPDIR may hold
+# "+" or "|"; Codex review, PR #728).
+# Fails (and prints nothing) when the escape fails or comes out empty: an
+# empty pattern would match every command line, so callers skip the search.
+ere_escape() {
+  local escaped
+  escaped="$(printf '%s' "$1" | sed 's#[][\\.*^$+?(){}|]#\\&#g')" || return 1
+  [[ -n "$escaped" ]] || return 1
+  printf '%s' "$escaped"
 }
-trap cleanup EXIT
+w_pid=""
+# PIDs a case recorded when it started something it detaches from (the
+# orphan case below), stopped by PID too, in case pgrep cannot list them.
+known_pids=()
+cleanup() {
+  local dir tries pid pattern
+  # TERM only a wrapper that is still a running job of this shell (w_pid is
+  # cleared when a case reaps it, and set here before the traps, so an
+  # inherited or stale value is never signalled). jobs -p needs no pgrep, so
+  # the wrapper gets its TERM (and ends its fakes' group itself) even where
+  # pgrep cannot list processes (Codex review, PR #728).
+  if [[ -n "$w_pid" ]] && jobs -p 2>/dev/null | grep -Fxq -- "$w_pid"; then
+    kill -TERM "$w_pid" 2>/dev/null || true
+    for ((tries = 0; tries < 25; tries++)); do
+      kill -0 "$w_pid" 2>/dev/null || break
+      sleep 0.2 || break
+    done
+  fi
+  stop_child_trees || true
+  for pid in "${known_pids[@]:-}"; do
+    [[ -n "$pid" && "$pid" != "$$" ]] && { kill_tree "$pid" || true; }
+  done
+  for dir in "${tmp_roots[@]:-}"; do
+    [[ -n "$dir" ]] || continue
+    if pattern="$(ere_escape "$dir/")"; then
+      for pid in $(pgrep -f "$pattern" 2>/dev/null || true); do
+        [[ "$pid" == "$$" ]] || kill_tree "$pid" || true
+      done
+    fi
+    chmod -R u+rwx "$dir" 2>/dev/null || true
+    rm -rf "$dir" 2>/dev/null || true
+  done
+  return 0
+}
+interrupt_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-interrupt.XXXXXX")"
+tmp_roots+=("$interrupt_root")
+trap 'trap "" INT TERM; cleanup' EXIT
+trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
+trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
+[[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$interrupt_root"
+# The traps above, checked by interrupting a run of this suite (#722). Run
+# once, from the outer run only (an inner run stops at the line above).
+if [[ -z "${CI_RUNNER_AUTOSTART_TEST_INNER:-}" ]]; then
+  if check_suite_interrupt "${BASH_SOURCE[0]}" "$interrupt_root" CI_RUNNER_AUTOSTART_TEST_INNER=1; then
+    ok "test passed: a suite interrupted while background cases run stops their whole trees and removes its fixture"
+  else
+    fail "test failed: an interrupted suite left processes behind or kept its fixture"
+    status=1
+  fi
+fi
+
+# The cleanup also stops a fake that outlived its parent (case 6o2's
+# `stubborn`, reparented when the fake colima exits): run it in a shell of its
+# own on a root that holds such an orphan, which ignores TERM.
+orphan_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-orphan.XXXXXX")"
+tmp_roots+=("$orphan_root")
+orphan_sleep="3000.$RANDOM$RANDOM"
+# The orphan records its PID and its child's, so they can be stopped by PID
+# when pgrep cannot list processes (Codex review, PR #728).
+cat > "$orphan_root/stubborn" <<'SH'
+#!/bin/sh
+trap '' TERM
+printf '%s\n' "$$" > "$1.pid"
+while :; do
+  sleep "$2" &
+  printf '%s\n' "$!" > "$1.child"
+  : > "$1"
+  wait "$!"
+done
+SH
+chmod +x "$orphan_root/stubborn"
+# From the start until both PIDs are known, an INT or TERM is held and sent
+# again right after: the detached pair is no descendant of the suite, so a
+# cleanup in that window could not find them where pgrep fails.
+orphan_held=""
+trap 'orphan_held=INT' INT
+trap 'orphan_held=TERM' TERM
+# The starter's status is kept: when it is interrupted too (Ctrl-C reaches
+# the whole foreground group), set -e must not leave before the PIDs are
+# recorded and the held signal is sent again (Codex review, PR #728).
+orphan_start_rc=0
+sh -c '"$1" "$2" "$3" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready" "$orphan_sleep" || orphan_start_rc=$?
+# The PIDs are read with the read builtin, not a command substitution: a
+# TERM to the whole group would end that subshell too, and set -e would then
+# leave before the PIDs are recorded (Codex review, PR #728).
+orphan_pid="" orphan_child=""
+for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
+  if [[ -e "$orphan_root/ready" ]]; then
+    [[ -n "$orphan_pid" ]] || read -r orphan_pid < "$orphan_root/ready.pid" 2>/dev/null || true
+    [[ -n "$orphan_child" ]] || read -r orphan_child < "$orphan_root/ready.child" 2>/dev/null || true
+    [[ -n "$orphan_pid" && -n "$orphan_child" ]] && break
+  fi
+  sleep 0.1 || true
+done
+known_pids+=("$orphan_pid" "$orphan_child")
+trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
+trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
+[[ -z "$orphan_held" ]] || kill "-$orphan_held" "$$"
+# pgrep_absent PATTERN — pgrep found no match (exit 1), not that it failed.
+pgrep_absent() {
+  local rc=0
+  pgrep -f "$1" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -eq 1 ]]
+}
+orphan_ok=0
+if orphan_pattern="$(ere_escape "$orphan_root/stubborn")" \
+  && orphan_sleep_pattern="^sleep $(ere_escape "$orphan_sleep")\$" \
+  && [[ "$orphan_pid" =~ ^[0-9]+$ && "$orphan_child" =~ ^[0-9]+$ ]] \
+  && kill -0 "$orphan_pid" 2>/dev/null && kill -0 "$orphan_child" 2>/dev/null \
+  && pgrep -f "$orphan_pattern" >/dev/null 2>&1 && pgrep -f "$orphan_sleep_pattern" >/dev/null 2>&1; then
+  # The cleanup runs in a shell of its own, without the recorded PIDs: it
+  # must find the orphan by its path and stop it with its child.
+  if env LIB="$SCRIPT_DIR/lib-policy.sh" TESTLIB="$SCRIPT_DIR/test-lib.sh" ROOT="$orphan_root" \
+      CLEANUP_DEF="$(declare -f ere_escape cleanup)" bash -c '
+        source "$LIB"; source "$TESTLIB"; eval "$CLEANUP_DEF"
+        tmp_roots=("$ROOT"); w_pid=""; known_pids=(); cleanup' \
+    && [[ ! -e "$orphan_root" ]]; then
+    # A KILLed process is a zombie until it is reaped, and kill -0 still
+    # finds a zombie: give that a moment (as check_suite_interrupt does).
+    for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
+      if ! kill -0 "$orphan_pid" 2>/dev/null && ! kill -0 "$orphan_child" 2>/dev/null \
+        && pgrep_absent "$orphan_pattern" && pgrep_absent "$orphan_sleep_pattern"; then
+        orphan_ok=1
+        break
+      fi
+      sleep 0.1 || true
+    done
+  fi
+fi
+if [[ "$orphan_ok" -eq 1 ]]; then
+  ok "test passed: the cleanup stops a fake that outlived its parent, with its child, and removes the fixture root"
+else
+  for pid in "$orphan_pid" "$orphan_child"; do
+    [[ "$pid" =~ ^[0-9]+$ ]] && { kill -KILL "$pid" 2>/dev/null || true; }
+  done
+  printf 'starter exit %s, pids %s %s\n' "$orphan_start_rc" "${orphan_pid:-?}" "${orphan_child:-?}" >&2
+  fail "test failed: the cleanup left a fake that outlived its parent (or its child), or kept the fixture root"
+  status=1
+fi
+# Both are gone now (stopped above either way): forget the PIDs, which the
+# system may hand to another process before the suite ends.
+known_pids=()
 
 plist_rel="Library/LaunchAgents/local.dotfiles.ci-runner.plist"
 wrapper_rel=".config/dotfiles/ci-runner-autostart"
@@ -295,13 +457,23 @@ w_watch() {
   else
     wait "$w_pid" || w_rc=$?
   fi
+  w_pid=""
 }
 # w_leftovers — KILL what is left of the fakes; 0 when nothing was left.
+# A pattern that could not be built, or a pkill that failed (exit 2 or more),
+# counts as "something may be left": the check could not be made (Codex
+# review, PR #728).
 w_leftovers() {
-  local left=0
-  pkill -KILL -f "$w_bin/colima" 2>/dev/null && left=1
-  pkill -KILL -f "$w_bin/linger" 2>/dev/null && left=1
-  pkill -KILL -f "$w_bin/stubborn" 2>/dev/null && left=1
+  local left=0 pattern name rc
+  for name in colima linger stubborn; do
+    if ! pattern="$(ere_escape "$w_bin/$name")"; then
+      left=1
+      continue
+    fi
+    rc=0
+    pkill -KILL -f "$pattern" 2>/dev/null || rc=$?
+    [[ "$rc" -eq 1 ]] || left=1
+  done
   return "$left"
 }
 # w_calls_are LINE... — the fake colima saw exactly these calls, in order.

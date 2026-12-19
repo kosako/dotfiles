@@ -72,8 +72,10 @@ wiring_failed=0
 # suites_of_job JOB [WORKFLOW] — the ./scripts/test-*.sh the job's run steps
 # call: a run line whose command is the suite. A commented-out call does not
 # run, so it must not count (the compares below would pass while CI skips it).
+# Nor does a step with an `if:`: it may not run (#722), and the runner step
+# below is held to no `if:` the same way.
 suites_of_job() {
-  J="$1" yq -r '.jobs[strenv(J)].steps[].run // ""' "${2:-$workflow}" \
+  J="$1" yq -r '.jobs[strenv(J)].steps[] | select(has("if") | not) | .run // ""' "${2:-$workflow}" \
     | awk '$1 ~ /^\.\/scripts\/test-[a-z0-9-]+\.sh$/ { print $1 }' \
     | sed 's|^\./scripts/||' | LC_ALL=C sort
 }
@@ -164,6 +166,15 @@ if [[ "$commented_suites" == "test-a.sh " ]]; then
   ok "CI wiring: a commented-out suite call in a run step is not counted"
 else
   fail "CI wiring: suites read from run steps with commented-out calls: '${commented_suites% }', want 'test-a.sh'"
+  wiring_failed=1
+fi
+printf '%s\n' 'jobs:' '  j:' '    steps:' '      - run: ./scripts/test-a.sh' \
+  "      - if: \${{ false }}" '        run: ./scripts/test-i.sh' > "$wiring/conditional.yml"
+conditional_suites="$(suites_of_job j "$wiring/conditional.yml" | tr '\n' ' ')"
+if [[ "$conditional_suites" == "test-a.sh " ]]; then
+  ok "CI wiring: a suite called from a step with an if: is not counted"
+else
+  fail "CI wiring: suites read from steps with an if:: '${conditional_suites% }', want 'test-a.sh'"
   wiring_failed=1
 fi
 runner_words="$(runner_suites_of_job j "$wiring/commented.yml" | tr '\n' ' ')"

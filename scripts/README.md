@@ -299,7 +299,7 @@ catalog 外の前提(git / brew / node / npm / corepack)であること(catalog 
 corepack が PATH に無いとき、Node 26 の node なら install の案内つきの ok で warn を出さず、Node 24 と版を読めない node なら
 not found の warn、`corepackMode=enable` なら Node 26 でも install と `corepack enable` の案内つきの warn(fake の node と、
 node と corepack を除いた hermetic な PATH、#500)/
-Homebrew の節が、`brew --prefix` の出した prefix を ok で出し、失敗や空の出力は warn にして ok を出さないこと(fake の brew と同じ hermetic な PATH、#703)/
+Homebrew の節が、`brew --prefix` の出した prefix を ok で出し、失敗や空の出力は warn にして ok を出さないこと(fake の brew と同じ hermetic な PATH、#703。fake の brew は呼び出しの引数を記録し、記録の全体が `--prefix` の 1 行だけであることも見る、#722)/
 git hook gates の deploy 4 本の readiness(完全な deploy は script ごとと武装と hooksPath が ok。hooksPath は `~/.gitconfig` に直接書いた形と、
 apply が配線する形(`~/.gitconfig` の `[include]` が読む `hooks.gitconfig` に書く。読むには `--includes` が要る、#196)の両方で確かめる。identity gate が欠けた旧 deploy は
 その script と「武装しない」の warn、script の path が directory でも不完全とする、#307 / #392)/ global の identity・hooksPath・excludesFile、usage-reader.json、herdr config の
@@ -386,7 +386,7 @@ CI の bash / zsh syntax check をそのまま取り出し、各入力ファイ�
 成功で途中の失敗が隠れる退行を防ぐ(#211)。
 bash32 job の bash 3.2 の syntax check(`bash syntax check (bash 3.2)`)も同じ形で取り出して検証し、job 名や step 名が変わったら「missing CI syntax step」で fail closed する。
 CI の suite の配線も確かめる。一覧は、validate job の tests step の `SUITES`(`ci-run-suites.sh` に渡す)、render job の step が
-直接呼ぶ suite、bash32 job の matrix の `suites` から読む。`SUITES` と `suites` の語は `SUITE` か `SUITE@PART` で、それ以外の語
+直接呼ぶ suite(コメントアウトした呼び出しと、`if:` の付いた step の呼び出しは数えない。#722)、bash32 job の matrix の `suites` から読む。`SUITES` と `suites` の語は `SUITE` か `SUITE@PART` で、それ以外の語
 (`#` で始まる語を含む)は fail にする。part を持つ suite(`test-NAME.sh` に `NAME_parts=N` の行がある。test-doctor と test-policy)は、
 validate job・render job・bash32 の render 以外の group の和・render group のそれぞれで、丸ごと 1 回か part 1〜N を 1 回ずつ走ること
 (bash32 の render 以外の group では part で走ること)、part の無い suite は 1 回だけ走ること(#694)。part を suite に読み替えたうえで、
@@ -1579,7 +1579,7 @@ ci-runner-autostart module(#656 の後半)を検証する。personal で launchd
 start・mount の一覧・default route・規則の table のどれかが通らなければ exit 1 で runner を起こさないことを見る。止まる読み取りを
 60 秒の期限が切ること(test の側で見張りを付ける)、止まった start の最中の TERM で 143 で終わり何も残らないこと、孫が出力を持った
 まま残る読み取りで待たずに先へ進み、TERM を無視する孫も止まること、起動の直後の TERM でも何も残らないこと(wrapper から取り出した trap の関数が、pid を変数に持たない job を止めることも見る)、一時 directory を
-残さないことも見る。VM の答えは doctor の test と同じもの(`test-lib.sh`)。chezmoi・yq・python3 が必要(render job)。実 home にも launchd にも Colima にも触れない。
+残さないことも見る。suite 自身が中断されたとき(TERM)、background で起動した wrapper と偽の command の木を残さず、fixture を消すことも見る(#722。test-lib.sh の `check_suite_interrupt`。cleanup は background の wrapper に後始末の時間を与え、全部の子を止め、親が終わった偽の command も fixture の path で見つけて子ごと止めてから fixture を消す。この最後の段も単独の case で確かめる)。VM の答えは doctor の test と同じもの(`test-lib.sh`)。chezmoi・yq・python3 が必要(render job)。実 home にも launchd にも Colima にも触れない。
 
 ## test-private-backup-auto.sh
 

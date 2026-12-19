@@ -603,16 +603,29 @@ mkdir -p "$pf_br_bin"
 ln -sf "$(command -v yq)" "$pf_br_bin/yq"
 ln -sf "$(command -v git)" "$pf_br_bin/git"
 # pf_br_case LABEL BREW_BODY EXPECT... [! ABSENT...] — one preflight run with
-# a fake brew whose script body is BREW_BODY.
+# a fake brew whose script body is BREW_BODY. The fake records each call's
+# arguments and runs BREW_BODY only for `brew --prefix`, so the case fails
+# when preflight asks brew for something else (#722); the run must make
+# exactly that one call.
+pf_br_calls="$fixture_home/brew-calls"
 pf_br_case() {
   local label="$1" out rc=0
-  printf '#!/bin/sh\n%s\n' "$2" > "$pf_br_bin/brew"
+  {
+    printf '#!/bin/sh\n'
+    printf '%s\n' 'printf "%s\n" "$*" >> "$PF_BR_CALLS"'
+    printf '[ "$#" -eq 1 ] && [ "$1" = --prefix ] || exit 64\n'
+    printf '%s\n' "$2"
+  } > "$pf_br_bin/brew"
   chmod +x "$pf_br_bin/brew"
+  : > "$pf_br_calls"
   shift 2
-  out="$(env -i PATH="$pf_br_bin:$pf_cp_sysbin" HOME="$pf_cp_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || rc=$?
+  out="$(env -i PATH="$pf_br_bin:$pf_cp_sysbin" HOME="$pf_cp_home" GIT_CONFIG_NOSYSTEM=1 PF_BR_CALLS="$pf_br_calls" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     printf '%s\n' "$out" >&2
     miss "homebrew: $label: preflight must stay exit 0, exited $rc"
+  elif ! printf '%s\n' --prefix | cmp -s - "$pf_br_calls"; then
+    printf 'brew calls:\n%s\n' "$(cat "$pf_br_calls")" >&2
+    miss "homebrew: $label: preflight must call brew exactly once, as 'brew --prefix'"
   elif expect_report "$out" "$@"; then
     pass "homebrew: $label"
   else
