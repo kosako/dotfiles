@@ -515,14 +515,15 @@ fi
 ok "an entry with an empty or null track_only is refused (exit 1) and never planned or installed"
 
 # #724 review: yq resolves a merge key (<<) differently by version and flag
-# (whether the entry's own keys or the merged ones win), so the track_only of
-# an entry with one cannot be trusted: such an entry is refused like a bad
-# track_only (counted failed, never planned or installed), while the entry the
-# anchor sits on, with no merge key, is read as written (track-only, skipped).
+# (whether the entry's own keys or the merged ones win), so a catalog that
+# uses one anywhere cannot be trusted for track_only: every entry is refused
+# (counted failed, never planned or installed), the one that sits on the
+# anchor and has no merge key too.
 cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
   - &fixture-tracked-base {name: fixture-tracked-base, source: brew_formula, track_only: true}
   - {<<: *fixture-tracked-base, name: fixture-merge-tracked}
 YAML
+merge_entries="$(grep -c '^  - ' "$fixture/repo/.chezmoidata/packages.yaml")"
 for mode in dry-run apply; do
   args=("$installer")
   [[ "$mode" = apply ]] && args+=(--apply)
@@ -533,18 +534,13 @@ for mode in dry-run apply; do
     merge_exit=$?
   fi
   if [[ "$merge_exit" -ne 1 ]] \
-    || ! grep -Fxq "[warn] skip fixture-merge-tracked: the entry uses a YAML merge key (<<); refusing to install (run validate-policy)" <<< "$output" \
-    || ! grep -Fxq "[info] - skip fixture-tracked-base: track-only (brew_formula)" <<< "$output" \
-    || grep -Fq 'install: fixture-merge-tracked' <<< "$output" || grep -Fq 'install: fixture-tracked-base' <<< "$output" \
-    || grep -Fq 'fixture-merge-tracked' "$fixture/installs" || grep -Fq 'fixture-tracked-base' "$fixture/installs"; then
-    printf 'exit %s\n%s\n' "$merge_exit" "$output" >&2
-    fail "an entry with a merge key must be refused and the anchor's own entry skipped as track-only ($mode)"
+    || ! grep -Fxq "[warn] skip fixture-merge-tracked: the catalog uses a YAML merge key (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-formula: the catalog uses a YAML merge key (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || [[ "$(grep -c 'the catalog uses a YAML merge key' <<< "$output")" -ne "$merge_entries" ]] \
+    || grep -Fq 'install: ' <<< "$output" || [[ -s "$fixture/installs" ]]; then
+    printf 'exit %s, entries %s\n%s\n' "$merge_exit" "$merge_entries" "$output" >&2
+    fail "a catalog with a merge key must refuse every entry, never planning or installing one ($mode)"
     exit 1
   fi
 done
-if ! grep -Fxq '[ok] done: 5 installed, 3 skipped, 4 failed' <<< "$output"; then
-  printf '%s\n' "$output" >&2
-  fail "the other entries must still install next to the refused merge-key entry"
-  exit 1
-fi
-ok "an entry with a merge key is refused (exit 1), never planned or installed; the anchor's own entry is track-only"
+ok "a catalog with a merge key refuses every entry (exit 1); nothing is planned or installed"

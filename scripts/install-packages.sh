@@ -133,9 +133,10 @@ main() {
     # #357): a mistyped value is not "false", so the entry is never installed
     # on it (#577).
     if [[ "$track_only" == merge-key ]]; then
-      # An entry with a merge key (<<): yq versions resolve it differently,
-      # so whether it is track-only cannot be trusted (#724).
-      warn "skip $name: the entry uses a YAML merge key (<<); refusing to install (run validate-policy)"
+      # The catalog uses a merge key (<<): yq versions resolve it
+      # differently, so whether an entry is track-only cannot be trusted
+      # (#724).
+      warn "skip $name: the catalog uses a YAML merge key (<<); refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
     if ! catalog_track_only_valid "$track_only"; then

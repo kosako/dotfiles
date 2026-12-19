@@ -2068,17 +2068,27 @@ known_package_sources() {
 # (whether the entry's own keys or the merged ones win), so its track_only
 # cannot be trusted (Codex review, PR #726). An entry that is an alias of a
 # map with a merge key counts too: has() does not see through the alias, so
-# the anchors of such maps are listed first. The field is picked by index,
+# the anchors of such maps are listed first (any map, whatever its tag: a
+# custom tag such as !pkg is still a map). The field is picked by index,
 # not with if / else (a yq older than 4.54.1 must read it too) nor with a
 # literal after select (yq emits the literal even when select yields
 # nothing).
 catalog_packages() {
-  yq '[.. | select(tag == "!!map" and has("<<")) | anchor | select(. != "")] as $merging_anchors
+  # A merge key that the per-entry detection cannot place (a map used as a
+  # complex key and aliased, which .. does not walk) still marks every entry:
+  # the file is scanned for the merge-key syntax as text too (Codex review,
+  # PR #726). The catalog has no use for merge keys, so this refuses nothing
+  # it needs.
+  local anywhere=0
+  if LC_ALL=C grep -Eq '(^|[[:space:]{,?])<<[[:space:]]*:' "$PACKAGES_FILE" 2>/dev/null; then
+    anywhere=1
+  fi
+  MERGE_ANYWHERE="$anywhere" yq '[.. | select(has("<<")) | anchor | select(. != "")] as $merging_anchors
     | [.packages[]? | (alias) as $a | (has("<<") or ($a != "" and ([$merging_anchors[] | select(. == $a)] | length) > 0))] as $merged
     | explode(.) | (.packages // []) | to_entries | .[] | .key as $i
     | ([$merged | .[$i] | select(. == true)] | length) as $m
     | ([(.value | select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
-    | [(.value.name // ""), (.value.source // ""), (.value.pkg // ""), (.value.bin // ""), ([$t, "merge-key"] | .[$m])] | join("|")' "$PACKAGES_FILE"
+    | [(.value.name // ""), (.value.source // ""), (.value.pkg // ""), (.value.bin // ""), ([$t, "merge-key", "merge-key"] | .[$m + (strenv(MERGE_ANYWHERE) | tonumber)])] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as

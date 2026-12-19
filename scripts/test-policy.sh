@@ -987,42 +987,49 @@ done
 
 # Aliases are resolved before track_only is read (#724 review): has() does
 # not see through them, so a value reached through an alias read as absent.
-# An entry with a merge key (<<) prints "merge-key" (yq resolves it
-# differently by version and flag, whichever key comes first), which
-# validate-policy refuses. Read straight from catalog_packages.
+# A catalog that uses a merge key (<<) anywhere marks every entry
+# "merge-key" (yq resolves it differently by version and flag), which
+# validate-policy and the installer refuse: through an alias, on a map with a
+# custom tag, or on a map used as a complex key, which the per-entry
+# detection cannot place. Read straight from catalog_packages.
 make_fixture
 cat > "$fixture/alias-packages.yaml" <<'YAML'
 presets:
   tracked: &tracked {name: alias-tracked, source: brew_formula, track_only: true}
-  defaults: &defaults {track_only: false}
-  merging: &merging {name: alias-merging, source: brew_formula, track_only: null, <<: *defaults}
 packages:
   - *tracked
-  - *merging
-  - {<<: *tracked, name: merge-tracked}
-  - {name: merge-first, source: brew_formula, track_only: null, <<: *defaults}
-  - {name: merge-inline, source: brew_formula, <<: {track_only: true}}
   - {name: plain, source: brew_formula}
 YAML
-run_ok "track_only through an alias reads as written; a merge key marks the entry" \
-  env FIXTURE_LIB="$fixture/scripts/lib-policy.sh" ALIAS_CATALOG="$fixture/alias-packages.yaml" bash -c '
+for merge_case in entry-first inline alias tagged complex; do
+  case "$merge_case" in
+    entry-first) printf '%s\n' 'defaults: &d {track_only: false}' 'packages:' '  - {name: m, source: brew_formula, track_only: null, <<: *d}' '  - {name: plain, source: brew_formula}' ;;
+    inline) printf '%s\n' 'packages:' '  - {name: m, source: brew_formula, <<: {track_only: true}}' '  - {name: plain, source: brew_formula}' ;;
+    alias) printf '%s\n' 'd: &d {track_only: false}' 'p: &p {name: m, source: brew_formula, track_only: null, <<: *d}' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    tagged) printf '%s\n' 'd: &d {track_only: false}' 'p: &p !pkg {name: m, source: brew_formula, track_only: null, <<: *d}' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    complex) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, <<: *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+  esac > "$fixture/merge-$merge_case.yaml"
+done
+run_ok "track_only through an alias reads as written; a merge key anywhere marks every entry" \
+  env FIXTURE_LIB="$fixture/scripts/lib-policy.sh" FIXTURE_DIR="$fixture" bash -c '
     source "$FIXTURE_LIB"
-    PACKAGES_FILE="$ALIAS_CATALOG"
+    PACKAGES_FILE="$FIXTURE_DIR/alias-packages.yaml"
     rows="$(catalog_packages 2>/dev/null)"
     grep -Fxq "alias-tracked|brew_formula|||true" <<< "$rows" \
-      && grep -Fxq "merge-tracked|brew_formula|||merge-key" <<< "$rows" \
-      && grep -Fxq "merge-first|brew_formula|||merge-key" <<< "$rows" \
-      && grep -Fxq "merge-inline|brew_formula|||merge-key" <<< "$rows" \
-      && grep -Fxq "alias-merging|brew_formula|||merge-key" <<< "$rows" \
-      && grep -Fxq "plain|brew_formula|||false" <<< "$rows"
+      && grep -Fxq "plain|brew_formula|||false" <<< "$rows" || exit 1
+    for merge_case in entry-first inline alias tagged complex; do
+      PACKAGES_FILE="$FIXTURE_DIR/merge-$merge_case.yaml"
+      rows="$(catalog_packages 2>/dev/null)"
+      grep -Fxq "m|brew_formula|||merge-key" <<< "$rows" \
+        && grep -Fxq "plain|brew_formula|||merge-key" <<< "$rows" || { echo "case $merge_case: $rows"; exit 1; }
+    done
   '
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" \
   "  - { name: chezmoi, source: brew_formula }" \
   "  - { name: chezmoi, source: brew_formula, <<: { track_only: true } }"
 run_fail_contains \
-  "rejects a package entry with a merge key" \
-  "package must not use a YAML merge key (<<): chezmoi" \
+  "rejects a package catalog with a merge key" \
+  "package catalog must not use YAML merge keys (<<), which yq versions resolve differently: chezmoi" \
   "$fixture/scripts/validate-policy.sh" personal
 
 make_fixture
