@@ -175,6 +175,56 @@ if ! grep -Fq 'already installed: fixture-go' <<< "$output" || [[ -s "$fixture/i
   exit 1
 fi
 ok "installed Go executable outside PATH is not reinstalled"
+
+# #724: a symlink in the Go bin dir to an executable file counts as installed,
+# so --apply never replaces a version put there by hand. A link whose target
+# is missing is not counted (go install is called for it when it may install).
+mv "$fixture/gobin/fixture-go" "$fixture/linked-fixture-go"
+ln -s "$fixture/linked-fixture-go" "$fixture/gobin/fixture-go"
+: > "$fixture/installs"
+expect_ok "installer --apply with fixture-go linked into GOBIN" "$installer" --apply
+if ! grep -Fq 'already installed: fixture-go' <<< "$output" || [[ -s "$fixture/installs" ]] \
+  || [[ ! -L "$fixture/gobin/fixture-go" ]]; then
+  printf '%s\n' "$output" >&2
+  fail "a GOBIN symlink to an executable file must count as installed and be left as it is"
+  exit 1
+fi
+rm "$fixture/gobin/fixture-go"
+ln -s "$fixture/missing-fixture-go" "$fixture/gobin/fixture-go"
+: > "$fixture/installs"
+expect_ok "installer --apply with a dangling fixture-go link in GOBIN" "$installer" --apply
+if ! grep -Fxq 'go install example.invalid/fixture/cli@latest' "$fixture/installs" \
+  || grep -Fq 'already installed: fixture-go' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "a dangling GOBIN symlink must not count as installed"
+  exit 1
+fi
+rm "$fixture/gobin/fixture-go"
+mv "$fixture/linked-fixture-go" "$fixture/gobin/fixture-go"
+: > "$fixture/installs"
+ok "a GOBIN symlink to an executable counts as installed; a dangling one does not"
+
+# #724 review: find -L can list a path as a regular file that bash's test
+# then cannot stat (a link chain past the resolution limit, which differs
+# between find and the shell). Such a name is not dropped as "not
+# installed": the Go inventory is unknown and nothing is planned. A fake
+# find stands in for that (it lists a path that is not there).
+mv "$fixture/bin/find" "$fixture/bin/real-find"
+printf '#!/bin/sh\nfor last; do :; done\nprintf "%%s\\n" "$INVENTORY_TEST_ROOT/gobin/fixture-go-unseen"\nexit 0\n' > "$fixture/bin/find"
+chmod +x "$fixture/bin/find"
+: > "$fixture/installs"
+if output="$(run_fixture "$installer" --apply 2>&1)" || [[ -s "$fixture/installs" ]] \
+  || ! grep -Fq 'go_install inventory unavailable' <<< "$output"; then
+  rm -f "$fixture/bin/find"
+  mv "$fixture/bin/real-find" "$fixture/bin/find"
+  printf '%s\n' "$output" >&2
+  fail "a path find lists as a regular file that cannot be checked must leave the Go inventory unknown"
+  exit 1
+fi
+rm -f "$fixture/bin/find"
+mv "$fixture/bin/real-find" "$fixture/bin/find"
+: > "$fixture/installs"
+ok "a path find lists that bash cannot check leaves the Go inventory unknown; nothing is installed"
 cp "$fixture/gobin/fixture-go" "$fixture/gopath/bin/fixture-go"
 INVENTORY_TEST_GO_STATE=gopath expect_ok "installer --apply with fixture-go in GOPATH/bin" "$installer" --apply
 if ! grep -Fq 'already installed: fixture-go' <<< "$output" || [[ -s "$fixture/installs" ]]; then
@@ -429,3 +479,79 @@ if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 1 failed' <<< "$output" \
   exit 1
 fi
 ok "an entry with a mistyped track_only is refused (exit 1) and never planned or installed; the others install"
+
+# #724: an explicit empty string or null in track_only was read as "not
+# track-only" (the yq default covers only an absent key), so validate-policy
+# accepted it and the installer installed the entry. Both are refused now,
+# like the typo above; an absent track_only still means false.
+cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
+  - {name: fixture-empty-track, source: brew_formula, track_only: ""}
+  - {name: fixture-null-track, source: brew_formula, track_only: null}
+YAML
+for mode in dry-run apply; do
+  args=("$installer")
+  [[ "$mode" = apply ]] && args+=(--apply)
+  : > "$fixture/installs"
+  if output="$(INVENTORY_TEST_STATE=empty run_fixture "${args[@]}" 2>&1)"; then
+    empty_exit=0
+  else
+    empty_exit=$?
+  fi
+  if [[ "$empty_exit" -ne 1 ]] \
+    || ! grep -Fxq "[warn] skip fixture-empty-track: track_only must be true or false, not ''; refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-null-track: track_only must be true or false, not 'null'; refusing to install (run validate-policy)" <<< "$output" \
+    || grep -Fq 'install: fixture-empty-track' <<< "$output" || grep -Fq 'install: fixture-null-track' <<< "$output" \
+    || grep -Fq 'fixture-empty-track' "$fixture/installs" || grep -Fq 'fixture-null-track' "$fixture/installs"; then
+    printf '%s\n' "$output" >&2
+    fail "an entry whose track_only is an empty string or null must be refused, never planned or installed ($mode)"
+    exit 1
+  fi
+done
+if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 3 failed' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "the other entries must still install next to the refused empty and null track_only"
+  exit 1
+fi
+ok "an entry with an empty or null track_only is refused (exit 1) and never planned or installed"
+
+# #724 review: yq resolves a merge key (<<) differently by version and flag
+# (whether the entry's own keys or the merged ones win), so a catalog that
+# uses one anywhere cannot be trusted for track_only: every entry is refused
+# (counted failed, never planned or installed), the one that sits on the
+# anchor and has no merge key too.
+cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
+  - &fixture-tracked-base {name: fixture-tracked-base, source: brew_formula, track_only: true}
+  - {<<: *fixture-tracked-base, name: fixture-merge-tracked}
+YAML
+merge_entries="$(grep -c '^  - ' "$fixture/repo/.chezmoidata/packages.yaml")"
+for mode in dry-run apply; do
+  args=("$installer")
+  [[ "$mode" = apply ]] && args+=(--apply)
+  : > "$fixture/installs"
+  if output="$(INVENTORY_TEST_STATE=empty run_fixture "${args[@]}" 2>&1)"; then
+    merge_exit=0
+  else
+    merge_exit=$?
+  fi
+  if [[ "$merge_exit" -ne 1 ]] \
+    || ! grep -Fxq "[warn] skip fixture-merge-tracked: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-formula: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)" <<< "$output" \
+    || [[ "$(grep -c 'the catalog uses YAML anchors, aliases or merge keys' <<< "$output")" -ne "$merge_entries" ]] \
+    || grep -Fq 'install: ' <<< "$output" || [[ -s "$fixture/installs" ]]; then
+    printf 'exit %s, entries %s\n%s\n' "$merge_exit" "$merge_entries" "$output" >&2
+    fail "a catalog with a merge key must refuse every entry, never planning or installing one ($mode)"
+    exit 1
+  fi
+done
+ok "a catalog with a merge key refuses every entry (exit 1); nothing is planned or installed"
+# doctor's catalog drift reads the same rows: with the catalog refused it warns
+# and judges no entry (a track-only one would read as "not installed").
+INVENTORY_TEST_STATE=empty expect_ok "catalog drift with a merge key in the catalog" bash -c \
+  'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+if ! grep -Fq 'catalog uses YAML anchors, aliases or merge keys (<<); skipping drift (run validate-policy)' <<< "$output" \
+  || grep -Eq 'not installed:|undeclared:|no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "catalog drift must warn and judge no entry when the catalog uses a merge key"
+  exit 1
+fi
+ok "catalog drift warns and judges no entry when the catalog uses a merge key (exit 0)"

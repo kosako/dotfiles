@@ -2109,19 +2109,46 @@ known_package_sources() {
 # package identifier. Read it back with IFS='|'. Drift matching uses the
 # canonical id (pkg, defaulting to name) per source. This reads the data
 # file, not user input, so values are not passed through strenv.
+# track_only is "false" only when the key is absent: an explicit empty string
+# or null prints as "" or "null" so that validation refuses it (#724). The
+# // default alone would also turn null into false and leave "" as it is.
+#
+# The catalog uses no YAML anchors, aliases or merge keys (<<): yq resolves a
+# merge key differently by version and flag (whether an entry's own keys or
+# the merged ones win), so track_only could not be trusted, and each new way
+# of writing one (through an alias, a custom tag, a complex key, a quoted or
+# !!merge-tagged "<<", an alias that expands to "<<") slipped past a check
+# for the one before (Codex review, PR #726). When the file has any of them,
+# every row's track_only field is "merge-key", which validate-policy and the
+# installer refuse. ... walks map keys too; an alias node has an empty tag
+# (the alias operator is no help: it returns a scalar's value), an anchored
+# node a non-empty anchor. The merge-key syntax is also looked for as text.
+# A count that cannot be read stops the read: fail closed. The field is
+# picked by index, not with if / else (a yq older than 4.54.1 must read it
+# too) nor with a literal after select (yq emits the literal even when
+# select yields nothing).
 catalog_packages() {
-  yq '.packages[]? | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ((.track_only // false) | tostring)] | join("|")' "$PACKAGES_FILE"
+  local refs anywhere=0
+  refs="$(yq '[... | select(tag == "" or anchor != "" or tag == "!!merge" or (tag == "!!str" and . == "<<") or has("<<"))] | length' "$PACKAGES_FILE")" || return 1
+  [[ "$refs" =~ ^[0-9]+$ ]] || return 1
+  [[ "$refs" -eq 0 ]] || anywhere=1
+  if LC_ALL=C grep -Eq '(^|[[:space:]{,?])<<[[:space:]]*:' "$PACKAGES_FILE" 2>/dev/null; then
+    anywhere=1
+  fi
+  REFS_ANYWHERE="$anywhere" yq 'explode(.) | .packages[]?
+    | ([(select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
+    | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ([$t, "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as
-# catalog_packages prints it, is one validate-policy accepts: true or false
-# (empty when the entry gives an empty string). validate-policy and the
+# catalog_packages prints it, is one validate-policy accepts: true or false.
+# An explicit empty string or null is refused (#724). validate-policy and the
 # installer share it (#577): the installer re-checks the catalog it reads, as
 # it does the profile (#357), so a mistyped value in an uncommitted edit is
 # never read as "install".
 catalog_track_only_valid() {
   case "$1" in
-    true | false | "") return 0 ;;
+    true | false) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -2216,7 +2243,7 @@ go_bin_dir() {
 # Capture the WHOLE list before matching: `probe | grep -q` can lose an
 # installed entry to SIGPIPE under pipefail (#143).
 installed_inventory() {
-  local source="$1" inventory dir query_status
+  local source="$1" inventory dir query_status names name
   case "$source" in
     brew_formula) brew list --formula -1 2>/dev/null ;;
     brew_leaves) brew leaves 2>/dev/null ;;
@@ -2240,7 +2267,25 @@ installed_inventory() {
         return 0
       fi
       [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || return 1
-      find -H "$dir" -maxdepth 1 -type f -perm -u+x -exec basename {} \; 2>/dev/null ;;
+      # -L tests what an entry points to: a symlink to an executable file
+      # counts as installed, so --apply never replaces a version put there
+      # by hand (#724). A dangling link is not counted; a link find cannot
+      # follow (a loop) fails the query, which leaves the inventory unknown.
+      # Executable means by the user running this (-x), not the owner's bit
+      # (-perm -u+x read another owner's 0500 file as installed).
+      # -print, not -exec basename: BSD find does not fail when the exec
+      # does, so a basename that could not run would read as an empty
+      # inventory (Codex review, PR #726).
+      names="$(find -L "$dir" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1
+      while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        # find called it a regular file: a test that cannot say so now (a
+        # link chain past the resolution limit, a race) leaves the inventory
+        # unknown instead of dropping the name (Codex review, PR #726).
+        [[ -f "$name" ]] || return 1
+        [[ -x "$name" ]] && printf '%s\n' "${name##*/}"
+      done <<< "$names"
+      return 0 ;;
     mas)
       inventory="$(mas list 2>/dev/null)" || return 1
       printf '%s\n' "$inventory" | LC_ALL=C awk '{print $1}' 2>/dev/null ;;
@@ -2261,6 +2306,14 @@ report_catalog_drift() {
   local rows
   if ! rows="$(catalog_packages)" || [[ -z "$rows" ]]; then
     warn "could not read catalog packages; skipping drift"
+    return 0
+  fi
+  # A catalog with YAML anchors, aliases or merge keys marks every row
+  # "merge-key" (catalog_packages): its track_only cannot be trusted, so no
+  # entry is judged against the inventories (a track-only one would read as
+  # "not installed"). validate-policy refuses such a catalog (#724).
+  if LC_ALL=C awk -F'|' '$5 == "merge-key" { found = 1 } END { exit !found }' <<< "$rows"; then
+    warn "catalog uses YAML anchors, aliases or merge keys (<<); skipping drift (run validate-policy)"
     return 0
   fi
 

@@ -372,6 +372,24 @@ run_ok "failed requires enumeration cannot activate runtime" \
     ! module_active_for_profile personal runtime
   '
 
+# --all reads the profile list before validating any profile: a yq that
+# prints one profile and then fails must stop the run, not validate only
+# the profiles printed so far and pass (#718).
+make_fixture
+cat >> "$fixture/scripts/lib-policy.sh" <<'SH'
+yq() {
+  case "$*" in
+    *'.profiles // {} | keys | .[]'*)
+      printf 'personal\n'
+      return 1
+      ;;
+  esac
+  command yq "$@"
+}
+SH
+run_fail_contains "--all rejects failed profile enumeration with partial output" \
+  "cannot enumerate profiles from" "$fixture/scripts/validate-policy.sh" --all
+
 make_fixture
 insert_once "$fixture/.chezmoidata/modules.yaml" "      enableRuntimeManagement: true" "      notACapability: true"
 run_fail_contains \
@@ -952,6 +970,67 @@ replace_once "$fixture/.chezmoidata/packages.yaml" \
 run_fail_contains \
   "rejects invalid track_only value" \
   "package track_only must be true or false: chezmoi: tru" \
+  "$fixture/scripts/validate-policy.sh" personal
+
+# An explicit empty string or null is not "absent" (#724): only a missing key
+# means false.
+for bad in '""' 'null'; do
+  make_fixture
+  replace_once "$fixture/.chezmoidata/packages.yaml" \
+    "  - { name: chezmoi, source: brew_formula }" \
+    "  - { name: chezmoi, source: brew_formula, track_only: $bad }"
+  run_fail_contains \
+    "rejects explicit track_only: $bad" \
+    "package track_only must be true or false: chezmoi:" \
+    "$fixture/scripts/validate-policy.sh" personal
+done
+
+# The catalog uses no YAML anchors, aliases or merge keys (#724 review): yq
+# resolves a merge key differently by version and flag, and each new way of
+# writing one slipped past a check for the one before. Any of them anywhere
+# marks every entry "merge-key", which validate-policy and the installer
+# refuse. Read straight from catalog_packages; a catalog without them reads
+# as written.
+make_fixture
+printf '%s\n' 'packages:' '  - {name: tracked, source: brew_formula, track_only: true}' '  - {name: plain, source: brew_formula}' \
+  > "$fixture/plain-packages.yaml"
+ref_cases="alias anchor-only entry-first inline alias-merge tagged complex complex-quoted complex-plain-quoted complex-lines alias-key"
+for ref_case in $ref_cases; do
+  case "$ref_case" in
+    alias) printf '%s\n' 'presets:' '  t: &t {name: m, source: brew_formula, track_only: true}' 'packages:' '  - *t' '  - {name: plain, source: brew_formula}' ;;
+    anchor-only) printf '%s\n' 'packages:' '  - &t {name: m, source: brew_formula, track_only: true}' '  - {name: plain, source: brew_formula}' ;;
+    entry-first) printf '%s\n' 'defaults: &d {track_only: false}' 'packages:' '  - {name: m, source: brew_formula, track_only: null, <<: *d}' '  - {name: plain, source: brew_formula}' ;;
+    inline) printf '%s\n' 'packages:' '  - {name: m, source: brew_formula, <<: {track_only: true}}' '  - {name: plain, source: brew_formula}' ;;
+    alias-merge) printf '%s\n' 'd: &d {track_only: false}' 'p: &p {name: m, source: brew_formula, track_only: null, <<: *d}' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    tagged) printf '%s\n' 'd: &d {track_only: false}' 'p: &p !pkg {name: m, source: brew_formula, track_only: null, <<: *d}' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    complex) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, <<: *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    complex-quoted) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, !!merge "<<": *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    complex-plain-quoted) printf '%s\n' 'd: &d {track_only: false}' '? &p {name: m, source: brew_formula, track_only: null, "<<": *d}' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    complex-lines) printf '%s\n' 'd: &d {track_only: false}' '? &p' '  name: m' '  source: brew_formula' '  track_only: null' '  ? <<' '  : *d' ': value' 'packages:' '  - *p' '  - {name: plain, source: brew_formula}' ;;
+    alias-key) printf '%s\n' 'key: &k "<<"' 'd: &d {track_only: true}' 'packages:' '  - {name: m, source: brew_formula, *k : *d}' '  - {name: plain, source: brew_formula}' ;;
+  esac > "$fixture/ref-$ref_case.yaml"
+done
+run_ok "a catalog with any YAML anchor, alias or merge key marks every entry; one without reads as written" \
+  env FIXTURE_LIB="$fixture/scripts/lib-policy.sh" FIXTURE_DIR="$fixture" REF_CASES="$ref_cases" bash -c '
+    source "$FIXTURE_LIB"
+    PACKAGES_FILE="$FIXTURE_DIR/plain-packages.yaml"
+    rows="$(catalog_packages 2>/dev/null)"
+    grep -Fxq "tracked|brew_formula|||true" <<< "$rows" \
+      && grep -Fxq "plain|brew_formula|||false" <<< "$rows" || exit 1
+    for ref_case in $REF_CASES; do
+      PACKAGES_FILE="$FIXTURE_DIR/ref-$ref_case.yaml"
+      rows="$(catalog_packages 2>/dev/null)"
+      grep -Fxq "m|brew_formula|||merge-key" <<< "$rows" \
+        && grep -Fxq "plain|brew_formula|||merge-key" <<< "$rows" || { echo "case $ref_case: $rows"; exit 1; }
+    done
+  '
+make_fixture
+replace_once "$fixture/.chezmoidata/packages.yaml" \
+  "  - { name: chezmoi, source: brew_formula }" \
+  "  - { name: chezmoi, source: brew_formula, <<: { track_only: true } }"
+run_fail_contains \
+  "rejects a package catalog with a merge key" \
+  "package catalog must not use YAML anchors, aliases or merge keys (<<): chezmoi" \
   "$fixture/scripts/validate-policy.sh" personal
 
 make_fixture

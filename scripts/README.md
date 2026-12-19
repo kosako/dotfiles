@@ -581,7 +581,7 @@ case(#438)から最後まで)に分かれる(#694)。CI の bash32 job は other
   `modules:` の空の要素、空の profile 名(`--list-profiles` も)、空の capability 名、profile の `capabilities:` の空の key、
   enum の `values:` の空の値、`requires:` の空の key(`"": "npmHardeningMode enforce"` と `"": ""`)を拒否すること。
   `yaml_read_safe_entries` は単独でも空の key を拒否すること。
-- software catalog(#53): unknown source / go_install の pkg 欠落 / name 重複 / track_only 不正 / 空 catalog を拒否。
+- software catalog(#53): unknown source / go_install の pkg 欠落 / name 重複 / track_only 不正(空と null を含む) / anchor・別名・マージ / 空 catalog を拒否(#724)。
 - backup-paths(#60 / #246): 絶対 path / `..` / glob / unknown type / 重複 / 空 entry / 空 catalog に加え、
   共有 parser の構造検査として category の `|`・path 内の改行・非 string の type・list の代わりの scalar
   (`backup_paths: false`)を拒否。
@@ -1015,7 +1015,7 @@ manager が PATH に無ければ skip + warn(runtime は mise の領分)。
 計画し、manager を一切呼ばないこと(呼び出しを記録する fake manager を PATH に前置。gate を通る entry が
 0 件なら fail)を確認する。installer の run には空の fixture HOME を渡し、実 home の設定を読ませない。
 
-`test-inventory.sh` はこの test から実行する inventory 回帰検証で、単独でも実行できる。fake manager だけを PATH に置き、Go toolchain 自動取得の抑止、GOBIN / GOPATH の PATH 外 executable の再 install 防止、PATH 上にだけある Go の copy は導入済みとみなさず Go の bin dir に入れること(#305)、inventory の取得・解析失敗時に install しないこと、doctor の INCOMPLETE / exit 0 と成功 source の検査継続、track-only / manual entry の skip、manager 不在 source の skip + warn、install 失敗の集計と exit 1(#333)を確認する。成功するはずの run が非 0 で終わったときは、その出力と step 名・exit code を出して止まり、`test-install-packages.sh` も fail の行を出す。実 manager・実 install・実 home は使わない。
+`test-inventory.sh` はこの test から実行する inventory 回帰検証で、単独でも実行できる。fake manager だけを PATH に置き、Go toolchain 自動取得の抑止、GOBIN / GOPATH の PATH 外 executable の再 install 防止、PATH 上にだけある Go の copy は導入済みとみなさず Go の bin dir に入れること(#305)、Go の bin dir の中の実行できる file への symlink は導入済みとし、指す先の無い symlink は導入済みに数えないこと(#724)、inventory の取得・解析失敗時に install しないこと、doctor の INCOMPLETE / exit 0 と成功 source の検査継続、track-only / manual entry の skip、`track_only` の typo・空の文字列・null を拒み、anchor・別名・マージ (`<<`) を使う catalog ではすべての entry を拒み、doctor の drift も判定を飛ばすこと(#577 / #724)、manager 不在 source の skip + warn、install 失敗の集計と exit 1(#333)を確認する。成功するはずの run が非 0 で終わったときは、その出力と step 名・exit code を出して止まり、`test-install-packages.sh` も fail の行を出す。実 manager・実 install・実 home は使わない。
 
 ## streamdeck-heal-build.sh
 
