@@ -1051,7 +1051,7 @@ environmentKind が禁じる capability を true にした profile も、その�
   を staging に当てる。不合格なら `--out` も `.partial` も書かず marker も更新せず exit 非 0、#224)
   → 確認 → `tar | age -r recipient` を pipe(平文 tar をディスクに残さない)→ `--out` へ書き出し(`--out` は file の
   path。既存の directory(directory への symlink を含む)は書き込みの前に拒否し、mv の後にも regular file であることを
-  確かめる、#298)→
+  確かめる、#298。marker と同じ file も staging の前に拒否する、#717)→
   marker(`~/.local/state/dotfiles/private-backup.json`、最終成功時刻 / archive basename / 件数 /
   `capture_incomplete` のみ。#242)更新。捕捉 0 件(補足リストだけも含む)は空アーカイブを書かず fail。
 - **verify**: `--identity` / `--identity-command`(op seam)で 0700 temp に**復号**し、
@@ -1129,6 +1129,12 @@ gate profile を与える・throwaway age 鍵)。実 home には触れない。`
 - restore が復元先と退避先に新しく作る親 directory が 0700 であること(#295)。
 - `--out` は file の path で、既存の directory と directory への symlink を書き込みの前に拒否し、引数の検査の後に
   directory が現れる競合(fake の `mv`)でも成功を表示しないこと。既存の regular file は上書きできること(#298)。
+- `--out` が marker と同じ file (同じ path、`..` を含む書き方、相対 path と継承した `CDPATH`、大文字小文字だけが違う名前、marker への
+  symlink) なら、staging の前 (mktemp の前) に exit 2 で拒否し、marker を残すこと。marker がまだ無い home でも同じで、dir の無い home の
+  絶対 path・相対 path・大文字小文字だけが違う dir の名前、dir だけがある home の `CDPATH`・大文字小文字・Kelvin の記号 (U+212A)・`PERL_UNICODE=A` の下の U+017F、cd -P が入れない親を別の綴り
+  (symlink) で指す path を確かめる。
+  archive の rename の後に marker の path が archive を指すようになったときは、exit 1 で archive を残し、marker を更新せず、一時 file を
+  残さないこと(#717)。
 - restore が verify 不合格アーカイブ / 拒否 profile では復元を拒否すること(verify 不合格の `--apply` は exit 1 で、
   restore 先を変えない)。
 - group 書き込みの file(664)が backup → verify → restore で mode を保つこと(#141)。展開の `-p` や `cp -p` が

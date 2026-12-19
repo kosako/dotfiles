@@ -121,6 +121,154 @@ path_absence_confirmed() {
   absence_confirmed "$HOME/$1"
 }
 
+# physical_dir DIR — DIR as an absolute path with symlinks and ".." resolved
+# through its longest existing directory prefix (cd -P, CDPATH cleared); the
+# components below that prefix, which do not exist yet, follow as written
+# with "." and ".." folded. Printed with a trailing "/" so that a command
+# substitution keeps a name that ends in a newline. Only for comparing two
+# paths (#717); every step is parameter expansion, not dirname / basename.
+physical_dir() {
+  local dir="$1" head rest="" comp resolved
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
+  head="$dir"
+  while [[ ! -d "$head" ]]; do
+    comp="${head##*/}"
+    rest="$comp${rest:+/$rest}"
+    head="${head%/*}"
+    [[ -n "$head" ]] || head="/"
+  done
+  if ! resolved="$(CDPATH='' cd -P -- "$head" 2>/dev/null && pwd -P && printf x)"; then
+    printf '%s/' "${dir%/}"
+    return 0
+  fi
+  resolved="${resolved%x}"
+  resolved="${resolved%$'\n'}"
+  resolved="${resolved%/}"
+  while [[ -n "$rest" ]]; do
+    comp="${rest%%/*}"
+    if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+    case "$comp" in
+      "" | .) ;;
+      ..) resolved="${resolved%/*}" ;;
+      *) resolved="$resolved/$comp" ;;
+    esac
+  done
+  printf '%s/' "$resolved"
+}
+
+# lower_name NAME — NAME in ASCII lower case, with a trailing "_" so that a
+# command substitution keeps a trailing newline of NAME.
+lower_name() {
+  local lowered
+  lowered="$(printf '%s_' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  printf '%s' "$lowered"
+}
+
+# paths_fold_equal A B — whether paths A and B are equal when compared the
+# way a case-insensitive file system compares names (APFS, the macOS
+# default): Unicode case folding of the NFD form, so that the Kelvin sign
+# U+212A matches "k" (Codex review, PR #727). A path that is not valid UTF-8
+# is compared with ASCII case folding only. Without a working perl the
+# comparison falls back to ASCII case folding; the check before the marker
+# rename still keeps the archive then.
+paths_fold_equal() {
+  local rc=0
+  # perl's own environment could change how it reads the arguments: a
+  # PERL_UNICODE that decodes them already makes the decode below fail and
+  # fall back to ASCII (Codex review, PR #727), and PERL5OPT / PERL5LIB /
+  # PERLLIB (read when PERL5LIB is unset) could load other code. Clear them,
+  # and -C0 turns the decoding of @ARGV off.
+  env -u PERL_UNICODE -u PERL5OPT -u PERL5LIB -u PERLLIB perl -C0 -e '
+    use strict; use warnings; use feature "fc";
+    use Unicode::Normalize qw(NFD);
+    use Encode qw(decode);
+    sub key {
+      my $bytes = shift;
+      my $text = eval { decode("UTF-8", $bytes, Encode::FB_CROAK | Encode::LEAVE_SRC) };
+      return lc($bytes) unless defined $text;
+      return NFD(fc(NFD($text)));
+    }
+    exit(key($ARGV[0]) eq key($ARGV[1]) ? 0 : 1);
+  ' -- "$1" "$2" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) return 1 ;;
+  esac
+  [[ "$(lower_name "$1")" == "$(lower_name "$2")" ]]
+}
+
+# split_dir DIR — set split_head to the deepest existing directory on DIR's
+# path (DIR made absolute) and split_rest to the components below it, as
+# written. The two globals keep a name that ends in a newline intact.
+split_dir() {
+  local comp
+  split_head="$1"
+  [[ "$split_head" == /* ]] || split_head="$PWD/$split_head"
+  split_rest=""
+  while [[ ! -d "$split_head" ]]; do
+    comp="${split_head##*/}"
+    split_rest="$comp${split_rest:+/$split_rest}"
+    split_head="${split_head%/*}"
+    [[ -n "$split_head" ]] || split_head="/"
+  done
+}
+
+# fold_rest REST — REST with "." dropped and ".." folded into the component
+# before it (a ".." with nothing before it is kept), each component followed
+# by "/" (so a command substitution keeps a trailing newline of a name).
+fold_rest() {
+  local rest="$1" comp out=""
+  while [[ -n "$rest" ]]; do
+    comp="${rest%%/*}"
+    if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+    case "$comp" in
+      "" | .) ;;
+      ..)
+        if [[ -n "$out" && "$out" != ../ && "$out" != */../ ]]; then
+          out="${out%/}"
+          if [[ "$out" == */* ]]; then out="${out%/*}/"; else out=""; fi
+        else
+          out="$out../"
+        fi
+        ;;
+      *) out="$out$comp/" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# out_names_marker OUT — whether OUT is (or would create) the backup marker,
+# for the check before staging (#717). Equal when:
+# - the same file (-ef, also through a symlink);
+# - the same path once both directories are resolved as physical_dir does,
+#   the whole paths compared the way a case-insensitive file system compares
+#   names (paths_fold_equal);
+# - or the deepest existing directories on both paths are the same (-ef: a
+#   path that cd -P does not rewrite, such as a firmlink) and the components
+#   below them, with the names, compare equal the same way.
+# On a case-sensitive file system that also refuses a path that differs only
+# by case, which is harmless: name the archive differently.
+out_names_marker() {
+  local out="$1" out_dir out_base marker_dir marker_base out_head out_rest
+  [[ "$out" -ef "$MARKER_FILE" ]] && return 0
+  if [[ "$out" == */* ]]; then
+    out_dir="${out%/*}"
+    out_base="${out##*/}"
+    [[ -n "$out_dir" ]] || out_dir="/"
+  else
+    out_dir="."
+    out_base="$out"
+  fi
+  marker_dir="${MARKER_FILE%/*}"
+  marker_base="${MARKER_FILE##*/}"
+  paths_fold_equal "$(physical_dir "$out_dir")$out_base" "$(physical_dir "$marker_dir")$marker_base" && return 0
+  split_dir "$out_dir"
+  out_head="$split_head" out_rest="$split_rest"
+  split_dir "$marker_dir"
+  [[ "$out_head" -ef "$split_head" ]] \
+    && paths_fold_equal "$(fold_rest "$out_rest")$out_base" "$(fold_rest "$split_rest")$marker_base"
+}
+
 # Whether a single tar member NAME is allowed in a private-backup archive.
 # Members carry a leading "./"; after stripping it (and any trailing "/"
 # on directory entries) only manifest.json, backup-paths.local, the files/
@@ -354,6 +502,16 @@ cmd_backup() {
   fi
   if [[ -d "$out" ]]; then
     fail "backup --out must be a file path, not an existing directory: $out"
+    return 2
+  fi
+  # The marker is renamed over its path after the archive is renamed over
+  # --out, so an --out that names the marker would end with the archive
+  # replaced by the record and exit 0 (#717). out_names_marker compares the
+  # same file, another spelling, a relative path, a not yet existing marker
+  # dir and a name that differs only by case. A check before the marker
+  # rename backs this up.
+  if out_names_marker "$out"; then
+    fail "backup --out must not be the backup marker: $out"
     return 2
   fi
 
@@ -712,6 +870,12 @@ cmd_backup() {
   fi
   ok "wrote encrypted archive: $out"
 
+  # Back up the check at the start (#717): if --out reached the marker's file
+  # some other way, keep the archive and leave the marker alone.
+  if [[ "$out" -ef "$MARKER_FILE" ]]; then
+    fail "backup --out is the backup marker; the archive stays at $out and the marker was not updated"
+    return 1
+  fi
   mv -f "$marker_tmp" "$MARKER_FILE"
   if [[ -d "$MARKER_FILE" ]]; then
     # It turned into a directory after the check above, and mv moved the

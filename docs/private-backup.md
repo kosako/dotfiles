@@ -89,6 +89,7 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
   次の語が `-` で始まると usage error(exit 2、`<option> needs a value`)にする(#330。`--out --yes` を
   `--yes` という file への書き出しとして受け取らない)。`-` で始まる path は `./-name` と書く。
 - backup の `--out` は file の path を指定し、既存の directory (directory への symlink を含む) は拒否する。
+- `--out` に marker (`~/.local/state/dotfiles/private-backup.json`) と同じ file を指定したときも、staging の前に拒否する (exit 2)。同じ file を指す symlink、`..` を含む別の書き方、相対 path、marker の directory がまだ無い home での同じ path も拒否する。path 全体を、大文字小文字を区別しない file system と同じ規則 (Unicode の大文字小文字の畳み込みと NFD の正規化。perl で行う) で比べる。APFS では `PRIVATE-BACKUP.JSON` や、`k` が Kelvin の記号 (U+212A) の名前も marker を開くため。区別する file system でも拒否するので、archive には別の名前を付ける。perl は、受け継いだ `PERL_UNICODE`・`PERL5OPT`・`PERL5LIB`・`PERLLIB` を外して走らせ、perl が無いときは ASCII の大文字小文字だけを比べる。在る一番深い directory が同じ (`-ef`。cd -P が書き換えない firmlink の path など) なら、その下のまだ無い要素と名前も同じ規則で比べる。marker の rename の直前にも同じ file かを確かめ、同じなら archive を残して marker を更新せず exit 1 にする (#717)。
 - recipient は flag か非コミットの `~/.config/dotfiles/private-backup.recipient` から取得。
   無ければ fail-closed(平文や宛先なしのアーカイブを作らない)。公開鍵は repo にコミットしない。
 - identity は `--identity PATH` か `--identity-command CMD`(= #51 の op seam、`op read op://...`
