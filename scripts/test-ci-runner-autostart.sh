@@ -76,10 +76,12 @@ w_pid=""
 known_pids=()
 cleanup() {
   local dir tries pid pattern
-  # TERM only a wrapper that is still this shell's child (w_pid is cleared
-  # when a case reaps it, and set here before the traps, so an inherited or
-  # stale value is never signalled).
-  if [[ -n "$w_pid" ]] && { pgrep -P "$$" 2>/dev/null || true; } | grep -Fxq -- "$w_pid"; then
+  # TERM only a wrapper that is still a running job of this shell (w_pid is
+  # cleared when a case reaps it, and set here before the traps, so an
+  # inherited or stale value is never signalled). jobs -p needs no pgrep, so
+  # the wrapper gets its TERM (and ends its fakes' group itself) even where
+  # pgrep cannot list processes (Codex review, PR #728).
+  if [[ -n "$w_pid" ]] && jobs -p 2>/dev/null | grep -Fxq -- "$w_pid"; then
     kill -TERM "$w_pid" 2>/dev/null || true
     for ((tries = 0; tries < 25; tries++)); do
       kill -0 "$w_pid" 2>/dev/null || break
@@ -139,14 +141,23 @@ while :; do
 done
 SH
 chmod +x "$orphan_root/stubborn"
+# From the start until both PIDs are known, an INT or TERM is held and sent
+# again right after: the detached pair is no descendant of the suite, so a
+# cleanup in that window could not find them where pgrep fails.
+orphan_held=""
+trap 'orphan_held=INT' INT
+trap 'orphan_held=TERM' TERM
 sh -c '"$1" "$2" "$3" & exit 0' sh "$orphan_root/stubborn" "$orphan_root/ready" "$orphan_sleep"
 for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
   [[ -e "$orphan_root/ready" && -s "$orphan_root/ready.pid" && -s "$orphan_root/ready.child" ]] && break
-  sleep 0.1
+  sleep 0.1 || true
 done
 orphan_pid="$(cat "$orphan_root/ready.pid" 2>/dev/null || true)"
 orphan_child="$(cat "$orphan_root/ready.child" 2>/dev/null || true)"
 known_pids+=("$orphan_pid" "$orphan_child")
+trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
+trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
+[[ -z "$orphan_held" ]] || kill "-$orphan_held" "$$"
 # pgrep_absent PATTERN — pgrep found no match (exit 1), not that it failed.
 pgrep_absent() {
   local rc=0
@@ -165,9 +176,17 @@ if orphan_pattern="$(ere_escape "$orphan_root/stubborn")" \
       CLEANUP_DEF="$(declare -f ere_escape cleanup)" bash -c '
         source "$LIB"; source "$TESTLIB"; eval "$CLEANUP_DEF"
         tmp_roots=("$ROOT"); w_pid=""; known_pids=(); cleanup' \
-    && ! kill -0 "$orphan_pid" 2>/dev/null && ! kill -0 "$orphan_child" 2>/dev/null \
-    && pgrep_absent "$orphan_pattern" && pgrep_absent "$orphan_sleep_pattern" && [[ ! -e "$orphan_root" ]]; then
-    orphan_ok=1
+    && [[ ! -e "$orphan_root" ]]; then
+    # A KILLed process is a zombie until it is reaped, and kill -0 still
+    # finds a zombie: give that a moment (as check_suite_interrupt does).
+    for ((orphan_try = 0; orphan_try < 50; orphan_try++)); do
+      if ! kill -0 "$orphan_pid" 2>/dev/null && ! kill -0 "$orphan_child" 2>/dev/null \
+        && pgrep_absent "$orphan_pattern" && pgrep_absent "$orphan_sleep_pattern"; then
+        orphan_ok=1
+        break
+      fi
+      sleep 0.1 || true
+    done
   fi
 fi
 if [[ "$orphan_ok" -eq 1 ]]; then
@@ -430,11 +449,20 @@ w_watch() {
   w_pid=""
 }
 # w_leftovers — KILL what is left of the fakes; 0 when nothing was left.
+# A pattern that could not be built, or a pkill that failed (exit 2 or more),
+# counts as "something may be left": the check could not be made (Codex
+# review, PR #728).
 w_leftovers() {
-  local left=0 pattern
-  pattern="$(ere_escape "$w_bin/colima")" && pkill -KILL -f "$pattern" 2>/dev/null && left=1
-  pattern="$(ere_escape "$w_bin/linger")" && pkill -KILL -f "$pattern" 2>/dev/null && left=1
-  pattern="$(ere_escape "$w_bin/stubborn")" && pkill -KILL -f "$pattern" 2>/dev/null && left=1
+  local left=0 pattern name rc
+  for name in colima linger stubborn; do
+    if ! pattern="$(ere_escape "$w_bin/$name")"; then
+      left=1
+      continue
+    fi
+    rc=0
+    pkill -KILL -f "$pattern" 2>/dev/null || rc=$?
+    [[ "$rc" -eq 1 ]] || left=1
+  done
   return "$left"
 }
 # w_calls_are LINE... — the fake colima saw exactly these calls, in order.
