@@ -2147,7 +2147,7 @@ cv_running="[ok] CI runner VM: profile ci is running"
 cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
 cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
 cv_dns_ok="[ok] CI runner VM: the VM resolves github.com"
-cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed")" "        \$ colima start --profile ci --save-config=false")
+cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed") $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
 cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
 # cv_calls_are LINE... — the call log holds exactly these lines, in order.
 cv_calls_are() {
@@ -2396,14 +2396,14 @@ cv_healthy
 printf 'hello\n' > "$cv_state/dns-out"
 cv_expect "an unexpected DNS answer -> not checked" -- \
   "[warn] CI runner VM DNS not checked: the check gave an unexpected answer" ! "$cv_dns_ok" "resolves no names"
-# CV-11e) with the autostart job loaded (or its state unknown), every restart
-#         action (shares, guard, DNS) takes the job down before the stop,
-#         applies the wrapper too, and brings the VM back through the job:
-#         launchd must not start the VM from the old file between the stop
-#         and the apply. A job a person took down for this login (the plist
-#         stays, launchctl print exits 113) stays down: the plain steps, and
-#         no launchctl step (PR #734). launchctl is a fake: the real one
-#         would answer for this host's own job.
+# CV-11e) with the autostart job loaded, every restart action (shares, guard,
+#         DNS) takes the job down before the stop and brings the VM back
+#         through the job: launchd must not start the VM from the old file
+#         between the stop and the apply. A job a person took down for this
+#         login (the plist stays, launchctl print exits 113) stays down: the
+#         plain steps, and no launchctl step. When the job's state cannot be
+#         read, the one step is to ask launchctl (PR #734). launchctl is a
+#         fake: the real one would answer for this host's own job.
 cv_domain="gui/$(id -u)"
 cv_plist="$cv_home/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
 cat > "$cv_fakebin/launchctl" <<SH
@@ -2417,38 +2417,41 @@ mkdir -p "${cv_plist%/*}"
 cv_note=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
 cv_loaded_steps="        \$ launchctl bootout $cv_domain/local.dotfiles.ci-runner
 ${cv_restart_steps[0]}
-${cv_restart_steps[1]} $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")
+${cv_restart_steps[1]}
         \$ launchctl bootstrap $cv_domain $(printf '%q' "$cv_plist")"
 cv_plain_steps="${cv_restart_steps[0]}
 ${cv_restart_steps[1]}
 ${cv_restart_steps[2]}"
+cv_unknown_note=" (the steps depend on whether the CI runner's autostart job is loaded, and that could not be read)"
+cv_unknown_steps="        \$ launchctl print $cv_domain/local.dotfiles.ci-runner   # loaded, or not (exit 113): then the steps for it in docs/ci-runner-vm.md"
 for cv_launchctl_rc in 0 5 113; do
   cv_healthy
   printf '%s\n%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'lima-1 on /a type virtiofs (rw)' > "$cv_state/mount-out"
   printf '1' > "$cv_state/nft-rc"
   printf 'none\n' > "$cv_state/dns-out"
   printf '%s' "$cv_launchctl_rc" > "$cv_state/launchctl-rc"
-  if [[ "$cv_launchctl_rc" == 113 ]]; then
-    cv_want_note=""
-    cv_want_steps="$cv_plain_steps"
-  else
-    cv_want_note="$cv_note"
-    cv_want_steps="$cv_loaded_steps"
-  fi
+  case "$cv_launchctl_rc" in
+    0) cv_want="bootout, stop, apply, bootstrap" cv_want_note="$cv_note" cv_want_steps="$cv_loaded_steps" ;;
+    113) cv_want="stop, apply, start; the job stays down" cv_want_note="" cv_want_steps="$cv_plain_steps" ;;
+    *) cv_want="ask launchctl first, no other step" cv_want_note="$cv_unknown_note" cv_want_steps="$cv_unknown_steps" ;;
+  esac
   cv_rc=0
   cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
   cv_auto=0
   for cv_reason in "CI runner VM shares 1 host directory" "CI runner VM unguarded: " "CI runner VM resolves no names: "; do
     # The action's line in the numbered summary and its steps after it.
-    cv_block="$(grep -E -A "$(grep -c . <<< "$cv_want_steps")" -- "^\[info\] [0-9]+\. $cv_reason" <<< "$cv_out")"
+    cv_block="$(awk -v reason="$cv_reason" '
+      /^        / { if (on) print; next }
+      { on = 0 }
+      /^\[info\] [0-9]+\. / { on = (index($0, ". " reason) > 0); if (on) print }' <<< "$cv_out")"
     cv_line="${cv_block%%$'\n'*}"
-    if [[ "${cv_block#*$'\n'}" == "$cv_want_steps" ]] \
-      && { [[ -n "$cv_want_note" && "$cv_line" == *"$cv_want_note" ]] || [[ -z "$cv_want_note" && "$cv_line" != *"$cv_note" ]]; }; then
+    if [[ "${cv_block#*$'\n'}" == "$cv_want_steps" && "$cv_line" == *"$cv_want_note" ]] \
+      && { [[ -n "$cv_want_note" ]] || [[ "$cv_line" != *"$cv_note" && "$cv_line" != *"$cv_unknown_note" ]]; }; then
       cv_auto=$((cv_auto + 1))
     fi
   done
   if [[ "$cv_rc" -eq 0 && "$cv_auto" -eq 3 ]]; then
-    ok "test passed: CI runner VM restart actions with the autostart's plist, launchctl print exit $cv_launchctl_rc -> $([[ -n "$cv_want_note" ]] && echo "bootout, stop, apply with the wrapper, bootstrap" || echo "stop, apply, start; the job stays down")"
+    ok "test passed: CI runner VM restart actions with the autostart's plist, launchctl print exit $cv_launchctl_rc -> $cv_want"
   else
     printf '%s\n' "${cv_out:-<no output>}" >&2
     fail "test failed: CI runner VM restart actions with the autostart's plist, launchctl print exit $cv_launchctl_rc -> expected on all three (got $cv_auto, exit $cv_rc): $cv_want_steps"

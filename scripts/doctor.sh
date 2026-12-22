@@ -4042,14 +4042,15 @@ ci_vm_table="dotfiles_ci_guard"
 # file's mounts (measured: a VM started from another share list keeps none
 # after a start from `mounts: null`) and runs the provision scripts again.
 # ci_vm_restart_action REASON — record REASON as an action with those steps.
-# While the autostart job is loaded (the next section) it goes down first and
-# brings the VM back (lima_vm_restart_steps), and the wrapper is applied with
-# the VM's file: launchd starts the wrapper again within a minute, which would
-# start the VM from the old file between the stop and the apply, serve may be
-# running a CI job, and the new file must not meet an old wrapper. A job a
-# person took down for this login (its plist stays; launchctl print exits
-# 113) stays down: the VM alone restarts. Any other answer counts as loaded
-# (Codex review, PR #734).
+# The autostart's wrapper is applied with the VM's file: the new file must
+# not meet an old wrapper, now or at the next login. While the autostart job
+# is loaded (the next section) it goes down first and brings the VM back
+# (lima_vm_restart_steps): launchd starts the wrapper again within a minute,
+# which would start the VM from the old file between the stop and the apply,
+# and serve may be running a CI job. A job a person took down for this login
+# (its plist stays; launchctl print exits 113) stays down: the VM alone
+# restarts. With any other answer neither is known to be right, so the step
+# is to ask launchctl (Codex review, PR #734).
 ci_autostart_label="local.dotfiles.ci-runner"
 ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
 ci_autostart_wrapper="$HOME/.config/dotfiles/ci-runner-autostart"
@@ -4057,15 +4058,23 @@ ci_vm_restart_action() {
   local reason="$1" domain plist="" targets step steps=()
   domain="gui/$(id -u)"
   targets="$(shell_quote_safe "$ci_vm_config")"
+  if module_active_for_profile "$profile" ci-runner-autostart; then
+    targets+=" $(shell_quote_safe "$ci_autostart_wrapper")"
+  fi
   if [[ -f "$ci_autostart_plist" ]]; then
     bounded_probe launchctl print "$domain/$ci_autostart_label"
-    if [[ "$probe_rc" != "113" ]]; then
-      plist="$ci_autostart_plist"
-      reason+=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
-      if module_active_for_profile "$profile" ci-runner-autostart; then
-        targets+=" $(shell_quote_safe "$ci_autostart_wrapper")"
-      fi
-    fi
+    case "$probe_rc" in
+      0)
+        plist="$ci_autostart_plist"
+        reason+=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
+        ;;
+      113) ;;
+      *)
+        action "$reason (the steps depend on whether the CI runner's autostart job is loaded, and that could not be read)" \
+          "\$ launchctl print $domain/$ci_autostart_label   # loaded, or not (exit 113): then the steps for it in docs/ci-runner-vm.md"
+        return 0
+        ;;
+    esac
   fi
   while IFS= read -r step; do
     steps+=("$step")

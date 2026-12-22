@@ -143,12 +143,21 @@ chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
 ```
 
-apply には wrapper も含める。片方だけが新しいと、wrapper が新しい設定を確かめないまま runner を起動しうるため。最後の bootstrap で
-wrapper が VM を起こし、守りと DNS を確かめてから runner を起動する。
+最後の bootstrap で wrapper が VM を起こし、守りと DNS を確かめてから runner を起動する。
 
 自動起動を使っていないとき、この login の間だけ job を止めてあるとき(plist は残る)は、job に触れずに VM だけを起動し直す。
-`colima stop --profile ci`、`chezmoi apply ~/.colima/ci/colima.yaml`、`colima start --profile ci --save-config=false` の順に行う。
-doctor の action も、job が登録されているかを `launchctl print` で見て、どちらかの手順を出す。
+
+```sh
+colima stop --profile ci
+chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+colima start --profile ci --save-config=false
+```
+
+どちらの手順でも、wrapper を一緒に apply する。設定だけが新しいと、今か次の login で、古い wrapper が新しい検査をしないまま runner を
+起動しうるため。
+
+job が登録されているかは `launchctl print gui/$(id -u)/local.dotfiles.ci-runner` で分かる(exit 113 なら登録されていない)。doctor の
+action も同じ command で見分けて、どちらかの手順を出す。読み取れなければ手順を決めず、この command を案内する。
 
 ## doctor
 
