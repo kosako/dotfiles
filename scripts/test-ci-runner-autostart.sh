@@ -14,8 +14,8 @@ set -euo pipefail
 # runner's `env ruby` stays /usr/bin/ruby), no GH_REPO / GH_HOST, (5) leave
 # ~/Library 0700 and the other agents in ~/Library/LaunchAgents untouched,
 # and (6) the wrapper starts serve only after the VM's file, the runner, the
-# start, the mount table, the default route and the guard's table check out,
-# with the same answers doctor's CI runner VM section reads (test-lib.sh).
+# start, the mount table, the default route, the guard's table and the VM's
+# DNS check out, with the same answers doctor's CI runner VM section reads (test-lib.sh).
 # Renders into throwaway destinations; never touches the real home, never
 # talks to launchd or Colima (colima and the runner are fakes).
 
@@ -387,6 +387,7 @@ case "\$*" in
   "ssh --profile ci -- mount") n=mount ;;
   "ssh --profile ci -- ip -4 route show default") n=route ;;
   "ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard") n=nft ;;
+  "ssh --profile ci -- sh -c "*) n=dns ;;
   *) exit 97 ;;
 esac
 # A hung read that, like colima (a Go program), shrugs off ALRM and TERM:
@@ -419,6 +420,7 @@ w_start_call='colima start --profile ci --save-config=false'
 w_mount_call='colima ssh --profile ci -- mount'
 w_route_call='colima ssh --profile ci -- ip -4 route show default'
 w_nft_call='colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard'
+w_dns_call="colima ssh --profile ci -- sh -c $ci_vm_dns_script"
 
 # w_healthy — a guarded VM, the same answers as doctor's CV-1 (test-lib.sh).
 w_healthy() {
@@ -429,6 +431,8 @@ w_healthy() {
   printf '0' > "$w_state/route-rc"
   printf '%s\n' "$ci_vm_nft_measured" > "$w_state/nft-out"
   printf '0' > "$w_state/nft-rc"
+  printf '%s\n' "$ci_vm_dns_healthy" > "$w_state/dns-out"
+  printf '0' > "$w_state/dns-rc"
   : > "$w_state/calls"
   rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger" "$w_state/mount-stubborn"
 }
@@ -497,17 +501,18 @@ w_refuses() {
   fi
 }
 
-# 6a) A guarded VM -> start, the three reads in order, then exec serve.
+# 6a) A guarded VM that resolves names -> start, the four reads in order,
+#     then exec serve.
 w_healthy
 w_rc=0
 w_run || w_rc=$?
 if [[ "$w_rc" -eq 0 && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" ]] \
-  && w_calls_are "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" \
+  && w_calls_are "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call" \
   && grep -Fq "starting personal-ci-runner serve" "$w_log"; then
-  ok "test passed: wrapper on a guarded VM -> colima start, the three reads, then exec personal-ci-runner serve"
+  ok "test passed: wrapper on a guarded VM -> colima start, the four reads, then exec personal-ci-runner serve"
 else
   printf 'rc=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
-  fail "test failed: wrapper on a guarded VM must start the VM, read it three times and exec serve"
+  fail "test failed: wrapper on a guarded VM must start the VM, read it four times and exec serve"
   status=1
 fi
 # 6b) The guard's table as the managed provision script writes it -> serve.
@@ -566,6 +571,23 @@ w_refuses "with another rule in the guard's table" "not starting serve: the guar
 w_healthy
 printf '%s\n' 'default via 192.168.5.9 dev eth0 proto dhcp' > "$w_state/route-out"
 w_refuses "when the table drops another address than the gateway" "not starting serve: the guard's nftables table is not the one the managed file writes" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call"
+# 6l2) The VM resolves no name, or only its own (#710) -> no serve, and the
+#      log says which side is down.
+w_healthy
+printf 'none\n' > "$w_state/dns-out"
+w_refuses "when the VM resolves no names" "not starting serve: the VM resolves no names" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call"
+w_healthy
+printf 'colima.internal\n' > "$w_state/dns-out"
+w_refuses "when only the VM's own name resolves" "not starting serve: the VM's DNS server answers but github.com does not resolve" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call"
+# 6l3) The DNS check itself failing or answering something else -> no serve,
+#      and the log does not claim the DNS is down.
+w_healthy
+printf '1' > "$w_state/dns-rc"
+: > "$w_state/dns-out"
+w_refuses "when the DNS check cannot be run" "not starting serve: the VM's DNS could not be read (exit 1)" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call"
+w_healthy
+printf 'hello\n' > "$w_state/dns-out"
+w_refuses "with an unexpected DNS answer" "not starting serve: the VM's DNS check gave an unexpected answer" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call"
 # 6x) The answers doctor must judge the same way (#721, test-lib.sh's
 #     ci_vm_case table; test-doctor.sh CV-14 runs doctor on every entry):
 #     pass -> exit 0 and serve; refuse -> exit 1 and no serve.
@@ -574,6 +596,7 @@ for w_i in "${!ci_vm_case_labels[@]}"; do
   printf '%s\n' "${ci_vm_case_mounts[$w_i]}" > "$w_state/mount-out"
   printf '%s\n' "${ci_vm_case_routes[$w_i]}" > "$w_state/route-out"
   printf '%s\n' "${ci_vm_case_nfts[$w_i]}" > "$w_state/nft-out"
+  printf '%s\n' "${ci_vm_case_dns[$w_i]}" > "$w_state/dns-out"
   w_rc=0
   w_run || w_rc=$?
   if [[ "$w_rc" -eq 0 && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" ]]; then

@@ -518,9 +518,10 @@ agent-tools の `personal-ci-runner`(agent-tools#803)が private の repo の CI
 - file が守る性質: host の directory を共有しない(`mounts: null`。`[]` は `$HOME` を書き込み可で共有する)、docker の context を
   切り替えない、VM の port を host に転送しない、`~/.ssh/config` を書き換えない。provision の script が、起動のたびに専用の
   nftables の table で、container から host の gateway(lima が host の loopback につなぐ address)への転送と、IPv6 の転送を落とす。
+  もう 1 つの provision の script が、起動のたびに VM の DNS を今の IP に合わせる(#710)。
   Colima 0.10.3 が書く key をすべて書く(書かない key は既定になる)。`test-ci-runner-vm.sh` が pin する。
-- **doctor**: file の presence。file があるときは、profile の状態と、動いている VM の host の共有と規則を読むだけで確かめる
-  (provision の script が失敗しても VM は起動するため)。答えが取れないときは「未確認」と書き、ok にはしない。**preflight**:
+- **doctor**: file の presence。file があるときは、profile の状態と、動いている VM の host の共有と規則、名前を引けるかを読むだけで
+  確かめる(provision の script が失敗しても VM は起動するため)。答えが取れないときは「未確認」と書き、ok にはしない。**preflight**:
   既存 file の置換 warn(中身は読まない)。
 - 塞ぐのは host の gateway だけ。LAN の機器や host の全 interface の service には届きうる。初回の手順・実測・限界は
   [ci-runner-vm](ci-runner-vm.md)。
@@ -528,15 +529,15 @@ agent-tools の `personal-ci-runner`(agent-tools#803)が private の repo の CI
 ## CI の runner の自動起動(`ci-runner-autostart` module、#656 の後半)
 
 login のときに、launchd の user agent(`~/Library/LaunchAgents/local.dotfiles.ci-runner.plist`)が managed の wrapper
-(`~/.config/dotfiles/ci-runner-autostart`)を起動し、wrapper が VM `ci` を起こして守りを確かめてから、agent-tools の
+(`~/.config/dotfiles/ci-runner-autostart`)を起動し、wrapper が VM `ci` を起こして守りと DNS を確かめてから、agent-tools の
 `personal-ci-runner serve` に exec する。
 
 - **module 列挙だけで gate**(capability 無し)。personal のみ列挙する。apply は 2 つの file を置くだけで `launchctl` を呼ばないが、
   `~/Library/LaunchAgents` の plist は次の login から launchd が読む。列挙が自動起動の導入にあたるので、入れる PR は人の承認を
   取ってから merge する(agent-tools#803 の「人の操作」)。
 - wrapper は ci-runner-vm の file が無ければ起動しない(無い start は Colima の既定で `$HOME` を共有する VM を作る)。起動の後に
-  doctor の「CI runner VM」と同じ 3 つの読み取りで、host の共有が無く規則がかかっていることを確かめ、確かめられなければ `serve` を
-  起こさない(provision の script が失敗しても start は成功で終わるため)。
+  doctor の「CI runner VM」と同じ 4 つの読み取りで、host の共有が無く、規則がかかり、VM の中から名前を引けることを確かめ、
+  確かめられなければ `serve` を起こさない(provision の script が失敗しても start は成功で終わるため)。
 - plist に home の path を書かない(launchd が渡す `HOME` で組む)。PATH は system の dir を Homebrew の前に置き、`GH_REPO`・
   `GH_HOST` を渡さない。`ExitTimeOut` と `AbandonProcessGroup` は試し用の job で測って決めた。`~/Library` の 0700 を保つため、
   source の directory は `private_` にする。

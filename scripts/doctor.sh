@@ -4026,7 +4026,8 @@ section "CI runner VM (report-only)"
 # profile's state (`colima list --json`) and, for a running VM, its host
 # shares (`colima ssh --profile ci -- mount`), its default route and the
 # guard's nftables table (`... ip -4 route show default`, `... sudo -n nft
-# list table inet dotfiles_ci_guard`). Each read goes through
+# list table inet dotfiles_ci_guard`), and whether it resolves names
+# (`... sh -c` with two `getent` lookups, #710). Each read goes through
 # bounded_probe with a fixed argv, and doctor neither starts nor changes
 # anything. No value of the file or the VM is printed (no address, no
 # share path). Drift of the managed file — a start without
@@ -4089,12 +4090,13 @@ report_ci_vm_runtime() {
       ok "CI runner VM: profile $ci_vm_profile is running"
       report_ci_vm_shares
       report_ci_vm_guard
+      report_ci_vm_dns
       ;;
     Stopped)
-      item "CI runner VM: profile $ci_vm_profile is stopped (its host shares and guard are checked while it runs)"
+      item "CI runner VM: profile $ci_vm_profile is stopped (its host shares, guard and DNS are checked while it runs)"
       ;;
     *)
-      warn "CI runner VM: profile $ci_vm_profile is $(display_safe "$state"), neither running nor stopped (host shares and guard not checked)"
+      warn "CI runner VM: profile $ci_vm_profile is $(display_safe "$state"), neither running nor stopped (host shares, guard and DNS not checked)"
       ;;
   esac
 }
@@ -4181,6 +4183,38 @@ report_ci_vm_guard() {
     action "CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback" \
       "${ci_vm_restart_steps[@]}"
   fi
+}
+# report_ci_vm_dns — the VM must resolve names, or the runner in it cannot
+# reach GitHub and jobs wait (#710: Colima left dnsmasq on an address the VM
+# no longer had). The same read as the autostart wrapper: it prints the
+# first name that resolves, so a failed read is "not checked", never a
+# failed lookup (colima ssh turns every failure into exit 1).
+# colima.internal, a name only the VM's own dnsmasq answers, tells a broken
+# VM (action) from a Mac that is offline (warn). The resolver options keep
+# the two lookups within the probe's deadline.
+# shellcheck disable=SC2016  # the VM's shell expands it
+ci_vm_dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do if getent ahostsv4 "$name" >/dev/null; then echo "$name"; exit 0; fi; done; echo none'
+report_ci_vm_dns() {
+  bounded_probe colima ssh --profile "$ci_vm_profile" -- sh -c "$ci_vm_dns_script"
+  if [[ "$probe_rc" != "0" ]]; then
+    warn "CI runner VM DNS not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
+    return 0
+  fi
+  case "${probe_lines%$'\n'}" in
+    github.com)
+      ok "CI runner VM: the VM resolves github.com"
+      ;;
+    colima.internal)
+      warn "CI runner VM: the VM's DNS server answers but github.com does not resolve (is this Mac offline?)"
+      ;;
+    none)
+      action "CI runner VM resolves no names: its DNS server does not answer on the VM's address — the runner cannot reach GitHub and jobs wait; the managed file's provision script sets the address at every start" \
+        "${ci_vm_restart_steps[@]}"
+      ;;
+    *)
+      warn "CI runner VM DNS not checked: the check gave an unexpected answer"
+      ;;
+  esac
 }
 if module_active_for_profile "$profile" ci-runner-vm; then
   if [[ -f "$ci_vm_config" ]]; then

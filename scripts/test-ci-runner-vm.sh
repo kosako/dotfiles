@@ -10,9 +10,10 @@ set -euo pipefail
 # takes Colima's default — (4) keep the properties the profile is trusted
 # for whatever the values say: no host share (`mounts: null`; `[]` is
 # Colima's default and shares $HOME writable), the active docker context
-# left alone, no port forwarded to the host, ~/.ssh/config left alone, and
-# one after-boot provision script whose guard drops the address the file
-# names as the host gateway, (5) land 0644 in 0755 directories, and (6)
+# left alone, no port forwarded to the host, ~/.ssh/config left alone, one
+# after-boot provision script whose guard drops the address the file names
+# as the host gateway, and one that sets the VM's DNS to its address at
+# every start (#710; both run here against fakes), (5) land 0644 in 0755 directories, and (6)
 # leave the rest of ~/.colima (the default profile, Colima's state)
 # untouched. Renders into throwaway destinations; never touches the real
 # home and never talks to Colima.
@@ -64,7 +65,26 @@ table inet dotfiles_ci_guard {
 }
 NFT
 "
-expected_settings='{"arch":"aarch64","autoActivate":false,"binfmt":true,"cpu":4,"cpuType":"","disk":40,"diskImage":"","docker":{},"env":{},"forceDiskImage":false,"forwardAgent":false,"hostname":"colima-ci","kubernetes":{"enabled":false,"k3sArgs":["--disable=traefik"],"port":0,"version":"v1.35.0+k3s1"},"memory":6,"modelRunner":"docker","mountInotify":false,"mountType":"virtiofs","mounts":null,"nestedVirtualization":false,"network":{"address":false,"dns":null,"dnsHosts":{},"gatewayAddress":"192.168.5.2","hostAddresses":false,"interface":"en0","mode":"shared","preferredRoute":false},"portForwarder":"none","provision":[{"mode":"after-boot","script":"set -eu\nsudo nft -f - <<'"'"'NFT'"'"'\ntable inet dotfiles_ci_guard\ndelete table inet dotfiles_ci_guard\ntable inet dotfiles_ci_guard {\n  chain forward {\n    type filter hook forward priority filter - 10; policy accept;\n    ip daddr 192.168.5.2 drop\n    meta nfproto ipv6 drop\n  }\n}\nNFT\n"}],"rootDisk":20,"rosetta":false,"runtime":"docker","sshConfig":false,"sshPort":0,"vmType":"vz"}'
+# The DNS script (#710): dnsmasq's address and resolv.conf from the VM's
+# address of this start, before Lima's apt-get update (dependency). Run
+# below against fakes. read, not $(cat <<...): bash 3.2 takes the `)` of
+# the case pattern for the end of the substitution.
+IFS= read -r -d '' expected_dns_script <<'SH' || true
+#!/bin/sh
+set -eu
+conf=/etc/dnsmasq.d/01-colima.conf
+[ -f "$conf" ] || exit 0
+ip="$(ip -4 route show default | sed -n 's/^default via .* src \([0-9.]*\)\( .*\)*$/\1/p')"
+case "$ip" in
+  "" | *[!0-9.]*) echo "ci VM DNS: no single address on the default route" >&2; exit 1 ;;
+esac
+sed -i -e "s/^listen-address=.*/listen-address=$ip/" -e "s|^address=/colima\.internal/.*|address=/colima.internal/$ip|" "$conf"
+printf 'nameserver %s\n' "$ip" > /etc/resolv.conf
+systemctl restart dnsmasq
+SH
+# The DNS script goes in as one JSON string, so its text is pinned once, above.
+expected_dns_json="$(v="$expected_dns_script" yq -n -o json -I0 'strenv(v)')"
+expected_settings='{"arch":"aarch64","autoActivate":false,"binfmt":true,"cpu":4,"cpuType":"","disk":40,"diskImage":"","docker":{},"env":{},"forceDiskImage":false,"forwardAgent":false,"hostname":"colima-ci","kubernetes":{"enabled":false,"k3sArgs":["--disable=traefik"],"port":0,"version":"v1.35.0+k3s1"},"memory":6,"modelRunner":"docker","mountInotify":false,"mountType":"virtiofs","mounts":null,"nestedVirtualization":false,"network":{"address":false,"dns":null,"dnsHosts":{},"gatewayAddress":"192.168.5.2","hostAddresses":false,"interface":"en0","mode":"shared","preferredRoute":false},"portForwarder":"none","provision":[{"mode":"after-boot","script":"set -eu\nsudo nft -f - <<'"'"'NFT'"'"'\ntable inet dotfiles_ci_guard\ndelete table inet dotfiles_ci_guard\ntable inet dotfiles_ci_guard {\n  chain forward {\n    type filter hook forward priority filter - 10; policy accept;\n    ip daddr 192.168.5.2 drop\n    meta nfproto ipv6 drop\n  }\n}\nNFT\n"},{"mode":"dependency","script":'"$expected_dns_json"'}],"rootDisk":20,"rosetta":false,"runtime":"docker","sshConfig":false,"sshPort":0,"vmType":"vz"}'
 
 # seed_colima_state HOME_DIR — Colima's own files next to the managed one:
 # the default profile's config and the lima state. The same bytes go to
@@ -155,22 +175,136 @@ else
   fail "test failed: the ci profile must not switch the docker context, forward ports to the host, rewrite ~/.ssh/config or forward the SSH agent"
   status=1
 fi
-# 4c) One provision script, after-boot (every start, before docker), whose
-#     guard drops exactly the address the file names as the host gateway.
+# 4c) The guard: the first provision script, after-boot (every start, before
+#     docker), drops exactly the address the file names as the host gateway.
 gateway="$(yq -r '.network.gatewayAddress' "$managed")"
 # Command substitution drops the trailing newlines on both sides; the exact
 # bytes are pinned by the settings check above.
 script="$(yq -r '.provision[0].script' "$managed")"
-if [[ "$(yq '.provision | length' "$managed")" == "1" \
+if [[ "$(yq '.provision | length' "$managed")" == "2" \
   && "$(yq -r '.provision[0].mode' "$managed")" == "after-boot" \
   && "$script" == "${expected_script%$'\n'}" ]] \
   && grep -Fxq "    ip daddr $gateway drop" <<< "$script"; then
-  ok "test passed: one after-boot provision script, and its guard drops the file's gateway address ($gateway)"
+  ok "test passed: the after-boot provision script's guard drops the file's gateway address ($gateway)"
 else
   printf 'expected script:\n%s\nactual:\n%s\n' "$expected_script" "$script" >&2
-  fail "test failed: the guard must be the one after-boot provision script, dropping forwarded traffic to network.gatewayAddress"
+  fail "test failed: the guard must be the first of two provision scripts, after-boot, dropping forwarded traffic to network.gatewayAddress"
   status=1
 fi
+
+# 4d) The DNS script (#710): the second provision script, in dependency mode
+#     (as root at every start, before Lima's apt-get update). Run here with
+#     its /etc moved into a fixture and `ip` and `systemctl` faked: `sed -i`
+#     goes through a fake too, since BSD sed reads its option differently.
+dns_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-vm-dns.XXXXXX")"
+tmp_roots+=("$dns_root")
+dns_conf="$dns_root/etc/dnsmasq.d/01-colima.conf"
+mkdir -p "$dns_root/bin" "$dns_root/etc/dnsmasq.d"
+yq -r '.provision[1].script' "$managed" | sed "s#/etc/#$dns_root/etc/#g" > "$dns_root/script"
+real_sed="$(command -v sed)"
+cat > "$dns_root/bin/sed" <<SH
+#!/bin/sh
+if [ "\$1" = -i ]; then
+  shift
+  for file do :; done
+  $(shell_single_quote "$real_sed") "\$@" > "\$file.new" && mv "\$file.new" "\$file"
+else
+  exec $(shell_single_quote "$real_sed") "\$@"
+fi
+SH
+cat > "$dns_root/bin/ip" <<SH
+#!/bin/sh
+[ "\$*" = "-4 route show default" ] || exit 97
+cat $(shell_single_quote "$dns_root/route")
+SH
+cat > "$dns_root/bin/systemctl" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> $(shell_single_quote "$dns_root/systemctl-calls")
+SH
+chmod +x "$dns_root/bin/"*
+# dnsmasq's config as Colima 0.10.3 writes it, for the address $1.
+dns_conf_for() {
+  printf '%s\n' '# Generated by Colima' '# Do not edit this file manually' '' \
+    'address=/host.docker.internal/192.168.5.2' "address=/colima.internal/$1" 'address=/colima-ci/127.0.0.1' '' \
+    'server=192.168.5.2' '' 'interface=eth0' "listen-address=$1" 'bind-interfaces'
+}
+# dns_run ROUTE — a VM whose DNS was written for 192.168.5.4, started with
+# the default route ROUTE; sets dns_rc.
+dns_run() {
+  printf '%s\n' "$1" > "$dns_root/route"
+  printf '# Generated by Colima\n\nnameserver 192.168.5.4\n' > "$dns_root/etc/resolv.conf"
+  : > "$dns_root/systemctl-calls"
+  dns_rc=0
+  PATH="$dns_root/bin:$PATH" sh "$dns_root/script" 2>/dev/null || dns_rc=$?
+}
+if [[ "$(yq -r '.provision[1].mode' "$managed")" == "dependency" ]]; then
+  ok "test passed: the DNS script is the second provision script, in dependency mode"
+else
+  fail "test failed: the DNS script must be the second provision script, in dependency mode (before Lima's apt-get update)"
+  status=1
+fi
+# Another address than last time, with and without words after it; and the
+# same address again.
+for dns_ip in 192.168.5.3 192.168.5.30 192.168.5.4; do
+  for dns_tail in ' metric 200 ' ''; do
+    dns_conf_for 192.168.5.4 > "$dns_conf"
+    dns_run "default via 192.168.5.2 dev eth0 proto dhcp src $dns_ip$dns_tail"
+    if [[ "$dns_rc" -eq 0 && "$(cat "$dns_conf")" == "$(dns_conf_for "$dns_ip")" \
+      && "$(cat "$dns_root/etc/resolv.conf")" == "nameserver $dns_ip" \
+      && "$(cat "$dns_root/systemctl-calls")" == "restart dnsmasq" ]]; then
+      ok "test passed: DNS written for 192.168.5.4, the VM now at $dns_ip (route tail '$dns_tail') -> dnsmasq and resolv.conf at $dns_ip, dnsmasq restarted"
+    else
+      printf 'rc=%s\nconf:\n%s\nresolv.conf:\n%s\nsystemctl:\n%s\n' "$dns_rc" "$(cat "$dns_conf")" "$(cat "$dns_root/etc/resolv.conf")" "$(cat "$dns_root/systemctl-calls")" >&2
+      fail "test failed: the DNS script must move dnsmasq and resolv.conf from 192.168.5.4 to the VM's address $dns_ip"
+      status=1
+    fi
+  done
+done
+# No single address on the default route -> nothing written, the script fails.
+for dns_route in '' 'default via 192.168.5.2 dev eth0' \
+  $'default via 192.168.5.2 dev eth0 src 192.168.5.3\ndefault via 10.0.0.1 dev eth1 src 10.0.0.2'; do
+  dns_conf_for 192.168.5.4 > "$dns_conf"
+  dns_run "$dns_route"
+  if [[ "$dns_rc" -ne 0 && "$(cat "$dns_conf")" == "$(dns_conf_for 192.168.5.4)" \
+    && "$(tail -n 1 "$dns_root/etc/resolv.conf")" == "nameserver 192.168.5.4" && ! -s "$dns_root/systemctl-calls" ]]; then
+    ok "test passed: default routes '${dns_route//$'\n'/ | }' -> the DNS script fails and writes nothing"
+  else
+    fail "test failed: without one address on the default route ('${dns_route//$'\n'/ | }') the DNS script must fail and write nothing (exit $dns_rc)"
+    status=1
+  fi
+done
+# The first start: Colima has not written its config yet -> left alone.
+rm -f "$dns_conf"
+dns_run 'default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3 metric 200 '
+if [[ "$dns_rc" -eq 0 && ! -e "$dns_conf" && "$(tail -n 1 "$dns_root/etc/resolv.conf")" == "nameserver 192.168.5.4" \
+  && ! -s "$dns_root/systemctl-calls" ]]; then
+  ok "test passed: without Colima's dnsmasq config (the first start) the DNS script leaves everything alone"
+else
+  fail "test failed: without Colima's dnsmasq config the DNS script must exit 0 and change nothing (exit $dns_rc)"
+  status=1
+fi
+
+# 4e) The DNS check the autostart wrapper and doctor run in the VM (their
+#     tests pin the call to this text, test-lib.sh): the first of github.com
+#     and colima.internal that resolves, else none, always exit 0.
+cat > "$dns_root/bin/getent" <<SH
+#!/bin/sh
+[ "\$1" = ahostsv4 ] && [ "\$RES_OPTIONS" = "timeout:1 attempts:2" ] || exit 97
+grep -Fxq -- "\$2" $(shell_single_quote "$dns_root/names") || exit 2
+printf '192.0.2.1 STREAM %s\n' "\$2"
+SH
+chmod +x "$dns_root/bin/getent"
+for dns_case in 'github.com colima.internal=github.com' 'github.com=github.com' 'colima.internal=colima.internal' '=none'; do
+  printf '%s\n' "${dns_case%=*}" | tr ' ' '\n' > "$dns_root/names"
+  dns_rc=0
+  dns_out="$(PATH="$dns_root/bin:$PATH" sh -c "$ci_vm_dns_script")" || dns_rc=$?
+  if [[ "$dns_rc" -eq 0 && "$dns_out" == "${dns_case#*=}" ]]; then
+    ok "test passed: the DNS check with '${dns_case%=*}' resolving -> ${dns_case#*=}"
+  else
+    fail "test failed: the DNS check with '${dns_case%=*}' resolving must print ${dns_case#*=} and exit 0, got '$dns_out' (exit $dns_rc)"
+    status=1
+  fi
+done
 
 # 5) Modes: a stock Colima home is 0755 with 0644 configs; apply changes no
 #    permission on such a host.

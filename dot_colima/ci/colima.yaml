@@ -13,7 +13,8 @@
 #     doctor's managed drift section then reports; chezmoi apply restores it.
 #     Any other flag makes the VM differ from this file.
 #   - A failing provision script does not stop the start: the VM comes up
-#     without the guard. doctor checks the running VM for it.
+#     without the guard, or without DNS. The autostart wrapper and doctor
+#     check the running VM for both.
 cpu: 4
 # GiB. Disk can only grow (colima start --disk), never shrink.
 disk: 40
@@ -79,6 +80,31 @@ provision:
         }
       }
       NFT
+  # The VM's DNS follows its address (#710). The VM and its containers ask
+  # dnsmasq on the VM's own address, which DHCP may change at any start.
+  # Colima writes that address into dnsmasq's config and /etc/resolv.conf at
+  # each start, but 0.10.3 skips it once dnsmasq has a pending update (it
+  # looks for "[installed" in `apt list`, abiosoft/colima#1640): dnsmasq then
+  # cannot bind the old address and no name resolves. So write both again
+  # from the address the default route uses. Not the gateway as nameserver:
+  # containers copy resolv.conf, and the guard drops their traffic to it.
+  # dependency runs at every start, as root, before Lima's own apt-get
+  # update, which without DNS holds the start for over 5 minutes (measured).
+  # At the first start Colima has not written the config yet, and writes the
+  # right address itself afterwards.
+  - mode: dependency
+    script: |
+      #!/bin/sh
+      set -eu
+      conf=/etc/dnsmasq.d/01-colima.conf
+      [ -f "$conf" ] || exit 0
+      ip="$(ip -4 route show default | sed -n 's/^default via .* src \([0-9.]*\)\( .*\)*$/\1/p')"
+      case "$ip" in
+        "" | *[!0-9.]*) echo "ci VM DNS: no single address on the default route" >&2; exit 1 ;;
+      esac
+      sed -i -e "s/^listen-address=.*/listen-address=$ip/" -e "s|^address=/colima\.internal/.*|address=/colima.internal/$ip|" "$conf"
+      printf 'nameserver %s\n' "$ip" > /etc/resolv.conf
+      systemctl restart dnsmasq
 sshConfig: false
 sshPort: 0
 # null, not []: [] is Colima's default, which mounts $HOME writable. null is

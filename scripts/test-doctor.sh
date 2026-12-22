@@ -2064,7 +2064,7 @@ if doctor_part 3; then
 #     (action), and the table as the managed script writes it (ok, both as
 #     nft prints it and as taken from the managed file). colima is a
 #     PATH-front fake that answers from files and logs every call, so the
-#     read-only contract is checked: only `colima list --json` and the three
+#     read-only contract is checked: only `colima list --json` and the four
 #     fixed `colima ssh --profile ci -- ...` reads are ever run. CV-14 runs
 #     the answers of test-lib.sh's ci_vm_case table, on which the autostart
 #     wrapper (test-ci-runner-autostart.sh) must give the same verdict (#721).
@@ -2098,6 +2098,11 @@ case "\$*" in
     [ -e "\$d/nft-out" ] && cat "\$d/nft-out"
     exit "\$(cat "\$d/nft-rc")"
     ;;
+  "ssh --profile ci -- sh -c "*)
+    [ -e "\$d/dns-hang" ] && exec sleep 30
+    [ -e "\$d/dns-out" ] && cat "\$d/dns-out"
+    exit "\$(cat "\$d/dns-rc")"
+    ;;
 esac
 exit 97
 SH
@@ -2113,10 +2118,10 @@ cv_nft_measured="$ci_vm_nft_measured"
 cv_nft_from_script="$(yq -r '.provision[0].script' "$cv_managed" | sed -n '/^table inet dotfiles_ci_guard {$/,/^}$/p')"
 # cv_healthy — the fake answers as a guarded running VM: both profiles in
 # the list, a mount table without host shares, the default route via the
-# host gateway, and the guard's table as measured. The call log starts
-# empty.
+# host gateway, the guard's table as measured, and github.com resolving. The
+# call log starts empty.
 cv_healthy() {
-  rm -f "$cv_state/list-hang" "$cv_state/nft-hang"
+  rm -f "$cv_state/list-hang" "$cv_state/nft-hang" "$cv_state/dns-hang"
   printf '%s\n%s\n' "$cv_list_default" "$cv_list_ci_running" > "$cv_state/list-out"
   printf '0' > "$cv_state/list-rc"
   printf '%s\n' "$ci_vm_mount_healthy" > "$cv_state/mount-out"
@@ -2125,6 +2130,8 @@ cv_healthy() {
   printf '0' > "$cv_state/route-rc"
   printf '%s\n' "$cv_nft_measured" > "$cv_state/nft-out"
   printf '0' > "$cv_state/nft-rc"
+  printf '%s\n' "$ci_vm_dns_healthy" > "$cv_state/dns-out"
+  printf '0' > "$cv_state/dns-rc"
   : > "$cv_state/calls"
 }
 cv_doctor() {
@@ -2139,6 +2146,7 @@ cv_present="[ok] CI runner VM: managed $cv_managed present"
 cv_running="[ok] CI runner VM: profile ci is running"
 cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
 cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
+cv_dns_ok="[ok] CI runner VM: the VM resolves github.com"
 cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed")" "        \$ colima start --profile ci --save-config=false")
 cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
 # cv_calls_are LINE... — the call log holds exactly these lines, in order.
@@ -2158,17 +2166,18 @@ cv_list_call='colima list --json'
 cv_mount_call='colima ssh --profile ci -- mount'
 cv_route_call='colima ssh --profile ci -- ip -4 route show default'
 cv_nft_call='colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard'
-# CV-1) a guarded running VM -> ok for the file, the state, the shares and
-#       the guard, and exactly the four read-only commands, in order.
+cv_dns_call="colima ssh --profile ci -- sh -c $ci_vm_dns_script"
+# CV-1) a guarded running VM -> ok for the file, the state, the shares, the
+#       guard and the DNS, and exactly the five read-only commands, in order.
 cv_healthy
-cv_expect "healthy -> ok for the file, the running profile, no share and the guard" -- \
-  "$cv_present" "$cv_running" "$cv_no_share" "$cv_guard_ok" \
+cv_expect "healthy -> ok for the file, the running profile, no share, the guard and the DNS" -- \
+  "$cv_present" "$cv_running" "$cv_no_share" "$cv_guard_ok" "$cv_dns_ok" \
   ! "CI runner VM not checked" "unguarded" "CI runner VM shares " "not created" "CI runner VM definition missing"
-if cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_nft_call"; then
-  ok "test passed: CI runner VM check runs only colima list --json and the three fixed colima ssh reads"
+if cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_nft_call" "$cv_dns_call"; then
+  ok "test passed: CI runner VM check runs only colima list --json and the four fixed colima ssh reads"
 else
   cat "$cv_state/calls" >&2
-  fail "test failed: CI runner VM check must run exactly colima list --json, then colima ssh for mount, the default route and the guard's table"
+  fail "test failed: CI runner VM check must run exactly colima list --json, then colima ssh for mount, the default route, the guard's table and the DNS check"
   status=1
 fi
 # CV-1b) the guard's table as the managed script writes it -> ok as well.
@@ -2218,8 +2227,8 @@ cv_expect "an empty profile list -> not created" -- "~[info] - CI runner VM not 
 cv_healthy
 printf '%s\n%s\n' "$cv_list_default" "${cv_list_ci_running/Running/Stopped}" > "$cv_state/list-out"
 cv_expect "stopped -> item, shares and guard left for when it runs" -- \
-  "[info] - CI runner VM: profile ci is stopped (its host shares and guard are checked while it runs)" \
-  ! "$cv_running" "$cv_no_share" "unguarded"
+  "[info] - CI runner VM: profile ci is stopped (its host shares, guard and DNS are checked while it runs)" \
+  ! "$cv_running" "$cv_no_share" "unguarded" "$cv_dns_ok"
 if ! cv_calls_are "$cv_list_call"; then
   cat "$cv_state/calls" >&2
   fail "test failed: a stopped profile must not be asked over colima ssh"
@@ -2229,7 +2238,7 @@ fi
 cv_healthy
 printf '%s\n' "${cv_list_ci_running/Running/Broken}" > "$cv_state/list-out"
 cv_expect "a state other than running / stopped -> warn" -- \
-  "[warn] CI runner VM: profile ci is Broken, neither running nor stopped (host shares and guard not checked)" ! "$cv_running"
+  "[warn] CI runner VM: profile ci is Broken, neither running nor stopped (host shares, guard and DNS not checked)" ! "$cv_running"
 # CV-6) colima list failing, hung, or not one JSON object per profile -> not
 #       checked (never "not created").
 cv_healthy
@@ -2292,7 +2301,7 @@ cv_healthy
 printf '255' > "$cv_state/route-rc"
 cv_expect "default route unreadable -> guard not checked" -- \
   "[warn] CI runner VM guard not checked: the VM's default route could not be read (exit 255)" ! "$cv_guard_ok" "unguarded"
-if ! cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call"; then
+if ! cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_dns_call"; then
   cat "$cv_state/calls" >&2
   fail "test failed: without a default route the guard's table must not be read"
   status=1
@@ -2351,6 +2360,42 @@ done
 cv_healthy
 printf 'default via 192.168.6.2 dev eth0 proto dhcp src 192.168.6.3 metric 200\n' > "$cv_state/route-out"
 cv_expect "the VM's gateway is not the address the guard drops -> action" -- "$cv_unguarded_other" ! "$cv_guard_ok"
+# CV-11c) the VM resolves no name (#710) -> action with the restart steps.
+cv_healthy
+printf 'none\n' > "$cv_state/dns-out"
+cv_rc=0
+cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+if [[ "$cv_rc" -eq 0 ]] \
+  && cv_restart_action_ok "$cv_out" "[warn] CI runner VM resolves no names: its DNS server does not answer on the VM's address — the runner cannot reach GitHub and jobs wait; the managed file's provision script sets the address at every start" \
+  && ! grep -Fq -- "$cv_dns_ok" <<< "$cv_out"; then
+  ok "test passed: CI runner VM resolving no names -> action with stop, apply, start steps"
+else
+  printf '%s\n' "${cv_out:-<no output>}" >&2
+  fail "test failed: CI runner VM resolving no names -> expected the DNS action with its three consecutive steps"
+  status=1
+fi
+# CV-11d) only the VM's own name resolves -> warn (the Mac may be offline),
+#         no restart asked for; the check failing, hung or answering
+#         something else -> not checked, never "resolves no names".
+cv_healthy
+printf 'colima.internal\n' > "$cv_state/dns-out"
+cv_expect "only its own name resolving -> warn, no action" -- \
+  "[warn] CI runner VM: the VM's DNS server answers but github.com does not resolve (is this Mac offline?)" \
+  ! "$cv_dns_ok" "resolves no names" "${cv_restart_steps[0]}"
+cv_healthy
+printf '1' > "$cv_state/dns-rc"
+: > "$cv_state/dns-out"
+cv_expect "the DNS check failing -> not checked" -- \
+  "[warn] CI runner VM DNS not checked: colima ssh gave no usable answer (exit 1)" ! "$cv_dns_ok" "resolves no names"
+cv_healthy
+: > "$cv_state/dns-hang"
+cv_expect "the DNS check hung -> not checked within the deadline" -- \
+  "~[warn] CI runner VM DNS not checked: colima ssh gave no usable answer (exit none within " ! "$cv_dns_ok" "resolves no names"
+rm -f "$cv_state/dns-hang"
+cv_healthy
+printf 'hello\n' > "$cv_state/dns-out"
+cv_expect "an unexpected DNS answer -> not checked" -- \
+  "[warn] CI runner VM DNS not checked: the check gave an unexpected answer" ! "$cv_dns_ok" "resolves no names"
 # CV-12) colima or jq not on PATH -> item, nothing probed. The PATHs: yq and
 #        git, the host stubs, and a copy of the system dirs without colima
 #        and jq (and, for the jq case, the fake colima in front).
@@ -2392,17 +2437,19 @@ if [[ -s "$cv_state/calls" ]]; then
 fi
 # CV-14) the answers the autostart wrapper must judge the same way (#721,
 #        test-lib.sh's ci_vm_case table; test-ci-runner-autostart.sh runs
-#        the wrapper on every entry): pass -> both the no-share and the
-#        guard ok lines; refuse -> not both of them.
+#        the wrapper on every entry): pass -> the no-share, the guard and
+#        the DNS ok lines; refuse -> not all of them.
 for cv_i in "${!ci_vm_case_labels[@]}"; do
   cv_healthy
   printf '%s\n' "${ci_vm_case_mounts[$cv_i]}" > "$cv_state/mount-out"
   printf '%s\n' "${ci_vm_case_routes[$cv_i]}" > "$cv_state/route-out"
   printf '%s\n' "${ci_vm_case_nfts[$cv_i]}" > "$cv_state/nft-out"
+  printf '%s\n' "${ci_vm_case_dns[$cv_i]}" > "$cv_state/dns-out"
   cv_rc=0
   cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
   cv_verdict=refuse
-  if grep -Fxq -- "$cv_no_share" <<< "$cv_out" && grep -Fxq -- "$cv_guard_ok" <<< "$cv_out"; then
+  if grep -Fxq -- "$cv_no_share" <<< "$cv_out" && grep -Fxq -- "$cv_guard_ok" <<< "$cv_out" \
+    && grep -Fxq -- "$cv_dns_ok" <<< "$cv_out"; then
     cv_verdict=pass
   fi
   if [[ "$cv_rc" -eq 0 && "$cv_verdict" == "${ci_vm_case_verdicts[$cv_i]}" ]]; then

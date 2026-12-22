@@ -3,16 +3,17 @@
 #
 # The login start of the CI self-hosted runner. launchd runs this from
 # ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist. It starts the ci VM
-# from the managed profile, confirms the VM is guarded, and only then execs
-# agent-tools' personal-ci-runner serve, so launchd's TERM reaches serve
-# itself. Whatever it cannot confirm stops it before serve (exit 1; launchd
+# from the managed profile, confirms the VM is guarded and resolves names,
+# and only then execs agent-tools' personal-ci-runner serve, so launchd's
+# TERM reaches serve itself. Whatever it cannot confirm stops it before serve (exit 1; launchd
 # starts it again after the plist's ThrottleInterval).
 #
 # Colima starts the VM even when the guard's provision script fails, and
 # nobody reads the start output here. So the guard is read back from the VM
-# with the same three reads and the same expected table as doctor's
-# "CI runner VM" section; keep the two equal (test-ci-runner-autostart.sh
-# feeds both the same answers). See docs/ci-runner-autostart.md.
+# with the same reads and the same expected table as doctor's "CI runner VM"
+# section, and so is whether the VM resolves names; keep the two equal
+# (test-ci-runner-autostart.sh feeds both the same answers). See
+# docs/ci-runner-autostart.md.
 set -u
 
 profile=ci
@@ -277,7 +278,33 @@ if [[ "$got" != "$want" ]]; then
   exit 1
 fi
 
-say "VM $profile is up with no host share and its guard; starting personal-ci-runner serve"
+# The runner must find GitHub by name from the VM (#710): with the VM's DNS
+# down, serve would start and its jobs wait without a word. The read prints
+# the first name that resolves, so a failed read is not taken for a failed
+# lookup (colima ssh turns every failure into exit 1). colima.internal, a
+# name only the VM's own dnsmasq answers, tells a broken VM from a Mac that
+# is offline. The resolver options keep the two lookups within doctor's
+# deadline.
+# shellcheck disable=SC2016  # the VM's shell expands it
+dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do if getent ahostsv4 "$name" >/dev/null; then echo "$name"; exit 0; fi; done; echo none'
+read_vm "the VM's DNS" sh -c "$dns_script"
+case "$answer" in
+  github.com) ;;
+  colima.internal)
+    say "not starting serve: the VM's DNS server answers but github.com does not resolve (is this Mac offline?)"
+    exit 1
+    ;;
+  none)
+    say "not starting serve: the VM resolves no names (its DNS server does not answer on the VM's address); stop the VM, chezmoi apply, start it again"
+    exit 1
+    ;;
+  *)
+    say "not starting serve: the VM's DNS check gave an unexpected answer"
+    exit 1
+    ;;
+esac
+
+say "VM $profile is up with no host share, its guard and working DNS; starting personal-ci-runner serve"
 # exec skips the EXIT trap: clean up first, and let serve take the signals.
 cleanup
 trap - EXIT TERM INT HUP

@@ -2,7 +2,7 @@
 
 private の repo の CI を手元で走らせる agent-tools の `personal-ci-runner`(agent-tools#803)を、login のときに launchd で
 起動する。launchd の user agent が dotfiles の wrapper を起動し、wrapper が VM `ci`([ci-runner-vm](ci-runner-vm.md))を
-起こして守りを確かめてから、`personal-ci-runner serve` に exec する。`serve` は repo ごとに待機の runner を 1 つ保つ常駐の
+起こして守りと DNS を確かめてから、`personal-ci-runner serve` に exec する。`serve` は repo ごとに待機の runner を 1 つ保つ常駐の
 loop で、契約の正本は agent-tools の `docs/ci-runner.md` の「serve」の節。
 
 ## 何を管理するか
@@ -35,9 +35,14 @@ launchd が読んで起動する。**module を personal の profile に列挙�
    wrapper は repo に依らずに配備されるので、照合の規則は doctor と別に書いてある。片方だけを変えて判定がずれないよう、
    `scripts/test-lib.sh` の `ci_vm_case` の表に、片方だけが通すと危ない答えを並べる。その各行で wrapper と doctor が同じ判定を
    返すことを、`test-ci-runner-autostart.sh` と `test-doctor.sh` で固定する(#721)。
-5. どれかを確かめられなければ、理由を log に 1 行書いて exit 1 で止まり、`serve` を起こさない。provision の script が失敗しても
+5. VM の中から名前を引けるかを読む(#710)。引けないまま `serve` を起こすと、runner が GitHub につながらず、job が待ち続ける。
+   `colima ssh --profile ci -- sh -c '…'` の 1 回で `github.com`、`colima.internal` の順に引き、最初に引けた名前を答えさせる。
+   `github.com` を引けたときだけ先へ進む。`colima.internal` は VM の dnsmasq だけが答える名前で、これだけ引けるなら Mac が offline
+   など VM の外の理由、どちらも引けないなら VM の DNS の故障として、log の文言を分ける。doctor の「CI runner VM」の節も同じ
+   command と同じ判定を使い、`ci_vm_case` の表でそろえる。
+6. どれかを確かめられなければ、理由を log に 1 行書いて exit 1 で止まり、`serve` を起こさない。provision の script が失敗しても
    `colima start` は成功で終わり、自動起動では起動の出力を誰も読まないため(2026-11-29 に人が決めた)。
-6. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。
+7. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。
 
 start と読み取りには期限を付ける(start は 600 秒、読み取りは 60 秒)。bash 3.2 と macOS には timeout が無いので、`/usr/bin/perl` の
 親が期限を持つ。
@@ -146,8 +151,9 @@ preflight は、apply の前に 2 つの file のどちらかがあれば、appl
   登録を消すまでに最大約 60 秒かかるので、`serve` が子の終わりを待つ途中で止められうる。そのときも子は止められずに残って
   後片付けを続け、記録は残るので、次の `cleanup` が続きをする(agent-tools の不変条件)。`serve` の「終わっていない子を出す」約束
   (agent-tools の `docs/ci-runner.md` の約束 3)は守られないことがある。logout と shutdown のときの待ち時間は測っていない。
-- wrapper が守りを確かめるのは `serve` を起こす前の 1 回だけ。動いている間に VM の規則が外れても、次の起動か doctor までは
-  分からない。
+- wrapper が守りと DNS を確かめるのは `serve` を起こす前の 1 回だけ。動いている間に VM の規則が外れても、名前を引けなくなっても、
+  次の起動か doctor までは分からない。
+- Mac が offline の間は `github.com` を引けないので、`serve` は始まらない。launchd が 60 秒ごとに起こし直し、つながれば始まる。
 - log は回さない。行が増えるのは、job ごとの `once` の起動と終わり、10 分ごとの `cleanup`、起動の失敗の繰り返し。
 - 設定の誤りや runner の本体が無い間は、60 秒ごとに起動と失敗を繰り返す(`colima start` は VM が動いていれば数秒で戻る)。
 - machine が眠っている間は CI が進まない(agent-tools#803 の「気をつけること」)。
