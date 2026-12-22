@@ -684,7 +684,7 @@ ci_vm_dns_healthy='github.com'
 # The DNS check's script (#710), the same in the wrapper and in doctor: both
 # tests pin the call they see to it, and test-ci-runner-vm.sh runs it.
 # shellcheck disable=SC2016,SC2034
-ci_vm_dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do if getent ahostsv4 "$name" >/dev/null; then echo "$name"; exit 0; fi; done; echo none'
+ci_vm_dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do getent ahostsv4 "$name" >/dev/null; case $? in 0) echo "$name"; exit 0 ;; 2) ;; *) exit 1 ;; esac; done; echo none'
 
 # Answers on which the autostart wrapper and doctor's CI runner VM section
 # must give the same verdict (#721): the two read the VM with their own copy
@@ -750,6 +750,8 @@ ci_vm_case "no name resolving" refuse \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" none
 ci_vm_case "an empty DNS answer" refuse \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" ''
+ci_vm_case "a DNS answer after a blank line" pass \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" $'\ngithub.com'
 ci_vm_case "a DNS answer with another line" refuse \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" $'github.com\nnone'
 

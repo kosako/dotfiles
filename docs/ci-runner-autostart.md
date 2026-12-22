@@ -124,6 +124,8 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
   ```
 
+- VM の設定を変えたとき、VM を起動し直すときは、[ci-runner-vm](ci-runner-vm.md) の「VM を起動し直す」の順で行う(自動起動の job を
+  先に止める)。
 - この login の間だけ止めるなら、`launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner`。次の login でまた起動する。VM は
   止まらない(止めるなら `colima stop --profile ci`)。
 - 自動起動をやめるなら、personal の profile から module を外す PR を出し、merge の後に bootout して plist を消す。module を

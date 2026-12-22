@@ -231,7 +231,7 @@ while IFS= read -r line; do
   [[ "$line" =~ $root_re ]] && root=1
 done <<< "$mounts"
 if [[ "$shares" -gt 0 ]]; then
-  say "not starting serve: the VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) (the managed file shares none; stop the VM, chezmoi apply, start it again)"
+  say "not starting serve: the VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) (the managed file shares none; doctor's CI runner VM section gives the steps to restart it)"
   exit 1
 fi
 if [[ "$root" -eq 0 ]]; then
@@ -262,7 +262,7 @@ if [[ "$rc" -eq 124 ]]; then
   say "not starting serve: the guard's nftables table did not answer within 60s"
   exit 1
 elif [[ "$rc" -ne 0 ]]; then
-  say "not starting serve: the guard's nftables table is not in the VM (its provision script failed?); stop the VM, chezmoi apply, start it again"
+  say "not starting serve: the guard's nftables table is not in the VM (its provision script failed?); doctor's CI runner VM section gives the steps to restart it"
   exit 1
 fi
 guard="$(cat "$tmp/out")"
@@ -281,21 +281,24 @@ fi
 # The runner must find GitHub by name from the VM (#710): with the VM's DNS
 # down, serve would start and its jobs wait without a word. The read prints
 # the first name that resolves, so a failed read is not taken for a failed
-# lookup (colima ssh turns every failure into exit 1). colima.internal, a
+# lookup (colima ssh turns every failure into exit 1; getent exits 2 for a
+# name it cannot resolve, and any other failure of it ends the check).
+# colima.internal, a
 # name only the VM's own dnsmasq answers, tells a broken VM from a Mac that
 # is offline. The resolver options keep the two lookups within doctor's
 # deadline.
 # shellcheck disable=SC2016  # the VM's shell expands it
-dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do if getent ahostsv4 "$name" >/dev/null; then echo "$name"; exit 0; fi; done; echo none'
+dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do getent ahostsv4 "$name" >/dev/null; case $? in 0) echo "$name"; exit 0 ;; 2) ;; *) exit 1 ;; esac; done; echo none'
 read_vm "the VM's DNS" sh -c "$dns_script"
-case "$answer" in
+# Blank lines do not count, as in doctor's reads.
+case "$(grep . <<< "$answer")" in
   github.com) ;;
   colima.internal)
     say "not starting serve: the VM's DNS server answers but github.com does not resolve (is this Mac offline?)"
     exit 1
     ;;
   none)
-    say "not starting serve: the VM resolves no names (its DNS server does not answer on the VM's address); stop the VM, chezmoi apply, start it again"
+    say "not starting serve: the VM resolves no names (its DNS server does not answer on the VM's address); doctor's CI runner VM section gives the steps to restart it"
     exit 1
     ;;
   *)

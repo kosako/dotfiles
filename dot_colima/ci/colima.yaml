@@ -86,7 +86,8 @@ provision:
   # each start, but 0.10.3 skips it once dnsmasq has a pending update (it
   # looks for "[installed" in `apt list`, abiosoft/colima#1640): dnsmasq then
   # cannot bind the old address and no name resolves. So write both again
-  # from the address the default route uses. Not the gateway as nameserver:
+  # from the address the one default route uses (with two, or none, the
+  # script fails and writes nothing). Not the gateway as nameserver:
   # containers copy resolv.conf, and the guard drops their traffic to it.
   # dependency runs at every start, as root, before Lima's own apt-get
   # update, which without DNS holds the start for over 5 minutes (measured).
@@ -98,7 +99,9 @@ provision:
       set -eu
       conf=/etc/dnsmasq.d/01-colima.conf
       [ -f "$conf" ] || exit 0
-      ip="$(ip -4 route show default | sed -n 's/^default via .* src \([0-9.]*\)\( .*\)*$/\1/p')"
+      route="$(ip -4 route show default)"
+      ip="$(printf '%s\n' "$route" | sed -n 's/^default via .* src \([0-9.]*\)\( .*\)*$/\1/p')"
+      [ "$(printf '%s\n' "$route" | wc -l)" -eq 1 ] || ip=""
       case "$ip" in
         "" | *[!0-9.]*) echo "ci VM DNS: no single address on the default route" >&2; exit 1 ;;
       esac

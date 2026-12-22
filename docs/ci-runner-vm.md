@@ -101,6 +101,7 @@ VM と container は、VM の中の dnsmasq に、VM 自身の IP(`192.168.5.x`)
   2026-12-16 の再起動で起き、runner が 3 つとも GitHub につながらなかった(#710)。
 - そこで 2 つ目の provision の script(`mode: dependency`)が、起動のたびに、default route の IP を 2 つの file に書いて dnsmasq を
   起動し直す。Colima が書けた起動では、同じ IP を書くだけになる。初回の起動では Colima の設定がまだ無いので、何もしない。
+  default route がちょうど 1 つで、IP が読めるときだけ書き、ほかは何も書かずに失敗する。
 - `dependency` は root で、Lima が起動の途中に走らせる `apt-get update` より前に走る。`after-boot` ではこの後になる。
   rsync がまだ入っていない作ったばかりの VM では、名前を引けない `apt-get update` を 5 分以上待った(実測)。
 - nameserver を gateway(`192.168.5.2`)にはしない。container は VM の `/etc/resolv.conf` を写すので、gateway への問い合わせは
@@ -126,9 +127,25 @@ VM と container は、VM の中の dnsmasq に、VM 自身の IP(`192.168.5.x`)
 2. 使い捨ての profile で確かめる。file を `~/.colima/<使い捨ての名前>/colima.yaml` に写し(hostname だけ替える)、
    `colima start --profile <名前> --save-config=false` で起動して、上の「初回の手順」の 3 と 4 を当てる。終わったら
    `colima delete --profile <名前> --data --force` で消す。
-3. merge の後に apply し、`colima stop --profile ci` と `colima start --profile ci --save-config=false` で起動し直す。
+3. merge の後に、下の「VM を起動し直す」の手順で apply と起動をやり直す。
 
 disk は増やすことしかできない。memory と CPU は、起動し直すと効く。
+
+## VM を起動し直す
+
+自動起動([ci-runner-autostart](ci-runner-autostart.md))を使っているときは、runner が job を流していない間に、自動起動の job を先に
+止める。止めずに VM だけを止めると、launchd が 60 秒以内に wrapper を起こし直し、apply する前に、古い file のまま VM が起動しうる。
+
+```sh
+launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner
+colima stop --profile ci
+chezmoi apply ~/.colima/ci/colima.yaml
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
+```
+
+最後の bootstrap で wrapper が VM を起こし、守りと DNS を確かめてから runner を起動する。自動起動を使っていなければ、
+`colima stop --profile ci`、`chezmoi apply ~/.colima/ci/colima.yaml`、`colima start --profile ci --save-config=false` の順に行う。
+doctor の action も、自動起動の plist があるかを見て、どちらかの手順を出す。
 
 ## doctor
 
@@ -139,9 +156,9 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 | managed の file があるか | 無ければ action(`mkdir -p ~/.colima` → `chezmoi apply`)。何も問い合わせない |
 | colima と jq があるか | 無ければ item で、何も問い合わせない |
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
-| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(止める → apply → 起動)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
-| 動いている VM の DNS(`colima ssh --profile ci -- sh -c '…'` で、`github.com`、`colima.internal` の順に `getent` で引く) | `github.com` を引ければ ok。VM の dnsmasq だけが答える `colima.internal` しか引けない → warn(Mac が offline か)。どちらも引けない → action(止める → apply → 起動)。答えない・読めない → 未確認 |
-| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(止める → apply → 起動)。route が読めない、default route が 1 つでない → 未確認 |
+| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(上の「VM を起動し直す」)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
+| 動いている VM の DNS(`colima ssh --profile ci -- sh -c '…'` で、`github.com`、`colima.internal` の順に `getent` で引く) | `github.com` を引ければ ok。VM の dnsmasq だけが答える `colima.internal` しか引けない → warn(Mac が offline か)。どちらも引けない → action(上の「VM を起動し直す」)。答えない・読めない、`getent` が名前が無い(exit 2)以外で失敗した → 未確認 |
+| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(上の「VM を起動し直す」)。route が読めない、default route が 1 つでない → 未確認 |
 
 login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。
 
@@ -167,7 +184,7 @@ preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply 
 
 - `scripts/test-ci-runner-vm.sh`: personal だけが apply すること、managed-by の見出し、pin した値、守りの値の 1 つずつ、
   mode(0644 / 0755)、`~/.colima` のほかの file に触れないこと。DNS の script は、ダミーの `ip` と `systemctl` で動かし、IP が
-  変わったとき・同じとき・決まらないとき・初回の 4 つを見る。DNS を検査する command も、ダミーの `getent` で動かす。
+  変わったとき・同じとき・決まらないとき・`ip` が失敗したとき・初回の 5 つを見る。DNS を検査する command も、ダミーの `getent` で動かす。
 - `scripts/test-doctor.sh` の CV の case: 偽の colima で、上の doctor の表の分岐と、読み取りだけの command を走らせることを
   見る。規則の table は、実測の表示と、managed の script から取り出したものの 2 つで ok になる。
 - 実機の確かめ方は上の「初回の手順」の 3 と 4。

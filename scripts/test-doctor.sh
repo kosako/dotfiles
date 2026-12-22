@@ -2396,6 +2396,41 @@ cv_healthy
 printf 'hello\n' > "$cv_state/dns-out"
 cv_expect "an unexpected DNS answer -> not checked" -- \
   "[warn] CI runner VM DNS not checked: the check gave an unexpected answer" ! "$cv_dns_ok" "resolves no names"
+# CV-11e) with the autostart's plist in place, every restart action (shares,
+#         guard, DNS) takes the job down before the stop and brings the VM
+#         back through it: launchd must not start the wrapper, and so the VM,
+#         from the old file between the stop and the apply (PR #734).
+cv_healthy
+cv_plist="$cv_home/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
+mkdir -p "${cv_plist%/*}"
+: > "$cv_plist"
+printf '%s\n%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'lima-1 on /a type virtiofs (rw)' > "$cv_state/mount-out"
+printf '1' > "$cv_state/nft-rc"
+printf 'none\n' > "$cv_state/dns-out"
+cv_note=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
+cv_domain="gui/$(id -u)"
+cv_auto_steps="        \$ launchctl bootout $cv_domain/local.dotfiles.ci-runner
+${cv_restart_steps[0]}
+${cv_restart_steps[1]}
+        \$ launchctl bootstrap $cv_domain $(printf '%q' "$cv_plist")"
+cv_rc=0
+cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
+cv_auto=0
+for cv_reason in "CI runner VM shares 1 host directory" "CI runner VM unguarded: " "CI runner VM resolves no names: "; do
+  # The action's line in the numbered summary and the four lines after it.
+  cv_block="$(grep -E -A 4 -- "^\[info\] [0-9]+\. $cv_reason" <<< "$cv_out")"
+  if [[ "${cv_block%%$'\n'*}" == *"$cv_note" && "${cv_block#*$'\n'}" == "$cv_auto_steps" ]]; then
+    cv_auto=$((cv_auto + 1))
+  fi
+done
+if [[ "$cv_rc" -eq 0 && "$cv_auto" -eq 3 ]] && ! grep -Fq -- "${cv_restart_steps[2]}" <<< "$cv_out"; then
+  ok "test passed: CI runner VM restart actions with the autostart in place -> bootout, stop, apply, bootstrap"
+else
+  printf '%s\n' "${cv_out:-<no output>}" >&2
+  fail "test failed: CI runner VM restart actions with the autostart in place -> expected bootout, stop, apply, bootstrap on all three (got $cv_auto, exit $cv_rc)"
+  status=1
+fi
+rm -rf "$cv_home/Library"
 # CV-12) colima or jq not on PATH -> item, nothing probed. The PATHs: yq and
 #        git, the host stubs, and a copy of the system dirs without colima
 #        and jq (and, for the jq case, the fake colima in front).
