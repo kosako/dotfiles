@@ -668,16 +668,23 @@ check_git_env_isolation() {
 
 # The ci VM's answers when it is guarded (Colima 0.10.3, measured
 # 2026-11-29): the guard's table as nft prints it in the VM, a mount table
-# without a host share, and the default route via the host gateway. doctor's
-# CI runner VM section (test-doctor.sh CV) and the autostart wrapper
-# (test-ci-runner-autostart.sh) read the VM with the same three commands and
-# must agree on these, so both tests take the answers from here.
+# without a host share, the default route via the host gateway, and the first
+# name the DNS check resolves. doctor's CI runner VM section (test-doctor.sh
+# CV) and the autostart wrapper (test-ci-runner-autostart.sh) read the VM
+# with the same commands and must agree on these, so both tests take the
+# answers from here.
 # shellcheck disable=SC2034  # used by the tests that source this file
 ci_vm_nft_measured="$(printf 'table inet dotfiles_ci_guard {\n\tchain forward {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n\t\tip daddr 192.168.5.2 drop\n\t\tmeta nfproto ipv6 drop\n\t}\n}')"
 # shellcheck disable=SC2034
 ci_vm_mount_healthy="$(printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'fusectl on /sys/fs/fuse/connections type fusectl (rw,nosuid,nodev,noexec,relatime)')"
 # shellcheck disable=SC2034
 ci_vm_route_healthy='default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3 metric 200 '
+# shellcheck disable=SC2034
+ci_vm_dns_healthy='github.com'
+# The DNS check's script (#710), the same in the wrapper and in doctor: both
+# tests pin the call they see to it, and test-ci-runner-vm.sh runs it.
+# shellcheck disable=SC2016,SC2034
+ci_vm_dns_script='export RES_OPTIONS="timeout:1 attempts:2"; for name in github.com colima.internal; do getent ahostsv4 "$name" >/dev/null; case $? in 0) echo "$name"; exit 0 ;; 2) ;; *) exit 1 ;; esac; done; echo none'
 
 # Answers on which the autostart wrapper and doctor's CI runner VM section
 # must give the same verdict (#721): the two read the VM with their own copy
@@ -685,23 +692,25 @@ ci_vm_route_healthy='default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.3
 # entry here is an answer that would be dangerous if only one of them passed
 # it (serve started on a VM doctor calls unguarded, or a VM the wrapper
 # refuses reported as guarded). One entry per case: the label, the verdict,
-# then the mount, route and nft answers (the healthy ones where the case does
-# not vary them). The verdict is "pass" (doctor: no share and the guard ok;
-# the wrapper: serve) or "refuse" (doctor: not both of those; the wrapper:
-# exit 1, no serve). test-doctor.sh (CV-14) and test-ci-runner-autostart.sh
+# then the mount, route, nft and DNS answers (the healthy ones where the case
+# does not vary them; the DNS answer may be left out). The verdict is "pass"
+# (doctor: no share, the guard and the DNS ok; the wrapper: serve) or
+# "refuse" (doctor: not all of those; the wrapper: exit 1, no serve). test-doctor.sh (CV-14) and test-ci-runner-autostart.sh
 # (6x) run every entry, each against its own side.
 ci_vm_case_labels=()
 ci_vm_case_verdicts=()
 ci_vm_case_mounts=()
 ci_vm_case_routes=()
 ci_vm_case_nfts=()
-# ci_vm_case LABEL VERDICT MOUNT ROUTE NFT
+ci_vm_case_dns=()
+# ci_vm_case LABEL VERDICT MOUNT ROUTE NFT [DNS]
 ci_vm_case() {
   ci_vm_case_labels+=("$1")
   ci_vm_case_verdicts+=("$2")
   ci_vm_case_mounts+=("$3")
   ci_vm_case_routes+=("$4")
   ci_vm_case_nfts+=("$5")
+  ci_vm_case_dns+=("${6-$ci_vm_dns_healthy}")
 }
 ci_vm_case "the answers as measured" pass \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured"
@@ -735,6 +744,16 @@ ci_vm_case "the drop on another address than the gateway" refuse \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "${ci_vm_nft_measured/192.168.5.2/192.168.5.9}"
 ci_vm_case "a second table after the guard's" refuse \
   "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$(printf '%s\ntable inet other {\n}' "$ci_vm_nft_measured")"
+ci_vm_case "only the VM's own name resolving" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" colima.internal
+ci_vm_case "no name resolving" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" none
+ci_vm_case "an empty DNS answer" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" ''
+ci_vm_case "a DNS answer after a blank line" pass \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" $'\ngithub.com'
+ci_vm_case "a DNS answer with another line" refuse \
+  "$ci_vm_mount_healthy" "$ci_vm_route_healthy" "$ci_vm_nft_measured" $'github.com\nnone'
 
 # other_owner_exec_file — print one regular file of another user that has its
 # owner-execute bit set but that the current user cannot execute (a system

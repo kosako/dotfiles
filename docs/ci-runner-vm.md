@@ -12,7 +12,7 @@ otel backend が載る default の profile とは別の VM にし、CI の job �
 | VM の作成・停止 | 人 | `colima start --profile ci --save-config=false`。login のときの起動は下の自動起動 |
 | VM の中身(disk、docker の image と container)、Colima の状態(`~/.colima/_lima/` など) | Colima(管理しない) | Colima |
 | runner の本体と設定(`~/.config/agent-tools/ci-runner.json`。`docker_context` は `colima-ci`) | agent-tools | 人が設定を書く。runner は下の自動起動が起こす(手で `serve` や `once` を動かしてもよい) |
-| login のときの自動起動 | dotfiles(ci-runner-autostart module、[ci-runner-autostart](ci-runner-autostart.md)) | launchd(wrapper が `--save-config=false` で起こし、守りを確かめてから runner を起動する) |
+| login のときの自動起動 | dotfiles(ci-runner-autostart module、[ci-runner-autostart](ci-runner-autostart.md)) | launchd(wrapper が `--save-config=false` で起こし、守りと DNS を確かめてから runner を起動する) |
 
 apply は file を置くだけで、VM を作りも起動もしない。personal の profile だけが module を列挙する。
 
@@ -30,6 +30,7 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
     転送し、host の全 interface に出る port もある。CI の VM は host に何も出す必要がない。
   - `sshConfig: false`。`~/.ssh/config` を書き換えない。
   - 下の「塞ぐ規則」の provision の script。
+- provision の script はもう 1 つあり、VM の DNS を今の IP に合わせる(下の「VM の DNS」)。
 - Colima 0.10.3 が書く key をすべて書く。書かない key は Colima の既定になり、既定は上の守りを外す。
 
 ## 初回の手順
@@ -50,7 +51,7 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
    出力に `error running after-boot provision script(s)` の warning が出たら、塞ぐ規則がかかっていない。VM は起動して
    しまうので、止めて原因を見る(`colima stop --profile ci`)。
 
-3. 確かめる。`./scripts/doctor.sh` の「CI runner VM」の節が、host の共有なしと、規則ありを ok で出す。docker の context が
+3. 確かめる。`./scripts/doctor.sh` の「CI runner VM」の節が、host の共有なし、規則あり、名前を引けることを ok で出す。docker の context が
    `colima` のままであることも見る(`docker context show`)。
 
 4. 塞いでいることを、container から確かめる。default の profile の otel backend が動いていて、host の `127.0.0.1:4318` が
@@ -88,6 +89,27 @@ CI の job(container)から、host の loopback で待ち受ける service(otel 
 実測(2026-11-29、使い捨ての profile)では、規則がないとき container から host の `127.0.0.1:4318` が `404` を返し、規則が
 あると timeout になった。DNS と GitHub には届いた。規則は VM の再起動の後にもかかり、VM の中で docker を再起動しても残った。
 
+## VM の DNS
+
+VM と container は、VM の中の dnsmasq に、VM 自身の IP(`192.168.5.x`)で問い合わせる。VM の IP は起動のたびに DHCP で決まり、
+変わりうる。
+
+- Colima は起動のたびに、今の IP を dnsmasq の設定(`/etc/dnsmasq.d/01-colima.conf`)と `/etc/resolv.conf` に書く。ただし 0.10.3 は、
+  dnsmasq に更新が来ているとこれを飛ばす。入っているかを `apt list` の `[installed` で見ていて、更新待ちの表示は
+  `[upgradable from: …]` になるため。Colima の main では直っている(abiosoft/colima#1640、2026-12-22 の時点で release は無い)。
+- 飛ばされた起動で IP が変わると、dnsmasq は前の IP で待ち受けられずに止まり、VM からも container からも名前を引けない。
+  2026-12-16 の再起動で起き、runner が 3 つとも GitHub につながらなかった(#710)。
+- そこで 2 つ目の provision の script(`mode: dependency`)が、起動のたびに、default route の IP を 2 つの file に書いて dnsmasq を
+  起動し直す。Colima が書けた起動では、同じ IP を書くだけになる。初回の起動では Colima の設定がまだ無いので、何もしない。
+  default route がちょうど 1 つで、IP が読めるときだけ書き、ほかは何も書かずに失敗する。
+- `dependency` は root で、Lima が起動の途中に走らせる `apt-get update` より前に走る。`after-boot` ではこの後になる。
+  rsync がまだ入っていない作ったばかりの VM では、名前を引けない `apt-get update` を 5 分以上待った(実測)。
+- nameserver を gateway(`192.168.5.2`)にはしない。container は VM の `/etc/resolv.conf` を写すので、gateway への問い合わせは
+  上の「塞ぐ規則」が落とす。
+
+実測(2026-12-22、使い捨ての profile)では、2 つの file に使われていない IP を書いて起動し直すと、script が無いときは dnsmasq が
+止まって名前を引けず、あるときは VM からも container からも引けた。塞ぐ規則も効いたままだった。
+
 ## Colima の動き(実測、colima 0.10.3)
 
 - `~/.colima/<profile>/colima.yaml` が先にあれば、`colima start --profile <profile>` はそれで VM を作る。
@@ -95,7 +117,7 @@ CI の job(container)から、host の loopback で待ち受ける service(otel 
   同じ)。`--save-config=false` を付けると、作るときも、起動し直すときも、file に触れない。
 - `mounts: []` は `$HOME` を書き込み可で共有する。`mounts: null` は何も共有しない。
 - provision の script が失敗しても、`colima start` は成功で終わる(exit 0)。after-boot は warning を 1 行出し、system は何も
-  出さない。VM は規則なしで動く。
+  出さない。VM は規則なしで動く。`mode: dependency` の失敗は、VM の中の `/var/log/cloud-init-output.log` にだけ残る。
 - `autoActivate: false` で、docker の context は変わらない。context `colima-ci` は作られる。
 - `portForwarder: none` でも、docker の context は使える。lima は host の port を 1 つも持たない。
 
@@ -105,9 +127,37 @@ CI の job(container)から、host の loopback で待ち受ける service(otel 
 2. 使い捨ての profile で確かめる。file を `~/.colima/<使い捨ての名前>/colima.yaml` に写し(hostname だけ替える)、
    `colima start --profile <名前> --save-config=false` で起動して、上の「初回の手順」の 3 と 4 を当てる。終わったら
    `colima delete --profile <名前> --data --force` で消す。
-3. merge の後に apply し、`colima stop --profile ci` と `colima start --profile ci --save-config=false` で起動し直す。
+3. merge の後に、下の「VM を起動し直す」の手順で apply と起動をやり直す。
 
 disk は増やすことしかできない。memory と CPU は、起動し直すと効く。
+
+## VM を起動し直す
+
+自動起動([ci-runner-autostart](ci-runner-autostart.md))を使っているときは、runner が job を流していない間に、自動起動の job を先に
+止める。止めずに VM だけを止めると、launchd が 60 秒以内に wrapper を起こし直し、apply する前に、古い file のまま VM が起動しうる。
+
+```sh
+launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner
+colima stop --profile ci
+chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
+```
+
+最後の bootstrap で wrapper が VM を起こし、守りと DNS を確かめてから runner を起動する。
+
+自動起動を使っていないとき、この login の間だけ job を止めてあるとき(plist は残る)は、job に触れずに VM だけを起動し直す。
+
+```sh
+colima stop --profile ci
+chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+colima start --profile ci --save-config=false
+```
+
+どちらの手順でも、wrapper を一緒に apply する。設定だけが新しいと、今か次の login で、古い wrapper が新しい検査をしないまま runner を
+起動しうるため。
+
+job が登録されているかは `launchctl print gui/$(id -u)/local.dotfiles.ci-runner` で分かる(exit 113 なら登録されていない)。doctor の
+action も同じ command で見分けて、どちらかの手順を出す。読み取れなければ手順を決めず、この command を案内する。
 
 ## doctor
 
@@ -118,8 +168,9 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 | managed の file があるか | 無ければ action(`mkdir -p ~/.colima` → `chezmoi apply`)。何も問い合わせない |
 | colima と jq があるか | 無ければ item で、何も問い合わせない |
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
-| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(止める → apply → 起動)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
-| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(止める → apply → 起動)。route が読めない、default route が 1 つでない → 未確認 |
+| 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(上の「VM を起動し直す」)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
+| 動いている VM の DNS(`colima ssh --profile ci -- sh -c '…'` で、`github.com`、`colima.internal` の順に `getent` で引く) | `github.com` を引ければ ok。VM の dnsmasq だけが答える `colima.internal` しか引けない → warn(Mac が offline か)。どちらも引けない → action(上の「VM を起動し直す」)。答えない・読めない、`getent` が名前が無い(exit 2)以外で失敗した → 未確認 |
+| 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(上の「VM を起動し直す」)。route が読めない、default route が 1 つでない → 未確認 |
 
 login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。
 
@@ -131,6 +182,7 @@ preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply 
   container から届きうる(測っていない)。届く先を internet だけにするなら、private の address の範囲も塞ぐ(別に決める)。
 - 規則は VM の中にある。VM の中で root になれる process は外せる。job は container の中で、capability を持たずに動く
   (runner が `--cap-drop ALL` と `no-new-privileges` で起動する)ので、container の中からは VM の規則を変えられない。
+- DNS の script が IP を書くのは起動のときだけ。動いている間に DHCP の IP が変わると、次の起動まで名前を引けない(起きたことは無い)。
 - 規則の script が失敗しても VM は起動する。doctor が見るのは doctor を走らせた時点だけ。
   手で `personal-ci-runner serve` や `once` を起動するときは、起動前に守りを確かめない。
   自動起動では wrapper が `serve` の起動前に VM の守りを確かめる。合わなければ `serve` を起動しない
@@ -143,7 +195,8 @@ preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply 
 ## 検証
 
 - `scripts/test-ci-runner-vm.sh`: personal だけが apply すること、managed-by の見出し、pin した値、守りの値の 1 つずつ、
-  mode(0644 / 0755)、`~/.colima` のほかの file に触れないこと。
+  mode(0644 / 0755)、`~/.colima` のほかの file に触れないこと。DNS の script は、ダミーの `ip` と `systemctl` で動かし、IP が
+  変わったとき・同じとき・決まらないとき・`ip` が失敗したとき・初回の 5 つを見る。DNS を検査する command も、ダミーの `getent` で動かす。
 - `scripts/test-doctor.sh` の CV の case: 偽の colima で、上の doctor の表の分岐と、読み取りだけの command を走らせることを
   見る。規則の table は、実測の表示と、managed の script から取り出したものの 2 つで ok になる。
 - 実機の確かめ方は上の「初回の手順」の 3 と 4。

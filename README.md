@@ -48,8 +48,8 @@ personal project として段階的に作っている。現時点の実装状況
 | agent-tools の残量の読み取り口の設定(`usage-reader.json`、[docs/agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md)) | 実装済み・実機適用済み(personal のみ、#301) |
 | local の OpenTelemetry backend の定義(grafana/otel-lgtm の compose file。image は版と digest で固定、port は 127.0.0.1 だけ、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#514) |
 | AI agent の telemetry の dashboard と、再収集のための生データの保管(Grafana の provisioning、Collector の file の出力、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#517) |
-| CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぐ、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行う) |
-| CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りを確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み(personal のみ、#656) |
+| CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぎ、VM の DNS を起動のたびに今の IP に合わせる、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行う) |
+| CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りと DNS を確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み(personal のみ、#656) |
 | private backup の自動の取得(launchd の user agent が login と毎日起動し、前回の完全な自動の backup から 7 日を過ぎたら取る、[docs/private-backup.md](docs/private-backup.md)) | 実装済み(personal のみ、#671。置き場の file は人が書く) |
 | 別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI `dev-tunnel`([docs/dev-tunnel.md](docs/dev-tunnel.md)) | 実装済み(personal のみ、#706。設定の file は人が書く) |
 
@@ -229,7 +229,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [streamdeck.md](docs/streamdeck.md) — Stream Deck のキーの配置と、入れ方・戻し方(プロファイルは暗号化バックアップが持つ)。
     - [agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md) — agent-tools の残量の読み取り口の設定(`usage-reader.json`)。
     - [otel-backend.md](docs/otel-backend.md) — local の OpenTelemetry backend(container runtime の初回の手順と compose file)。
-    - [ci-runner-vm.md](docs/ci-runner-vm.md) — CI の self-hosted runner 用の Colima の profile `ci`(初回の手順と、host の loopback を塞ぐ規則)。
+    - [ci-runner-vm.md](docs/ci-runner-vm.md) — CI の self-hosted runner 用の Colima の profile `ci`(初回の手順、host の loopback を塞ぐ規則、VM の DNS)。
     - [ci-runner-autostart.md](docs/ci-runner-autostart.md) — CI の runner の login のときの自動起動(launchd の値の実測と、入れる・止める手順)。
     - [git-hook-gates.md](docs/git-hook-gates.md) — commit 境界 gate の配線(実体は agent-tools)。
     - [ssh.md](docs/ssh.md) — `~/.ssh/config` と 1Password SSH agent。
