@@ -139,13 +139,16 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 ```sh
 launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner
 colima stop --profile ci
-chezmoi apply ~/.colima/ci/colima.yaml
+chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
 ```
 
-最後の bootstrap で wrapper が VM を起こし、守りと DNS を確かめてから runner を起動する。自動起動を使っていなければ、
+apply には wrapper も含める。片方だけが新しいと、wrapper が新しい設定を確かめないまま runner を起動しうるため。最後の bootstrap で
+wrapper が VM を起こし、守りと DNS を確かめてから runner を起動する。
+
+自動起動を使っていないとき、この login の間だけ job を止めてあるとき(plist は残る)は、job に触れずに VM だけを起動し直す。
 `colima stop --profile ci`、`chezmoi apply ~/.colima/ci/colima.yaml`、`colima start --profile ci --save-config=false` の順に行う。
-doctor の action も、自動起動の plist があるかを見て、どちらかの手順を出す。
+doctor の action も、job が登録されているかを `launchctl print` で見て、どちらかの手順を出す。
 
 ## doctor
 

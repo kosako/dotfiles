@@ -4041,23 +4041,40 @@ ci_vm_table="dotfiles_ci_guard"
 # Stop, put the managed file back, start from it: each start applies the
 # file's mounts (measured: a VM started from another share list keeps none
 # after a start from `mounts: null`) and runs the provision scripts again.
-# With the autostart's plist in place its job goes down first and brings the
-# VM back (lima_vm_restart_steps): launchd starts the wrapper again within a
-# minute, which would start the VM from the old file between the stop and
-# the apply, and serve may be running a CI job (Codex review, PR #734).
-ci_vm_restart_steps=()
-ci_vm_restart_note=""
-ci_vm_autostart_plist=""
-if [[ -f "$otel_ci_autostart_plist" ]]; then
-  ci_vm_autostart_plist="$otel_ci_autostart_plist"
-  ci_vm_restart_note=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
-fi
-while IFS= read -r ci_vm_step; do
-  ci_vm_restart_steps+=("$ci_vm_step")
-  if [[ "$ci_vm_step" == "\$ colima stop --profile $ci_vm_profile" ]]; then
-    ci_vm_restart_steps+=("\$ chezmoi apply $(shell_quote_safe "$ci_vm_config")")
+# ci_vm_restart_action REASON — record REASON as an action with those steps.
+# While the autostart job is loaded (the next section) it goes down first and
+# brings the VM back (lima_vm_restart_steps), and the wrapper is applied with
+# the VM's file: launchd starts the wrapper again within a minute, which would
+# start the VM from the old file between the stop and the apply, serve may be
+# running a CI job, and the new file must not meet an old wrapper. A job a
+# person took down for this login (its plist stays; launchctl print exits
+# 113) stays down: the VM alone restarts. Any other answer counts as loaded
+# (Codex review, PR #734).
+ci_autostart_label="local.dotfiles.ci-runner"
+ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
+ci_autostart_wrapper="$HOME/.config/dotfiles/ci-runner-autostart"
+ci_vm_restart_action() {
+  local reason="$1" domain plist="" targets step steps=()
+  domain="gui/$(id -u)"
+  targets="$(shell_quote_safe "$ci_vm_config")"
+  if [[ -f "$ci_autostart_plist" ]]; then
+    bounded_probe launchctl print "$domain/$ci_autostart_label"
+    if [[ "$probe_rc" != "113" ]]; then
+      plist="$ci_autostart_plist"
+      reason+=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
+      if module_active_for_profile "$profile" ci-runner-autostart; then
+        targets+=" $(shell_quote_safe "$ci_autostart_wrapper")"
+      fi
+    fi
   fi
-done < <(lima_vm_restart_steps "colima-$ci_vm_profile" 0 "$ci_vm_autostart_plist" "gui/$(id -u)")
+  while IFS= read -r step; do
+    steps+=("$step")
+    if [[ "$step" == "\$ colima stop --profile $ci_vm_profile" ]]; then
+      steps+=("\$ chezmoi apply $targets")
+    fi
+  done < <(lima_vm_restart_steps "colima-$ci_vm_profile" 0 "$plist" "$domain")
+  action "$reason" "${steps[@]}"
+}
 # report_ci_vm_runtime — the profile's state, then the running VM's checks.
 # `colima list --json` prints one JSON object per profile; a profile that
 # was never started has no line. An answer that is not that shape is "not
@@ -4137,8 +4154,7 @@ report_ci_vm_shares() {
     return 0
   fi
   if [[ "$shares" -gt 0 ]]; then
-    action "CI runner VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) with the VM — anything that can use the VM's docker (the CI runner) can bind them into a container; the managed file shares none (mounts: null), so the VM runs on other settings$ci_vm_restart_note" \
-      "${ci_vm_restart_steps[@]}"
+    ci_vm_restart_action "CI runner VM shares $shares host director$([[ "$shares" -eq 1 ]] && echo y || echo ies) with the VM — anything that can use the VM's docker (the CI runner) can bind them into a container; the managed file shares none (mounts: null), so the VM runs on other settings"
   else
     ok "CI runner VM: no host directory is shared with the VM"
   fi
@@ -4178,8 +4194,7 @@ report_ci_vm_guard() {
       return 0
       ;;
     *)
-      action "CI runner VM unguarded: the guard's nftables table is not in the VM (exit $probe_rc) — a CI job reaches the services on this host's loopback through the host gateway; the guard's script runs at every start, and Colima starts the VM even when it fails (its start output then warns about the after-boot provision script)$ci_vm_restart_note" \
-        "${ci_vm_restart_steps[@]}"
+      ci_vm_restart_action "CI runner VM unguarded: the guard's nftables table is not in the VM (exit $probe_rc) — a CI job reaches the services on this host's loopback through the host gateway; the guard's script runs at every start, and Colima starts the VM even when it fails (its start output then warns about the after-boot provision script)"
       return 0
       ;;
   esac
@@ -4192,8 +4207,7 @@ report_ci_vm_guard() {
   if [[ "$got" == "$want" ]]; then
     ok "CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
   else
-    action "CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback$ci_vm_restart_note" \
-      "${ci_vm_restart_steps[@]}"
+    ci_vm_restart_action "CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
   fi
 }
 # report_ci_vm_dns — the VM must resolve names, or the runner in it cannot
@@ -4221,8 +4235,7 @@ report_ci_vm_dns() {
       warn "CI runner VM: the VM's DNS server answers but github.com does not resolve (is this Mac offline?)"
       ;;
     none)
-      action "CI runner VM resolves no names: its DNS server does not answer on the VM's address — the runner cannot reach GitHub and jobs wait; the managed file's provision script sets the address at every start$ci_vm_restart_note" \
-        "${ci_vm_restart_steps[@]}"
+      ci_vm_restart_action "CI runner VM resolves no names: its DNS server does not answer on the VM's address — the runner cannot reach GitHub and jobs wait; the managed file's provision script sets the address at every start"
       ;;
     *)
       warn "CI runner VM DNS not checked: the check gave an unexpected answer"
@@ -4253,9 +4266,6 @@ section "CI runner autostart (report-only)"
 # docs/ci-runner.md), and the job's state from `launchctl print` through
 # bounded_probe. It starts and stops nothing. The VM's own checks are the
 # section above; the wrapper repeats them before every serve.
-ci_autostart_label="local.dotfiles.ci-runner"
-ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
-ci_autostart_wrapper="$HOME/.config/dotfiles/ci-runner-autostart"
 ci_autostart_runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
 ci_autostart_config="$HOME/.config/agent-tools/ci-runner.json"
 ci_autostart_log="$HOME/Library/Logs/dotfiles-ci-runner.log"
