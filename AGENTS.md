@@ -23,6 +23,7 @@
 - GitHub Pull Requests は変更内容、検証結果、残リスク、merge 記録に使う。
 - `main` への直接 commit は例外扱いにする。
 - script、policy、capability、profile、install、secret、network、AI agent 境界に関わる変更は PR 必須。
+- AI agent の制限を**緩める** PR は、agent が merge せず、人が merge する(#738)。Claude Code・Codex・OpenCode の権限、守りの hook、commit の gate、profile の capability などに触れる PR は draft で出し、`docs/github-workflow.md` の「agent の制限を緩める PR」に従う。緩めるかどうかを見分けられないときは、緩めるものとして扱う。
 - main 直 commit の例外を使った場合は、Notion worklog または follow-up Issue に理由を残す。
 
 署名(commit/tag gpgsign)は **git config の責務**で AI 指示ではないため、AGENTS.md では扱わない。既定 off・opt-in は per repo/context で、正本は `docs/git-identity.md` と `dot_gitconfig`(#97)。

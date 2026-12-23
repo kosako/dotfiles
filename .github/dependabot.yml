@@ -1,5 +1,5 @@
 # CI の action (commit の SHA で固定) の新しい版を、週 1 回 PR で知らせる (#433)。
-# merge は人が確かめてから行う (自動では merge しない。docs/update-policy.md)。
+# 自動 merge は設定しない。merge の条件は docs/update-policy.md (#738)。
 version: 2
 updates:
   - package-ecosystem: "github-actions"

@@ -34,7 +34,7 @@ main
 5. validation を実行する。
 6. PR を作る。
 7. PR に検証結果と残リスクを書く(見出しは下記「PR に書くこと」)。
-8. PR を merge する。
+8. PR を merge する。agent の制限を緩める PR は、下記のとおり人が merge する。
 9. 必要なら Notion worklog / handoff notes を更新する。
 
 推奨 branch 名(`<種別>/<Issue 番号>-<要約>`。種別は `feat` / `fix` / `docs` / `chore` / `refactor` など):
@@ -71,6 +71,53 @@ docs/244-245-247-audit-docs
 - install、secret、network、AI agent 境界に関わる変更。
 - `AGENTS.md` や repository 運用ルールの変更。
 
+## agent の制限を緩める PR(人が merge する)
+
+AI agent に何を許し何を止めるかの設定は、agent 自身も書ける。縛られる側が縛りを緩められないように、制限を**緩める** PR だけは
+人が merge する(#738)。締める PR と中立の PR は、ほかの PR と同じ条件で agent が merge してよい。
+
+次のどれかに当たる変更を「緩める」とする。capability や値の向き(`true` / `false`)ではなく、出来上がる設定で判断する。
+一部の profile や、一部の file しか配備していない環境だけで緩む変更も含む。
+
+1. agent が確認なしでできることを増やす。allow を足す・広げる変更と、手元の file から allow を取り込む経路を足す・広げる変更。
+2. agent を止めるものを外す・効く範囲を狭める。deny・ask・prompt・forbidden・`deny_read`、守りの hook、commit の gate、sandbox、
+   起動の guard、必須の check が当たる。agent の起動を許す directory を増やす変更と、止めるものを配る module や capability を
+   profile から外す変更も含む。
+3. agent に代わって承認に答える hook、外へ送る設定、plugin を足す。既にある送信の、送り先や送る中身を広げる変更も含む。
+4. `environmentKind` の禁止の表を緩める。`installPackages`・`installGuiApps`・`allowSecretsAccess`・`allowNetworkTunnels` を
+   `true` にする。
+5. この節の「緩める」の意味や対象を狭める。手順を省く。
+
+対象の file は次のとおり。ここに無い file でも、上の 5 つに当たる変更なら同じに扱う。
+
+- Claude Code: `dot_claude/modify_settings.json.tmpl`
+- Codex: `dot_codex/`、`system/codex/requirements.toml`
+- OpenCode: `private_dot_config/opencode/`
+- hook と gate の共通の部品: `.chezmoitemplates/`
+- commit の gate: `private_dot_config/git-hook-gates/`、`dot_gitconfig` の `hooks.gitconfig` の include
+- 配る範囲: `.chezmoidata/profiles.yaml`・`.chezmoidata/modules.yaml`・`.chezmoidata/capabilities.schema.yaml`、`.chezmoiignore`
+- 禁止の表: `scripts/lib-policy.sh` の `environment_kind_forbidden_*`
+- 起動の guard と既定の flag: `dot_zshrc` の agent の関数
+- 必須の check: `.github/repo-baseline.json`
+- この決まり: `AGENTS.md` の該当の項目、この節、PR の template の「agent の制限への影響」
+
+手順:
+
+1. 対象の file に触れる PR は、最初から draft で出す。
+2. PR の「agent の制限への影響」に、緩める・締める・中立のどれかと理由を書く。緩める変更が 1 つでも混ざれば「緩める」とする。
+3. review の依頼に、`agent の制限: 緩める`(または `締める`・`中立`)の 1 行を理由つきで返すことを入れる。結果のコメントに
+   その行を載せる。
+4. PR の本文と review の両方が「締める」か「中立」のときだけ、agent が draft を外し、ほかの PR と同じ条件で merge してよい。
+5. どちらかが「緩める」のとき、行が無いとき、見分けられないときは、draft のままにする。何が新しくできるようになるかを
+   1〜2 文で伝え、人に merge を頼む。
+6. 差分が変わったら、PR の本文と review の両方の判定を取り直す。draft を外した後なら、draft に戻してから取り直す
+   (`gh pr ready --undo`)。途中から対象の file に触れたときも同じ。
+
+draft の PR は、draft を外すまで GitHub が merge を受け付けない。agent が使う merge 前の検査(`personal-merge-preflight`)は
+draft かどうかも制限への影響も見ず、ほかの条件がそろえば ok を返す(#739 で確認)。検査の ok を、draft を外してよい根拠にしない。
+この決まりは手順の約束で、強制ではない。同じ account で動く agent は draft を外せる。守られなかった例が出たら、merge 前の検査で
+強制する。
+
 ## main 直 commit の例外
 
 main 直 commit は例外扱いにする。
@@ -90,6 +137,7 @@ main 直 commit は例外扱いにする。
 - 関連 Issue: 対応 Issue(`Closes #N`)。
 - 検証結果: 実行した検証。
 - 副作用: install / secret / network / `chezmoi apply` の有無。
+- agent の制限への影響: 対象の file に触れるか。触れるなら、緩める・締める・中立のどれかと理由。
 - 残リスク: 残っているリスク。
 - 補足: 上記以外の補足。secret・内部 URL・組織 / クライアント固有の機密情報は書かない。次にやることは
   PR には書かず、Notion worklog の `Next` か follow-up Issue に残す。
@@ -240,6 +288,7 @@ VM 検証は行わない(2026-06-12 決定: throwaway destination + CI render �
 
 - Issue なしで大きな scope を始める。
 - PR に validation を書かずに merge する。
+- agent の制限を緩める PR を、agent が merge する。
 - policy violation と report-only warning を混同する。
 - secret、token、private endpoint、会社・クライアント固有情報を Issue / PR に書く。
 - `main` へ常用的に直接 commit する。
