@@ -377,7 +377,7 @@ case "$result" in
     exit 0
     ;;
   incomplete)
-    say "INCOMPLETE: $name is missing files that could not be captured (fix what the lines above name); trying again tomorrow"
+    say "INCOMPLETE: files can be missing from $name (fix what the lines above name); trying again tomorrow"
     notify "Automatic backup was incomplete. See ~/Library/Logs/dotfiles-private-backup.log"
     ;;
   unknown)

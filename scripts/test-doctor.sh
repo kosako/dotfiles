@@ -3025,7 +3025,7 @@ pa_expect "stopped run and no complete backup -> warns" -- \
 pa_healthy
 pa_write_record incomplete 0 "$pa_archive" 2 4
 pa_expect "incomplete run -> warn" -- \
-  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z was INCOMPLETE (archive: $pa_archive): files that could not be captured are missing from it; the wrapper tries again the next day, and $pa_log names the paths concerned and says why" \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z was INCOMPLETE (archive: $pa_archive): files can be missing from it; the wrapper tries again the next day, and $pa_log names the paths concerned and says why" \
   ! "complete (archive:"
 # PA-5) an unreadable record and a destination file of the wrong form ->
 #       warns, and the path in it is not printed.

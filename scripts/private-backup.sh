@@ -867,7 +867,7 @@ cmd_backup() {
       [[ -z "$incomplete_what" ]] || incomplete_what+=" and "
       incomplete_what+="$refused_paths declared path(s) were refused as unsafe or not canonical"
     fi
-    warn "capture INCOMPLETE: $incomplete_what; those files are missing from this archive (fix the entries warned about above and back up again)"
+    warn "capture INCOMPLETE: $incomplete_what; files can be missing from this archive (fix the entries warned about above and back up again)"
   fi
   item "destination: $out"
   if [[ "$assume_yes" -ne 1 ]]; then

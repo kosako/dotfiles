@@ -1812,7 +1812,8 @@ if [[ "$(uname)" == "Darwin" ]]; then
     fl_left=""
     [[ ! -e "$fl_tree" ]] || fl_left="$(find "$fl_tree" -type f | LC_ALL=C sort)"
     if [[ "$fl_before" == "$fl_both;$fl_both;$fl_both;" && "$fl_left" == "$fl_want_left" && "$fl_out" == "$fl_want_out" ]] \
-      && { [[ ! -e "$fl_outside" ]] || [[ "$(fl_flags "$fl_outside")" == "$fl_both" ]]; }; then
+      && { [[ -z "$fl_want_out" ]] || [[ "$fl_outside" -ef "$fl_tree/files/c" ]]; } \
+      && { [[ -z "$fl_want_out" ]] || [[ "$(fl_flags "$fl_outside")" == "$fl_both" ]]; }; then
       pass "the temp's cleanup removes its own files with a flag and an ACL and leaves one linked from outside alone ($fl_case)"
     else
       printf 'before: %s\n%s\nleft: %s\n' "$fl_before" "$fl_out" "$(head -n 3 <<< "$fl_left")" >&2

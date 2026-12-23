@@ -1416,7 +1416,7 @@ report_pba_record() {
       warn "private-backup auto: last run $attempt did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pba_log"
       ;;
     incomplete)
-      warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files that could not be captured are missing from it; the wrapper tries again the next day, and $pba_log names the paths concerned and says why"
+      warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files can be missing from it; the wrapper tries again the next day, and $pba_log names the paths concerned and says why"
       ;;
     unknown)
       warn "private-backup auto: last run $attempt could not be confirmed (the shared marker did not name its archive with a capture state); the wrapper tries again the next day; see $pba_log"
