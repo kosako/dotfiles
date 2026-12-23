@@ -322,6 +322,11 @@ fixture の HOME で回し、実 home の `~/.zcompdump` には触れない。zs
 `~/.zshenv`・`~/.zprofile`・`~/.zshrc` の読込順と PATH の順序を守る。native の `claude` と local の設定が優先される順序も見る。
 fixture の HOME と fake の mise・brew で回し、実環境には触れない。zsh が要る。
 
+## test-zshrc-interactive.sh
+
+`~/.zshrc` の対話用の設定を守る。`ls` と `cat` は標準入力か標準出力が端末でなければ元の command になり、`cd` の一覧は subshell では出ない。行末の `# 注記` は引数にならず、`ERR_RETURN` を有効にした shell で読み直しても、agent の起動ガードまで読まれる。
+疑似端末の本物の zsh と、fake の eza・bat で回す。zsh と python3 が要る。
+
 ## test-herdr-pane-name.sh
 
 `~/.zshrc` が Herdr のペインに directory の名前を付けるとき、ほかで付けた名前を上書きせず、prompt を待たせないことを守る。

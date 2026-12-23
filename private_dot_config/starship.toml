@@ -6,6 +6,10 @@
 # are private-use glyphs: git_branch (U+E0A0) needs a Powerline or Nerd Font,
 # and nodejs (U+E718) needs a Nerd Font; a terminal font without them shows
 # boxes there (#620).
+# A module starship runs a program for is listed only when it is used: the
+# prompt runs it on a plain cd, before anything in the repo is trusted. $rust
+# was dropped for that (#745: up to 1.27.0 it ran a program a repo's
+# rust-toolchain names, GHSA-r2hw-7cvg-2mf3).
 # The other defaults used here are outside the private-use area: ASCII,
 # standard symbols (git_status's ⇡ ⇣ ⇕ », the prompt's ❯, for example) or
 # emoji, which common fonts show.
@@ -18,7 +22,7 @@ format = """
 $directory\
 $git_branch$git_status$git_state\
 ${custom.git_ctx_personal}${custom.git_ctx_other}${custom.git_ctx_none}\
-$nodejs$python$golang$rust\
+$nodejs$python$golang\
 $cmd_duration$status
 $character"""
 

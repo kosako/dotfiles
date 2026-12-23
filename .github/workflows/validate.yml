@@ -115,8 +115,8 @@ jobs:
             test-preflight.sh test-private-backup.sh test-herdr-pane-name.sh
             test-install-packages.sh test-streamdeck-heal.sh test-secrets-gate.sh
             test-gitconfig.sh test-ai-clip.sh test-agent-launch-guard.sh
-            test-zshrc-compinit.sh test-zshrc-order.sh test-codex-requirements.sh
-            test-shell-syntax.sh test-lima-dns-forward.sh test-gclone.sh
+            test-zshrc-compinit.sh test-zshrc-order.sh test-zshrc-interactive.sh
+            test-codex-requirements.sh test-shell-syntax.sh test-lima-dns-forward.sh test-gclone.sh
             test-npmrc.sh test-cli-checked-versions.sh test-ci-run-suites.sh
         run: |
           set -f
@@ -172,8 +172,8 @@ jobs:
               test-policy.sh@1 test-policy.sh@2 test-preflight.sh
               test-install-packages.sh test-herdr-pane-name.sh test-streamdeck-heal.sh
               test-gitconfig.sh test-agent-launch-guard.sh test-ai-clip.sh
-              test-zshrc-compinit.sh test-zshrc-order.sh test-codex-requirements.sh
-              test-shell-syntax.sh test-lima-dns-forward.sh test-npmrc.sh
+              test-zshrc-compinit.sh test-zshrc-order.sh test-zshrc-interactive.sh
+              test-codex-requirements.sh test-shell-syntax.sh test-lima-dns-forward.sh test-npmrc.sh
               test-gclone.sh test-cli-checked-versions.sh test-ci-run-suites.sh
             # Two at a time: the group ends well before the doctor groups,
             # and fewer suites side by side keep the timing bounds of

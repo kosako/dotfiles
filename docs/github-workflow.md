@@ -183,6 +183,7 @@ runner 自体が GitHub との通信を失う障害は、この再試行の対�
 ./scripts/test-ai-clip.sh
 ./scripts/test-zshrc-compinit.sh
 ./scripts/test-zshrc-order.sh
+./scripts/test-zshrc-interactive.sh
 ./scripts/test-herdr-pane-name.sh
 ./scripts/test-codex-requirements.sh
 ./scripts/test-lima-dns-forward.sh
