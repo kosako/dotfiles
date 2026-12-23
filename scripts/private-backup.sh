@@ -399,20 +399,31 @@ validate_extracted_tree() {
 # still could not be removed is named by the temp's own path (#335).
 # On macOS `cp -p` and `tar -xp` also copy the file flags and the ACL, and a
 # copy that is immutable (uchg), append-only (uappnd) or denied deletion
-# cannot be removed either, so those are cleared first (#751). Only on
-# files with one link: a crafted archive can hold a hardlink to a file
-# outside the temp, whose flags are not ours to change. find picks each
-# file for the same reason: "chmod -RN" follows a symlink to its target.
+# cannot be removed either, so those are cleared first (#751). Only on a
+# file whose every link is in the temp: a crafted archive can hold a
+# hardlink to a file outside, whose flags are not ours to change. A file
+# with more links than names found here is such a one and stays. find picks
+# each file for the same reason: "chmod -RN" follows a symlink to its target.
 # The flags go before the ACL, in one shell: chmod -N fails on an immutable
 # file, and macOS's find may run a second "-exec ... +" before the first.
 remove_workdir() {
-  local dir="$1"
+  local dir="$1" own=""
   [[ -n "$dir" && -e "$dir" ]] || return 0
   if [[ "$(uname)" == "Darwin" ]]; then
     find "$dir" -type d -exec /bin/sh -c \
       '/usr/bin/chflags nouchg,nouappnd "$1"; /bin/chmod -N "$1"; /bin/chmod u+rwx "$1"' sh {} \; 2>/dev/null || true
     find "$dir" -type f -links 1 -exec /bin/sh -c \
       '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh {} + 2>/dev/null || true
+    own="$(find "$dir" -type f -links +1 -exec /usr/bin/stat -f '%d:%i %l' {} + 2>/dev/null \
+      | awk '{ n[$1]++; l[$1] = $2 } END { for (k in n) if (n[k] == l[k]) printf " %s ", k }')" || own=""
+    if [[ -n "$own" ]]; then
+      OWN="$own" find "$dir" -type f -links +1 -exec /bin/sh -c 'for f do
+          case "$OWN" in
+            *" $(/usr/bin/stat -f %d:%i "$f") "*)
+              /usr/bin/chflags nouchg,nouappnd "$f"; /bin/chmod -N "$f" ;;
+          esac
+        done' sh {} + 2>/dev/null || true
+    fi
   else
     find "$dir" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
   fi

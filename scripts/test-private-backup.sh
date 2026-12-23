@@ -1281,14 +1281,16 @@ H="$case_hash" M="$(file_mode "$case_stage/files/lower")" yq -n -o=json '{
 }' > "$case_stage/manifest.json"
 make_archive "$case_stage" "$fixture_home/out/case.age"
 case_rc=0
-run restore --in "$fixture_home/out/case.age" --identity "$fixture_home/keys/id.txt" \
-  --target-home "$case_dst" --apply >/dev/null 2>&1 || case_rc=$?
+case_out="$(run restore --in "$fixture_home/out/case.age" --identity "$fixture_home/keys/id.txt" \
+  --target-home "$case_dst" --apply 2>&1)" || case_rc=$?
 case_displaced="$(find "$case_dst" -path '*/restore-backup-*' -name lower -type f)"
-if { [[ "$case_folded" -eq 1 && "$case_rc" -ne 0 && -z "$case_displaced" && "$(cat "$case_dst/lower")" == "original" ]]; } \
+if { [[ "$case_folded" -eq 1 && "$case_rc" -ne 0 && ! -e "$case_dst/.local" && "$(cat "$case_dst/lower")" == "original" ]] \
+  && grep -Fq "the manifest names one file twice, in two forms: " <<< "$case_out"; } \
   || { [[ "$case_folded" -eq 0 && "$case_rc" -eq 0 && "$(cat "$case_dst/LOWER")" == "restored" ]] \
     && [[ -f "$case_displaced" && "$(cat "$case_displaced")" == "original" ]]; }; then
   pass "two names for one file are refused before the target changes, or restored as two files where they are"
 else
+  printf '%s\n' "$case_out" >&2
   miss "case-distinct restore paths changed the target or returned the wrong status (folded=$case_folded rc=$case_rc)"
 fi
 
@@ -1679,6 +1681,7 @@ mkdir -p "$tp_fakebin" "$fixture_home/tar-pack-tmp"
 cat > "$tp_fakebin/tar" <<'SH'
 #!/bin/sh
 if [ "$1" = -cf ]; then
+  [ -z "${TP_CALLS:-}" ] || echo "$2" >> "$TP_CALLS"
   case "$TP_MODE" in
     dies)
       printf 'half-written' > "$2"
@@ -1686,7 +1689,7 @@ if [ "$1" = -cf ]; then
     drops) exec "$REAL_TAR" --exclude ./files/.ssh/config.local "$@" ;;
     keeps)
       "$REAL_TAR" "$@" || exit 1
-      cat "$2" >> "$TP_KEPT"
+      [ "$2" = - ] || cat "$2" > "$TP_KEPT"
       exit 0 ;;
   esac
 fi
@@ -1715,9 +1718,10 @@ for tp_mode in dies drops; do
   fi
 done
 tp_rc=0
-tp_out="$(TP_MODE=keeps TP_KEPT="$fixture_home/tar-pack-kept.tar" REAL_TAR="$(command -v tar)" PATH="$tp_fakebin:$PATH" \
+tp_out="$(TP_MODE=keeps TP_KEPT="$fixture_home/tar-pack-kept.tar" TP_CALLS="$fixture_home/tar-pack-calls" REAL_TAR="$(command -v tar)" PATH="$tp_fakebin:$PATH" \
   backup_in "$sc_home" "$sc_home/ok.age" 2>&1)" || tp_rc=$?
-if [[ "$tp_rc" -eq 0 ]] && age -d -i "$fixture_home/keys/id.txt" "$sc_home/ok.age" | cmp -s - "$fixture_home/tar-pack-kept.tar"; then
+if [[ "$tp_rc" -eq 0 && "$(wc -l < "$fixture_home/tar-pack-calls" | tr -d ' ')" == 1 ]] \
+  && age -d -i "$fixture_home/keys/id.txt" "$sc_home/ok.age" | cmp -s - "$fixture_home/tar-pack-kept.tar"; then
   pass "the encrypted archive is the one tar the backup packed and checked"
 else
   printf '%s\n' "$tp_out" >&2
@@ -1726,9 +1730,7 @@ fi
 
 # 26c. Files the owner cannot remove (macOS: immutable, append-only, an ACL
 #      that denies deletion) leave no copy in the temp of backup, verify or
-#      restore (#751), and the restored file keeps its flag. A file with both
-#      a flag and an ACL comes from an archive made elsewhere: "cp -p" drops
-#      the ACL of an immutable file, so backup's own never holds one.
+#      restore (#751), and the restored file keeps its flag.
 if [[ "$(uname)" == "Darwin" ]]; then
   fl_home="$fixture_home/flags-home" fl_dst="$fixture_home/flags-dst" fl_tmp="$fixture_home/flags-tmp"
   seed_home "$fl_home"
@@ -1759,20 +1761,40 @@ if [[ "$(uname)" == "Darwin" ]]; then
   else
     miss "a restored file lost its immutable flag"
   fi
-  mkdir -p "$fixture_home/flags-stage"
-  extract_archive "$fl_home/f.age" "$fixture_home/flags-stage"
-  /usr/bin/chflags uchg "$fixture_home/flags-stage/files/box/acl"
-  make_archive "$fixture_home/flags-stage" "$fixture_home/out/flag-and-acl.age"
-  fl_rc=0
-  fl_out="$(TMPDIR="$fl_tmp" run verify --in "$fixture_home/out/flag-and-acl.age" --identity "$fixture_home/keys/id.txt" 2>&1)" || fl_rc=$?
-  fl_left="$(find "$fl_tmp" -mindepth 1)"
-  if [[ "$fl_rc" -eq 0 && -z "$fl_left" ]] \
-    && [[ "$(/bin/ls -lOe "$fixture_home/flags-stage/files/box/acl")" == *uchg*"deny delete"* ]]; then
-    pass "verify leaves no copy of a file that is both immutable and deletion-denied in its temp"
-  else
-    printf '%s\nleft:\n%s\n' "$fl_out" "$fl_left" >&2
-    miss "verify failed on, or left in its temp, a file with both a flag and an ACL (rc=$fl_rc)"
-  fi
+  # What an archive made elsewhere can leave in the temp ("cp -p" drops the
+  # ACL of an immutable file, and backup makes no hardlink), so the cleanup is
+  # called on a tree built here: a file with both a flag and an ACL, the same
+  # with a second link in the tree, and one with a link outside, which must
+  # keep both and is all that stays, with a warning.
+  eval "$(sed -n '/^remove_workdir() {$/,/^}$/p' "$PB")"
+  fl_flags() { /bin/ls -lOe "$1" | sed -n '1s/.* \(uchg\) .*/\1/p; s/^ 0: //p' | paste -sd' ' -; }
+  fl_both="uchg group:everyone deny delete"
+  for fl_case in one-link inner-link outer-link; do
+    fl_tree="$fixture_home/flags-tree-$fl_case" fl_outside="$fixture_home/flags-outside"
+    mkdir -p "$fl_tree/files"
+    printf 'x\n' > "$fl_tree/files/a"
+    case "$fl_case" in
+      inner-link) ln "$fl_tree/files/a" "$fl_tree/files/b" ;;
+      outer-link) ln "$fl_tree/files/a" "$fl_outside" ;;
+    esac
+    /bin/chmod +a "everyone deny delete" "$fl_tree/files/a"
+    /usr/bin/chflags uchg "$fl_tree/files/a"
+    fl_before="$(fl_flags "$fl_tree/files/a")"
+    fl_out="$(remove_workdir "$fl_tree" 2>&1)"
+    case "$fl_case" in
+      outer-link)
+        fl_ok=0
+        [[ "$(fl_flags "$fl_outside")" == "$fl_both" && -f "$fl_tree/files/a" ]] \
+          && grep -Fq "could not remove the temp $fl_tree completely" <<< "$fl_out" && fl_ok=1 ;;
+      *) fl_ok=0; [[ ! -e "$fl_tree" && -z "$fl_out" ]] && fl_ok=1 ;;
+    esac
+    if [[ "$fl_before" == "$fl_both" && "$fl_ok" -eq 1 ]]; then
+      pass "the temp's cleanup treats a flag and an ACL together as it must ($fl_case)"
+    else
+      printf 'before: %s\n%s\n' "$fl_before" "$fl_out" >&2
+      miss "the temp's cleanup left its own file or changed one outside ($fl_case)"
+    fi
+  done
 else
   item "file flags and ACLs are macOS's; case 26c skipped"
 fi
