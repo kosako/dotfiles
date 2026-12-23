@@ -10,7 +10,7 @@ Claude Code([claude-settings](claude-settings.md))・Codex(`codex-settings`)と�
 | 対象 | 置き場所 | 管理 |
 | --- | --- | --- |
 | permission の床(secret floor の read / bash deny、外向き・昇格 bash の ask)、`autoupdate: false`、`share: "disabled"`、`instructions`(agent-tools 配布の運用ルール) | public repo(`private_dot_config/opencode/opencode.json.tmpl` → `~/.config/opencode/opencode.json`、`opencode-settings` module) | ✅ managed(personal のみ) |
-| provider / model / small_model、plugin、mcp、agent、server | `OPENCODE_CONFIG` が指す local file(例 `~/.config/opencode/opencode.local.json`。global の後に merge されるので上書きできる) | ❌ 管理外 |
+| provider / model / small_model、plugin、mcp、agent、server | `OPENCODE_CONFIG` が指す local file(例 `~/.config/opencode/opencode.local.json`。global の後に merge されるので上書きできる) | ❌ 管理外。この名前の file は暗号化バックアップが運ぶ(#751) |
 | TUI 設定 | `~/.config/opencode/tui.json`(`opencode.json` とは別 file。`OPENCODE_TUI_CONFIG` で path を変えられる) | ❌ 管理外 |
 | 認証(`/connect` で貼った API key・OAuth token) | `~/.local/share/opencode/auth.json` | ❌ 管理外・backup 対象外(1Password が SoR)。Claude 側の secret floor が `Read` を deny |
 | skill / instruction 本体 | agent-tools が `~/.claude/` に配布したもの。skill(`~/.claude/skills/<name>/SKILL.md`)は OpenCode が直接読む。instruction(`~/.claude/agent-tools/CLAUDE.md`)は、OpenCode がユーザー手書きの `~/.claude/CLAUDE.md` の `@` import を辿らないため、1 行目の managed な `instructions` が絶対 path で参照する | ❌ 別 repo の責務・OpenCode 向けの再配布はしない |

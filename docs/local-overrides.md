@@ -251,6 +251,7 @@ agent-tools は、公開の repo に置けない手元の設定を、断片と�
 | `checks.local.json` | 品質ループの hook が走らせる check の宣言(repo の実 path ごと) | `docs/quality-loop-hooks.md` |
 | `maintenance-sweep.json` | maintenance sweep の規模と、始める・止める閾値 | skill `personal-maintenance-sweep` の `BUDGET.md` |
 | `repo-baseline.json` | repo の設定の検査から外す repo の一覧 | `docs/repo-baseline.md` |
+| `ci-runner.json` | この Mac で CI を走らせてよい repo の一覧(人が認めた記録を兼ねる) | `docs/ci-runner.md` |
 
 - 形と読み方は agent-tools の契約。dotfiles は中身を読まない(`checks.local.json` の存在だけは doctor が見る。上の
   共通原則)。

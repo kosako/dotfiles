@@ -148,7 +148,8 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
 - restore は verify を通った後のみ復元する(整合 NG なら拒否)。**既定 dry-run**(何も書かない)、
   `--apply` で実行。既存ファイルは上書き前に **timestamp 付き退避 dir**(復元先 home(既定 `~`、
   `--target-home` 指定時はその dir)の `.local/state/dotfiles/restore-backup-<UTC ts>.<ランダム>/`。
-  退避が発生した場合は実 path が実行結果に表示される)へ move。`--skip-existing` で既存は触らない。
+  最初の退避の前と、最後の結果に、実 path を表示する。途中で止まったときは、前の表示を頼りに戻す。
+  やり直すと退避 dir は別になる)へ move。`--skip-existing` で既存は触らない。
   **symlink 化した親ディレクトリ経由の書き込みを拒否**して HOME 外への escape を防ぐ。退避先が既に存在する
   場合も上書きせず拒否する。verify と同じ展開前 member 検証を共有。
   restore が新しく作る親 directory は、復元先・退避先・state の途中の階層を含めて **0700** とし、既存 directory の mode は変更しない。
@@ -183,6 +184,16 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
 4. **age identity を 1Password から取り出す**: identity は `op read` で**参照**する(値を
    ディスクに落とさない)。dotfiles はこの fetch を実行せず、利用者の手元操作に閉じる(secrets.md)。
 5. **restore する**: まず dry-run で差分を確認し、問題なければ `--apply`。
+6. 復元した承認の一覧を見直す。中身は backup を取った日のものなので、その後に取り消した分が戻っていれば消す(#751)。
+   `~/.config/agent-tools/ci-runner.json` にある repo は、次の login から CI の runner が自動で動く
+   ([ci-runner-autostart](ci-runner-autostart.md))。`~/.config/dotfiles/claude-permissions-allow.local` にある host は、
+   次の apply で Claude Code の許可に入る。
+7. 復元の後に、`chezmoi apply` をもう一度行う。復元した `claude-telemetry.local` や `claude-permissions-allow.local` は、apply のときに
+   読まれて `~/.claude/settings.json` に入る。復元しただけでは効かない(#751)。
+8. agent-tools を配備したら、もう一度 `chezmoi apply` する。Git の hook gate は、agent-tools が配備されているときだけ
+   配線される([git-hook-gates](git-hook-gates.md))。
+9. `./scripts/doctor.sh` を走らせ、next actions に加えて、各節の `[warn]` と `[info]` も読む。入れていない package、作っていない
+   VM、登録されていない常駐の job は、next actions に載らないことがある。
 
 ```sh
 # identity をディスクに置かず op 経由で age に渡す(op:// は placeholder。実 vault/item 名は repo に書かない)

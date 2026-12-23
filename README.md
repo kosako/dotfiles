@@ -129,6 +129,8 @@ mkdir -p ~/.config
 chezmoi apply --source ~/dotfiles ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig
 ```
 
+前の Mac の暗号化バックアップがあるときは、下の identity file を手で書かずに復元できる。手順と、復元の後に要る `chezmoi apply` は [docs/private-backup.md](docs/private-backup.md) の「新マシン bootstrap 手順」にある。
+
 Git identity の実値は repository に入れない。使う context の identity file を手で置く。
 
 ```sh
