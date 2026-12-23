@@ -22,6 +22,11 @@ SAVEHIST=100000
 setopt EXTENDED_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_ALL_DUPS \
        HIST_IGNORE_SPACE HIST_REDUCE_BLANKS HIST_VERIFY SHARE_HISTORY
 
+# A `#` after a space starts a comment here too, as in a script. doctor's next
+# actions and the docs write steps as `command   # note`; without this a pasted
+# note became arguments (#745). Quote a word that begins with #.
+setopt INTERACTIVE_COMMENTS
+
 # Completion: put zsh-completions on fpath, then compinit with a daily cache.
 # Check the dump (compinit -u rewrites it when the number of completion files
 # or the zsh version changed) only when it is missing or older than 24h;
@@ -88,22 +93,48 @@ command -v mise >/dev/null 2>&1 && eval "$(mise activate zsh)"
 # See docs/shell.md and docs/supply-chain-npm.md.
 export PATH="$HOME/.local/bin:$PATH"
 
-# Modern CLI: interactive aliases only (scripts are unaffected; `command ls` /
-# `command cat` still reach the originals). bat runs without a pager to stay
-# cat-like. See docs/shell.md.
+# Modern CLI. ls and cat are functions that use eza / bat only when stdin and
+# stdout are the terminal, and the originals otherwise. Scripts never see them,
+# but Claude Code copies this file's aliases and functions into the shell of its
+# Bash tool: there eza, given no path and no terminal, read file names from
+# stdin, so a plain `ls` printed nothing and exited 0, and `ls -t` was an error
+# (#745). ll / la / lt have no original to fall back to and stay aliases, so
+# without a terminal they need a path. `command ls` / `command cat` reach the
+# originals. bat runs without a pager to stay cat-like. See docs/shell.md.
+unalias ls cat 2>/dev/null
 if command -v eza >/dev/null 2>&1; then
-  alias ls='eza --group-directories-first --icons=auto'
+  function ls {
+    if [[ -t 0 && -t 1 ]]; then
+      eza --group-directories-first --icons=auto "$@"
+    else
+      command ls "$@"
+    fi
+  }
   alias ll='eza -l --group-directories-first --icons=auto --git'
   alias la='eza -la --group-directories-first --icons=auto --git'
   alias lt='eza --tree --level=2 --icons=auto'
 fi
-command -v bat >/dev/null 2>&1 && alias cat='bat --paging=never'
+if command -v bat >/dev/null 2>&1; then
+  function cat {
+    if [[ -t 0 && -t 1 ]]; then
+      bat --paging=never "$@"
+    else
+      command cat "$@"
+    fi
+  }
+fi
 
 # Auto-list the directory after every cd (eza). add-zsh-hook preserves any other
-# chpwd hooks (e.g. one defined in ~/.zshrc.local).
+# chpwd hooks (e.g. one defined in ~/.zshrc.local). Not in a subshell, where the
+# list would land in `$(cd dir && pwd)`; and eza gets the path and no stdin: it
+# read the archive of `tar cf - . | (cd dest && tar xf -)`, which then copied
+# nothing and exited 0, and the rest of a file a `while read` loop reads (#745).
 if command -v eza >/dev/null 2>&1; then
   autoload -Uz add-zsh-hook
-  _eza_chpwd() { eza --group-directories-first --icons=auto }
+  _eza_chpwd() {
+    (( ZSH_SUBSHELL == 0 )) || return 0
+    eza --group-directories-first --icons=auto . </dev/null
+  }
   add-zsh-hook chpwd _eza_chpwd
 fi
 
@@ -124,7 +155,8 @@ fi
 # is discarded. Only interactive shells in a herdr pane with herdr and jq on
 # PATH. Off: DOTFILES_HERDR_PANE_NAME=0 (in ~/.zshrc.local; read on each run).
 # An agent's own cd does not run the hook, so the name stays where the agent
-# was started.
+# was started; neither does a cd in a subshell, which does not move this shell
+# (#745).
 if [[ -n ${HERDR_PANE_ID-} && -n ${HERDR_WORKSPACE_ID-} ]] && (( $+commands[herdr] && $+commands[jq] )); then
   autoload -Uz add-zsh-hook
   typeset -g _herdr_pane_name_state="${TMPDIR:-/tmp}/dotfiles-herdr-pane-name/${HERDR_PANE_ID//[^A-Za-z0-9_-]/_}.$$"
@@ -184,7 +216,7 @@ if [[ -n ${HERDR_PANE_ID-} && -n ${HERDR_WORKSPACE_ID-} ]] && (( $+commands[herd
     done
   }
   _herdr_pane_name() {
-    [[ -o interactive && ${DOTFILES_HERDR_PANE_NAME-1} != 0 ]] || return 0
+    [[ -o interactive && ${DOTFILES_HERDR_PANE_NAME-1} != 0 ]] && (( ZSH_SUBSHELL == 0 )) || return 0
     if [[ -e $_herdr_pane_name_state.stop ]]; then
       add-zsh-hook -d chpwd _herdr_pane_name
       return 0

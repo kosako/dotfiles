@@ -22,6 +22,8 @@ set -euo pipefail
 #     no rename afterwards, the chpwd hook removed;
 #   - DOTFILES_HERDR_PANE_NAME=0 (read on each run, as ~/.zshrc.local sets it
 #     after this block) and a non-interactive shell never run herdr;
+#   - a cd in a subshell (`(cd dir && ...)`, `$(cd dir && pwd)`) renames
+#     nothing: this shell did not move (#745);
 #   - control characters in a directory name do not reach the label;
 #   - a cd while the first run is held in herdr, also for longer than the
 #     old lock wait (2 s), ends with the newer directory's name, and the
@@ -160,6 +162,15 @@ ZSH
 cat > "$fixture/cases/first_only.zsh" <<'ZSH'
 source "$HP_BLOCK_PRELUDE"
 _herdr_pane_name_first
+hp_wait
+ZSH
+cat > "$fixture/cases/subshell.zsh" <<'ZSH'
+source "$HP_BLOCK_PRELUDE"
+_herdr_pane_name_first
+hp_wait
+(cd "$HP_DIR2" && true)
+hp_wait
+print -r -- "${$(cd "$HP_DIR2" && pwd):t}" >> "$HP_LOG"
 hp_wait
 ZSH
 cat > "$fixture/cases/registered.zsh" <<'ZSH'
@@ -446,6 +457,17 @@ for get_rc in 1 0; do
     status=1
   fi
 done
+
+# 12) a cd in a subshell does not move this shell: the name stays (#745).
+reset_panes ""
+run_case subshell "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other"
+if [[ "$(own_label)" == proj && "$(renames)" == 1 && "$(cat "$fixture/log" 2>/dev/null)" == other ]]; then
+  ok "test passed: a cd in a subshell leaves the pane's name alone"
+else
+  printf 'label=%s\ncalls:\n%s\nout:\n%s\n' "$(own_label)" "$(cat "$fixture/state/calls" 2>/dev/null)" "$(cat "$fixture/out")" >&2
+  fail "test failed: a cd in a subshell renamed the pane"
+  status=1
+fi
 
 # 8) a real interactive zsh on a pseudo-terminal, with the block as its rc,
 #    and the first list call held by the gate: the driver releases herdr only

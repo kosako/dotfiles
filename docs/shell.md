@@ -18,10 +18,10 @@
 - **補完**: zsh-completions を fpath に足し、compinit はキャッシュ(dump が無い/24h 超のときだけ `compinit -u` で確かめ直し、補完 file の数か zsh の版が変わっていれば dump を書き直す。その後 dump の mtime を進めるので、次の 24h は `-C` の高速パス。#329、`scripts/test-zshrc-compinit.sh`)。fzf-tab で TAB 補完を fzf 化。
 - **入力補助**: zsh-autosuggestions(履歴ベース)+ zsh-syntax-highlighting。**syntax-highlighting は必ず最後に source**(直前までに定義した全 widget を wrap するため)。
 - **履歴**: 大容量・重複除去・セッション共有・タイムスタンプ。`HIST_IGNORE_SPACE` で行頭スペースのコマンドは記録しない(secret の手動オプトアウト。secret は op/direnv 供給でインライン入力しない = [docs/secrets.md](secrets.md))。off-machine 同期はしない。
-- **modern CLI**: eza(`ls` 系 alias)/ bat(`cat` alias、pager 無しで cat 風)。**alias は対話シェル限定**でスクリプトに影響せず、`command ls` / `command cat` で原本に届く。ripgrep / fd は単体で使う検索ツール(fzf の既定 walker は内蔵のもの。詳細は後述の fzf 節)。
+- **modern CLI**: eza(`ls` の関数と `ll` / `la` / `lt` の alias)/ bat(`cat` の関数、pager 無しで cat 風)。`ls` と `cat` は、入力と出力がどちらも端末のときだけ eza / bat を使い、ほかでは元の command を使う(#745)。スクリプトには影響しない。`command ls` / `command cat` で、いつでも原本に届く。ripgrep / fd は単体で使う検索ツール(fzf の既定 walker は内蔵のもの。詳細は後述の fzf 節)。
 - **runtime/env(別レイヤを compose)**: mise activate(対話)+ direnv hook。mise = runtime version、direnv = project env / op secret 注入([docs/runtime.md](runtime.md) / [docs/secrets.md](secrets.md))。新しい version スイッチャ(nvm/pyenv 等)は入れない(mise と競合)。
 
-読み込み順序は widget の wrap 関係に従う: compinit → fzf-tab → fzf / zoxide / starship / direnv / mise → alias → local override → zsh-autosuggestions → zsh-syntax-highlighting(最後)。mise 以降の順序と PATH の前後関係は `scripts/test-zshrc-order.sh` が固定する(#333)。
+読み込み順序は widget の wrap 関係に従う: compinit → fzf-tab → fzf / zoxide / starship / direnv / mise → alias → local override → zsh-autosuggestions → zsh-syntax-highlighting(最後)。mise 以降の順序と PATH の前後関係は `scripts/test-zshrc-order.sh` が固定する(#333)。端末でない所と subshell に効かないことは `scripts/test-zshrc-interactive.sh` が固定する(#745)。
 
 ## 使い方(対話シェル操作、#96)
 
@@ -40,12 +40,13 @@
 - `z <キーワード>` … frecency で過去によく行った dir にジャンプ(zoxide)。`z foo bar` で複数キーワード絞り込み。`zi` で fzf 選択。
 - `Ctrl-T` … ファイル / dir を fzf 選択してカーソル位置に挿入。`Alt-C` … サブ dir へ fzf で cd。
   - iTerm2 で `Alt-C` が無反応なら Profiles → Keys で Option キーを「Esc+」に設定する。
-- **cd で移動するたびに、そのディレクトリの内容を自動一覧**(eza、chpwd フック)。`z` / `Alt-C` / 通常の `cd` など実際にディレクトリを移動する操作で出る(`Ctrl-T` は path をカーソルに挿入するだけで移動しないため出ない)。`add-zsh-hook` 使用なので `~/.zshrc.local` で別の chpwd フックを足しても共存する。
+- **cd で移動するたびに、そのディレクトリの内容を自動一覧**(eza、chpwd フック)。`z` / `Alt-C` / 通常の `cd` など実際にディレクトリを移動する操作で出る(`Ctrl-T` は path をカーソルに挿入するだけで移動しないため出ない)。`add-zsh-hook` 使用なので `~/.zshrc.local` で別の chpwd フックを足しても共存する。`(cd dir && …)` や `$(cd dir && pwd)` のような subshell の中では出さない(#745)。
 
 ### 履歴
 
 - `Ctrl-R` … fzf で履歴を曖昧検索。
 - autosuggestions(履歴からゴースト表示):`→` / `End` / `Ctrl-E` で全受け入れ、`Alt-F`(または `Ctrl-→`)で 1 単語だけ受け入れ。
+- 空白に続く `#` から行末までは、コメントとして読み飛ばす(#745)。手順の `command   # 注記` を、注記ごと貼れる。`#` で始まる語を引数に渡すときは引用符で囲む。
 - **行頭にスペース**を付けて実行したコマンドは履歴に残さない(`HIST_IGNORE_SPACE`。秘密の一回限り用。基本は op/direnv 注入で secret をインライン入力しない = [secrets](secrets.md))。履歴はマシン外に同期しない。
 
 ### clone(directory convention)
@@ -199,7 +200,11 @@ cd のたびに付け直す。zoom 中もペインを見分けられ、agent に
 
 - `rg <pattern>`(ripgrep)/ `fd <name>`(fd):高速検索(`.gitignore` 尊重)。※ 既定では `Ctrl-T` / `Alt-C` は fzf 内蔵の walker を使う。fd を fzf の backend にしたい場合は `FZF_CTRL_T_COMMAND` / `FZF_ALT_C_COMMAND` を `~/.zshrc.local` で設定する。
 - `ls` / `ll` / `la` / `lt`(eza:アイコン・git 状態・ツリー)、`cat`(bat:シンタックスハイライト、pager なしで cat 風)。
-- これらは**対話シェルの alias のみ**でスクリプトには影響しない。素の挙動が要るときは `command ls` / `command cat`。
+- スクリプトには影響しない。素の挙動が要るときは `command ls` / `command cat`。
+- Claude Code は、`~/.zshrc` の alias と関数を Bash tool の shell にコピーする。そこは端末ではないので、`ls` と `cat` は元の command になる(#745)。
+  コピーは session の始めに 1 回だけなので、`~/.zshrc` を変えたら、新しい session から効く。`ll` / `la` / `lt` は alias のままで、端末でない所では
+  path を渡さないと何も出さない。
+- pipe や `Ctrl-O` の中の `ls` も端末ではないので、元の `ls` の表示になる。
 
 ### project ごとの環境
 
