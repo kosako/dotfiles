@@ -3551,12 +3551,12 @@ section "otel backend (report-only)"
 # environment the definition sets (#527) and every published port on
 # 127.0.0.1, in a VM that mounts exactly the two host
 # directories the binds need (the config directory read-only, the archive
-# writable) — whether Colima is registered as a login service, and the
+# writable), with room left on its docker disk (#748) — whether Colima is registered as a login service, and the
 # archive directory on the host. Whether a Colima VM still forwards its DNS
 # port 53 to the host (the module's Lima override not yet read, #676) is
 # read with or without the definition. It only reads: `docker ps` / `docker
-# inspect` / `colima ssh -- mount` / `lsof`, each through bounded_probe, so an
-# absent, failing or hung runtime is an action or "not checked", never a
+# inspect` / `colima ssh -- mount` / `colima ssh -- df` / `lsof`, each
+# through bounded_probe, so an absent, failing or hung runtime is an action or "not checked", never a
 # pass, and doctor neither starts nor changes anything. Drift of the
 # managed files is the managed drift section's job.
 otel_compose="$HOME/.config/otel-lgtm/compose.yaml"
@@ -3759,13 +3759,19 @@ report_otel_backend_runtime() {
   # VM is asked. No value goes into the remote command: the mount table is
   # read whole and matched here, line by line.
   if ! command -v colima >/dev/null 2>&1; then
-    item "otel backend VM mounts not checked: colima not on PATH (docker reaches a daemon that is not Colima's, or the catalog is not installed)"
+    item "otel backend VM mounts and disk not checked: colima not on PATH (docker reaches a daemon that is not Colima's, or the catalog is not installed)"
   else
     bounded_probe colima ssh -- mount
     case "$probe_rc" in
-      0) report_otel_backend_mounts "$probe_lines" ;;
+      0)
+        report_otel_backend_mounts "$probe_lines"
+        bounded_probe colima ssh -- df -Pk "$otel_docker_dir"
+        report_otel_backend_disk
+        ;;
       *)
+        # The disk read would wait for the same ssh again.
         warn "otel backend VM mounts not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
+        warn "otel backend VM disk not checked: colima ssh gave no usable answer to the read before it"
         ;;
     esac
   fi
@@ -3889,6 +3895,44 @@ report_otel_backend_mounts() {
       "\$ colima stop" "${otel_colima_steps[@]}"
   else
     ok "otel backend: the Colima VM mounts only $otel_config_dir (read-only) and $otel_archive_dir (writable)"
+  fi
+}
+# report_otel_backend_disk — how full the VM's docker disk is (#748), from
+# the probe just made: the POSIX `df -Pk` table, a header and one line. The
+# disk holds the backend's volume and the images of every project that uses
+# this VM; when it is full, Loki, Tempo and Prometheus stop recording and the
+# other projects' docker work fails. An answer of another shape is "not
+# checked". The steps only show what takes the room and offer docker's own
+# prune of untagged images, which asks first; which images to give up is the
+# user's choice. They name the docker context of the VM that was read: the
+# current one can be another VM's (colima-ci) (Codex review, PR #750).
+otel_docker_dir="/var/lib/docker"
+report_otel_backend_disk() {
+  local header row more used_pct free_kb free header_re row_re
+  if [[ "$probe_rc" != "0" ]]; then
+    warn "otel backend VM disk not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
+    return 0
+  fi
+  # Line by line, with the header's unit and columns: the numbers mean
+  # nothing without them.
+  header_re='^Filesystem +1024-blocks +Used +Available +Capacity +Mounted on$'
+  row_re='^[^ ]+ +[0-9]+ +[0-9]+ +([0-9]{1,15}) +([0-9]{1,3})% +/[^ ]*$'
+  { IFS= read -r header; IFS= read -r row; IFS= read -r more; } <<< "${probe_lines%$'\n'}" || :
+  if ! [[ "$header" =~ $header_re && -z "$more" && "$row" =~ $row_re ]]; then
+    warn "otel backend VM disk not checked: df in the VM did not print one line for $otel_docker_dir"
+    return 0
+  fi
+  free_kb=$((10#${BASH_REMATCH[1]}))
+  used_pct=$((10#${BASH_REMATCH[2]}))
+  free="$((free_kb / 1048576)).$((free_kb % 1048576 * 10 / 1048576)) GiB free"
+  if [[ "$used_pct" -ge 95 ]]; then
+    action "otel backend: the VM's docker disk is $used_pct% full ($free) — once it is full the backend records nothing and other projects' docker work in this VM fails (docs/otel-backend.md)" \
+      "\$ docker --context colima system df   # what takes the room" \
+      "\$ docker --context colima image prune   # removes untagged, unused images; asks first"
+  elif [[ "$used_pct" -ge 85 ]]; then
+    warn "otel backend: the VM's docker disk is $used_pct% full ($free) — docker --context colima system df shows what takes the room"
+  else
+    ok "otel backend: the VM's docker disk is $used_pct% full ($free)"
   fi
 }
 # report_otel_backend_archive — the raw telemetry kept on the host for

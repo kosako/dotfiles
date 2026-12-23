@@ -1399,7 +1399,7 @@ rm -rf "$hc_home" "$hc_fakebin"
 # docker, colima and lsof are PATH-front fakes that answer from files and
 # log every call, so the runs are hermetic (`env -i`) and the read-only
 # contract is checked: only `docker ps`, `docker inspect`, `colima ssh --
-# mount` and `lsof -nP -Fpcn -iTCP -sTCP:LISTEN` are ever run.
+# mount`, `colima ssh -- df -Pk /var/lib/docker` and `lsof -nP -Fpcn -iTCP -sTCP:LISTEN` are ever run.
 ob_home="$fixture_home/ob"
 ob_managed="$ob_home/.config/otel-lgtm/compose.yaml"
 ob_fakebin="$fixture_home/obfake"
@@ -1434,6 +1434,10 @@ d=$(shell_single_quote "$ob_state")
 printf 'colima %s\n' "\$*" >> "\$d/calls"
 case "\$1" in
   ssh)
+    if [ "\$*" = "ssh -- df -Pk /var/lib/docker" ]; then
+      cat "\$d/df-out"
+      exit "\$(cat "\$d/df-rc")"
+    fi
     [ -e "\$d/mount-out" ] && cat "\$d/mount-out"
     exit "\$(cat "\$d/mount-rc")"
     ;;
@@ -1464,11 +1468,17 @@ ob_share_archive="lima-2 on $ob_archive_dir type virtiofs (rw,relatime)"
 # The environment a container created from the definition has (#527): the
 # image's own variables around the definition's NAME=value lines.
 ob_env_want="$(yq -r '.services.lgtm.environment | to_entries[] | .key + "=" + .value' "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml")"
+# ob_df AVAILABLE_KB PERCENT — what df -Pk prints for the VM's docker disk.
+ob_df() {
+  printf 'Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/vdb1         30785444 14312132  %s      %s%% /var/lib/docker\n' "$1" "$2" > "$ob_state/df-out"
+}
+ob_disk_ok="[ok] otel backend: the VM's docker disk is 50% full (14.1 GiB free)"
 ob_env_ok="[ok] otel backend: the container's environment matches the definition"
 # ob_healthy — the fakes answer as a working backend: the container
 # running on the pinned image with the definition's environment, every
 # binding on 127.0.0.1, a VM whose mount table shares exactly the config
-# directory (read-only) and the archive (writable). Each case changes one
+# directory (read-only) and the archive (writable), its docker disk half
+# full. Each case changes one
 # answer from here. The call log starts empty.
 ob_healthy() {
   rm -f "$ob_state/ps-hang" "$ob_state/du-fail"
@@ -1480,6 +1490,8 @@ ob_healthy() {
   printf '0' > "$ob_state/env-rc"
   printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' "$ob_share_config" 'tmpfs on /run type tmpfs (rw,nosuid,nodev)' "$ob_share_archive" > "$ob_state/mount-out"
   printf '0' > "$ob_state/mount-rc"
+  ob_df 14884168 50
+  printf '0' > "$ob_state/df-rc"
   printf '%s\n' p1057 crapportd f13 'n*:5353' > "$ob_state/lsof-out"
   printf '0' > "$ob_state/lsof-rc"
   : > "$ob_state/calls"
@@ -1530,28 +1542,33 @@ ob_zstd_magic='\050\265\057\375'
 printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/logs.jsonl.zst"
 cp "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml" "$ob_managed"
 # OB-1) a working backend -> every check ok, the login service a neutral
-#       item, and doctor ran exactly its four read-only commands (docker
+#       item, and doctor ran exactly its five read-only commands (docker
 #       inspect twice: the image and ports, then the environment).
 ob_healthy
-ob_expect "healthy -> ok for container, image, environment, ports and VM mounts" -- \
-  "$ob_present" "$ob_running" "$ob_image_ok" "$ob_env_ok" "$ob_ports_ok" "$ob_mounts_ok" "$ob_service_off" \
+ob_expect "healthy -> ok for container, image, environment, ports, VM mounts and VM disk" -- \
+  "$ob_present" "$ob_running" "$ob_image_ok" "$ob_env_ok" "$ob_ports_ok" "$ob_mounts_ok" "$ob_disk_ok" "$ob_service_off" \
   "~[info] - otel backend archive: 1 file(s), " \
   "[info] - Lima override: no Colima VM on this host yet (no instance under $ob_home/.colima/_lima), so none forwards its DNS port" \
   ! "otel backend down" "otel backend exposed" "otel backend runtime not checked" \
     "otel backend image" "otel backend ports not checked" "otel backend VM mounts not checked" \
     "otel backend environment not checked" "environment differs" \
-    "publishes no port" "host shares are not the two" \
+    "publishes no port" "host shares are not the two" "VM disk not checked" \
     "archive directory missing" "not private" "from before #527" "Lima override not"
-if [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "4" ]] \
-  && grep -q '^docker ps ' "$ob_state/calls" \
-  && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "2" ]] \
-  && grep -Fxq 'docker inspect --format {{range .Config.Env}}{{println .}}{{end}} otel-lgtm' "$ob_state/calls" \
-  && grep -Fxq 'colima ssh -- mount' "$ob_state/calls" \
-  && [[ ! -s "$ob_state/lsof-calls" ]]; then
-  ok "test passed: otel backend runtime check runs only docker ps, docker inspect (twice) and colima ssh -- mount (no lsof without a Lima instance)"
+# ob_only_reads — the last run called exactly the five read-only commands.
+ob_only_reads() {
+  [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "5" ]] \
+    && grep -q '^docker ps ' "$ob_state/calls" \
+    && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "2" ]] \
+    && grep -Fxq 'docker inspect --format {{range .Config.Env}}{{println .}}{{end}} otel-lgtm' "$ob_state/calls" \
+    && grep -Fxq 'colima ssh -- mount' "$ob_state/calls" \
+    && grep -Fxq 'colima ssh -- df -Pk /var/lib/docker' "$ob_state/calls" \
+    && [[ ! -s "$ob_state/lsof-calls" ]]
+}
+if ob_only_reads; then
+  ok "test passed: otel backend runtime check runs only docker ps, docker inspect (twice), colima ssh -- mount and colima ssh -- df (no lsof without a Lima instance)"
 else
   cat "$ob_state/calls" "$ob_state/lsof-calls" >&2
-  fail "test failed: otel backend runtime check must run exactly docker ps, docker inspect for the image and ports, docker inspect for the environment, and colima ssh -- mount, and no lsof without a Lima instance"
+  fail "test failed: otel backend runtime check must run exactly docker ps, docker inspect for the image and ports, docker inspect for the environment, colima ssh -- mount and colima ssh -- df, and no lsof without a Lima instance"
   status=1
 fi
 # OB-1b) the LaunchAgent under either name Homebrew has used -> registered.
@@ -1819,14 +1836,56 @@ for ob_bad_share in "lima-3 on /Users/someone type virtiofs (rw,relatime" "lima-
   ob_healthy
   printf '%s\n' "$ob_bad_share" >> "$ob_state/mount-out"
   ob_expect "unreadable share line ($ob_bad_share) -> mounts not checked" -- \
-    "[warn] otel backend VM mounts not checked: 1 host share line(s) of the VM's mount table could not be read" \
+    "[warn] otel backend VM mounts not checked: 1 host share line(s) of the VM's mount table could not be read" "$ob_disk_ok" \
     ! "$ob_mounts_ok" "host shares are not the two"
 done
-# OB-11) colima ssh fails -> not checked, never the mounts ok line.
+# OB-11) colima ssh fails -> not checked, never the mounts ok line; the disk
+#        is not asked for over the same ssh.
 ob_healthy
 printf '255' > "$ob_state/mount-rc"
 ob_expect "colima ssh fails -> VM mounts not checked" -- \
-  "[warn] otel backend VM mounts not checked: colima ssh gave no usable answer (exit 255)" ! "$ob_mounts_ok"
+  "[warn] otel backend VM mounts not checked: colima ssh gave no usable answer (exit 255)" \
+  "[warn] otel backend VM disk not checked: colima ssh gave no usable answer to the read before it" ! "$ob_mounts_ok"
+if grep -q '^colima ssh -- df' "$ob_state/calls"; then
+  fail "test failed: the VM disk must not be asked for after colima ssh gave no answer"
+  status=1
+else
+  ok "test passed: the VM disk is not asked for after colima ssh gave no answer"
+fi
+# OB-11b) the VM's docker disk (#748): ok up to 84%, warn from 85%, an
+#         action with steps that remove nothing by themselves from 95%.
+for ob_case in "84 ok" "85 warn" "94 warn" "95 action" "100 action"; do
+  ob_healthy
+  ob_df 1572864 "${ob_case% *}"
+  ob_disk_said="otel backend: the VM's docker disk is ${ob_case% *}% full (1.5 GiB free)"
+  case "${ob_case#* }" in
+    ok) ob_expect "VM disk ${ob_case% *}% -> ok" -- "[ok] $ob_disk_said" ! "image prune" ;;
+    warn) ob_expect "VM disk ${ob_case% *}% -> warn" -- "[warn] $ob_disk_said — docker --context colima system df shows what takes the room" ! "[ok] $ob_disk_said" "image prune" "        \$ docker --context colima" ;;
+    action) ob_expect "VM disk ${ob_case% *}% -> action" -- "~[warn] $ob_disk_said — once it is full " "        \$ docker --context colima system df   # what takes the room" "        \$ docker --context colima image prune   # removes untagged, unused images; asks first" ! "[ok] $ob_disk_said" ;;
+  esac
+  if ! ob_only_reads; then
+    cat "$ob_state/calls" >&2
+    fail "test failed: at ${ob_case% *}% doctor must still run its five read-only commands and nothing else"
+    status=1
+  fi
+done
+# OB-11c) df failing, or an answer that is not the 1024-block header and one
+#         line -> not checked, never ok.
+ob_healthy
+printf '1' > "$ob_state/df-rc"
+ob_expect "df in the VM fails -> VM disk not checked" -- \
+  "[warn] otel backend VM disk not checked: colima ssh gave no usable answer (exit 1)" "$ob_mounts_ok" ! "docker disk is "
+for ob_df_bad in "" "Filesystem     1024-blocks     Used Available Capacity Mounted on" \
+  "/dev/vdb1 30785444 14312132 14884168 50% /var/lib/docker" \
+  $'Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/vdb1 61570888 28624264 29768336 50% /var/lib/docker' \
+  $'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb1 30785444 14312132\n14884168 50% /var/lib/docker' \
+  $'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb1 30785444 14312132 - 50% /var/lib/docker' \
+  $'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 1 1 1 9% /\n/dev/vdb1 30785444 14312132 14884168 50% /var/lib/docker'; do
+  ob_healthy
+  printf '%s\n' "$ob_df_bad" > "$ob_state/df-out"
+  ob_expect "unreadable df answer (${ob_df_bad//$'\n'/ | }) -> VM disk not checked" -- \
+    "[warn] otel backend VM disk not checked: df in the VM did not print one line for /var/lib/docker" ! "docker disk is "
+done
 # OB-12) docker ps hangs -> not checked at the deadline, the hung process
 #        reaped, and nothing after it claimed.
 ob_healthy
@@ -1864,7 +1923,7 @@ fi
 ob_healthy
 doctor_expect "otel backend without colima on PATH -> the mount check is an item" ob_doctor "$ob_dockeronly:$ob_tools:$ob_sysbin" personal -- \
   "$ob_running" "$ob_image_ok" "$ob_ports_ok" \
-  "[info] - otel backend VM mounts not checked: colima not on PATH (docker reaches a daemon that is not Colima's, or the catalog is not installed)" \
+  "[info] - otel backend VM mounts and disk not checked: colima not on PATH (docker reaches a daemon that is not Colima's, or the catalog is not installed)" \
   ! "$ob_mounts_ok"
 # OB-15) the archive directory on the host: missing -> action naming mkdir
 #        then chmod 700; not private -> action naming chmod 700; empty ->
