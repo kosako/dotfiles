@@ -889,20 +889,38 @@ fi
 
 # 14a. A restore that stops half-way has already said where it moved the
 #      existing files (#751): here .ssh is a file, so .ssh/config.local cannot
-#      be written, after .zshrc.local was replaced.
+#      be written, after two files were replaced. The fake mv keeps the output
+#      as it stood at the first move: the line must be there by then, once.
 hdst="$fixture_home/restore-halfway-dst"
-mkdir -p "$hdst"
+half_bin="$fixture_home/restore-halfway-bin"
+half_out="$fixture_home/restore-halfway.out"
+half_seen="$fixture_home/restore-halfway.seen"
+mkdir -p "$hdst" "$half_bin"
 printf 'LOCAL EDIT\n' > "$hdst/.zshrc.local"
+printf 'LOCAL LOGIN\n' > "$hdst/.zprofile.local"
 printf 'not a directory\n' > "$hdst/.ssh"
+cat > "$half_bin/mv" <<'SH'
+#!/bin/sh
+[ -e "$HALF_SEEN" ] || cp "$HALF_OUT" "$HALF_SEEN" || exit 1
+exec "$REAL_MV" "$@"
+SH
+chmod +x "$half_bin/mv"
 half_rc=0
-out="$(run restore --in "$archive" --identity "$fixture_home/keys/id.txt" --target-home "$hdst" --apply 2>&1)" || half_rc=$?
-half_dir="$(sed -n 's/^\[info\] - existing files are moved to: //p' <<< "$out")"
-if [[ "$half_rc" -ne 0 && "$half_dir" == "$hdst/.local/state/dotfiles/restore-backup-"* ]] \
-  && [[ "$(cat "$half_dir/.zshrc.local")" == "LOCAL EDIT" && "$(cat "$hdst/.zshrc.local")" == "export SECRET_TOKEN=abc123" ]]; then
-  pass "a restore that stops half-way has named the directory the existing files went to"
+REAL_MV="$(command -v mv)" HALF_OUT="$half_out" HALF_SEEN="$half_seen" PATH="$half_bin:$PATH" \
+  run restore --in "$archive" --identity "$fixture_home/keys/id.txt" --target-home "$hdst" --apply > "$half_out" 2>&1 || half_rc=$?
+half_dir="$(sed -n 's/^\[info\] - existing files are moved to: //p' "$half_out")"
+if [[ "$half_rc" -ne 0 && "$half_dir" == "$hdst/.local/state/dotfiles/restore-backup-"* && "$half_dir" != *$'\n'* ]] \
+  && [[ "$(cat "$half_dir/.zshrc.local")" == "LOCAL EDIT" && "$(cat "$hdst/.zshrc.local")" == "export SECRET_TOKEN=abc123" ]] \
+  && [[ "$(cat "$half_dir/.zprofile.local")" == "LOCAL LOGIN" ]]; then
+  pass "a restore that stops half-way has named, once, the directory the existing files went to"
 else
-  printf '%s\n' "$out" >&2
-  miss "a restore that stopped half-way did not say where the existing files went (rc=$half_rc)"
+  cat "$half_out" >&2
+  miss "a restore that stopped half-way did not say, once, where the existing files went (rc=$half_rc)"
+fi
+if [[ -n "$half_dir" ]] && grep -Fxq -- "[info] - existing files are moved to: $half_dir" "$half_seen"; then
+  pass "a restore names that directory before it moves the first file"
+else
+  miss "a restore had not named the directory by the time it moved the first file"
 fi
 
 # 14b. New restore parents, including intermediate directories, must be
