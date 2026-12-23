@@ -113,8 +113,10 @@ AI agent に何を許し何を止めるかの設定は、agent 自身も書け�
 6. 差分が変わったら、PR の本文と review の両方の判定を取り直す。draft を外した後なら、draft に戻してから取り直す
    (`gh pr ready --undo`)。途中から対象の file に触れたときも同じ。
 
-draft の PR は、agent が使う merge 前の検査(`personal-merge-preflight`)が止める。ただし、これは手順の約束で、強制ではない。
-同じ account で動く agent は draft を外せる。守られなかった例が出たら、merge 前の検査で強制する。
+draft の PR は、draft を外すまで GitHub が merge を受け付けない。agent が使う merge 前の検査(`personal-merge-preflight`)は
+draft かどうかも制限への影響も見ず、ほかの条件がそろえば ok を返す(#739 で確認)。検査の ok を、draft を外してよい根拠にしない。
+この決まりは手順の約束で、強制ではない。同じ account で動く agent は draft を外せる。守られなかった例が出たら、merge 前の検査で
+強制する。
 
 ## main 直 commit の例外
 
