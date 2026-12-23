@@ -7,6 +7,8 @@ set -euo pipefail
 # symlinks plus a fake eza and bat); lines are typed into it, and one of them
 # sources the cases. The fake eza does what eza 0.23.5 does without a path and
 # without a terminal on stdin: it reads stdin to the end and lists nothing.
+# Given "." (the list after a cd), it records a stdin that is a terminal or
+# holds a line.
 # Contract under test:
 #   - `command   # note` typed at the prompt runs without the note, also when
 #     the note holds a quote, parentheses and a semicolon;
@@ -16,7 +18,8 @@ set -euo pipefail
 #     Bash tool, which gets a copy of them and has no terminal;
 #   - a cd lists the directory; a cd in a subshell lists nothing, so the tar
 #     copy pipe copies and `$(cd dir && pwd)` is the path alone;
-#   - the list does not read the stdin of a `while read` loop that cds.
+#   - the list does not read the stdin of a `while read` loop that cds;
+#   - sourced with ERR_RETURN set, the file is still read to the agent guards.
 # The herdr pane name in a subshell is test-herdr-pane-name.sh's case.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,8 +54,11 @@ cat > "$fixture/bin/eza" <<'SH'
 printf 'eza %s\n' "$*" >> "$ZI_OUT/calls"
 path=no
 for arg in "$@"; do
-  case "$arg" in -*) ;; *) path=yes ;; esac
+  case "$arg" in -*) ;; .) path=here ;; *) path=yes ;; esac
 done
+if [ "$path" = here ] && { [ -t 0 ] || read -r line; }; then
+  echo 'eza: stdin is not empty' >> "$ZI_OUT/calls"
+fi
 if [ "$path" = no ] && [ ! -t 0 ]; then
   cat > /dev/null
   exit 0
@@ -86,6 +92,9 @@ ls -t src </dev/null > "$ZI_OUT/ls-t"
 print -r -- "$?" > "$ZI_OUT/ls-t-rc"
 print -r -- "$(ls src)" > "$ZI_OUT/ls-substitution"
 cat < src/a > "$ZI_OUT/cat-redirect"
+ls < dirs.txt
+cat < src/a
+cat src/a > "$ZI_OUT/cat-out"
 zi_mark cd
 cd src
 cd -q ..
@@ -103,7 +112,8 @@ typeset -f ls cat > "$ZI_OUT/functions.zsh"
 ZSH
 
 # Type each line once the prompt is back, then read until zsh has exited; 20 s
-# at most (a note taken as an open quote never gives the prompt back).
+# at most (a note taken as an open quote never gives the prompt back). Fails
+# unless zsh ended by itself with status 0.
 cat > "$fixture/pty.py" <<'PY'
 import os, pty, select, signal, sys, time
 log, zsh, lines = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -124,11 +134,18 @@ while time.time() < end:
     if not data:
         break
     buf += data
+while time.time() < end:
+    done, ended = os.waitpid(pid, os.WNOHANG)
+    if done:
+        break
+    time.sleep(0.05)
 else:
     os.kill(pid, signal.SIGKILL)
-os.waitpid(pid, 0)
+    ended = os.waitpid(pid, 0)[1]
 with open(log, "wb") as f:
     f.write(buf)
+if ended != 0:
+    sys.exit("zsh did not end by itself with status 0 (wait status %d)" % ended)
 PY
 env -i HOME="$fixture/home" PATH="$fixture/bin" ZDOTDIR="$fixture/zdot" HOMEBREW_PREFIX="$fixture/brew" TERM=dumb \
   ZI_OUT="$out" ZI_WORK="$work" ZI_CASES="$fixture/cases.zsh" \
@@ -136,7 +153,7 @@ env -i HOME="$fixture/home" PATH="$fixture/bin" ZDOTDIR="$fixture/zdot" HOMEBREW
   'zi_args one   # keep it aside' \
   'source "$ZI_CASES"' \
   "zi_args two   # it's a note (exit 113): x; zi_args three" \
-  'exit' < /dev/null
+  'exit' < /dev/null || { fail "test failed: the zsh on the pseudo-terminal did not end normally"; status=1; }
 
 read_out() { cat "$out/$1" 2>/dev/null || printf '<missing>'; }
 # expect NAME WANT MESSAGE — out/NAME holds exactly WANT.
@@ -171,6 +188,7 @@ expect ls-cwd $'dest\ndirs.txt\nloop\nsrc' "ls without a path and without a term
 expect ls-t-rc 0 "ls -t without a terminal works"
 expect ls-substitution $'a\nb' "\$(ls dir) is the original ls"
 expect cat-redirect alpha "cat with redirected input and output is the original cat"
+expect cat-out alpha "cat into a file is the original cat"
 expect pwd "$work/src" "\$(cd dir && pwd) is the path alone"
 expect tar-rc "0 0" "the tar copy pipe exits 0"
 if cmp -s "$work/src/a" "$work/dest/a" && cmp -s "$work/src/b" "$work/dest/b"; then
@@ -190,6 +208,19 @@ if [[ "$agent_out" == $'a\nb\nalpha' ]]; then
 else
   printf 'got:\n%s\n' "$agent_out" >&2
   fail "test failed: the ls and cat functions copied into a shell without a terminal must be the originals"
+  status=1
+fi
+
+# Sourced in a shell with ERR_RETURN set and no ls / cat alias: a command that
+# fails would end the file there, before the agent guards near its end. (The
+# trap: the file's own last line may return 1, which ends the command list.)
+guards="$(env -i HOME="$fixture/home" PATH="$fixture/bin" ZDOTDIR="$fixture/zdot" HOMEBREW_PREFIX="$fixture/brew" TERM=dumb \
+  ZI_OUT="$out" "$zsh_bin" -f -i -c 'trap "whence -w claude codex opencode" EXIT; setopt ERR_RETURN; source "$ZDOTDIR/.zshrc"' < /dev/null 2>/dev/null)" || true
+if [[ "$guards" == $'claude: function\ncodex: function\nopencode: function' ]]; then
+  ok "test passed: the agent guards are defined when the file is sourced with ERR_RETURN set and no ls / cat alias"
+else
+  printf 'got:\n%s\n' "$guards" >&2
+  fail "test failed: the agent guards must be defined when the file is sourced with ERR_RETURN set and no ls / cat alias"
   status=1
 fi
 

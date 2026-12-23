@@ -202,8 +202,8 @@ cd のたびに付け直す。zoom 中もペインを見分けられ、agent に
 - `ls` / `ll` / `la` / `lt`(eza:アイコン・git 状態・ツリー)、`cat`(bat:シンタックスハイライト、pager なしで cat 風)。
 - スクリプトには影響しない。素の挙動が要るときは `command ls` / `command cat`。
 - Claude Code は、`~/.zshrc` の alias と関数を Bash tool の shell にコピーする。そこは端末ではないので、`ls` と `cat` は元の command になる(#745)。
-  コピーは session の始めに 1 回だけなので、`~/.zshrc` を変えたら、新しい session から効く。`ll` / `la` / `lt` は alias のままで、端末でない所では
-  path を渡さないと何も出さない。
+  コピーは session の始めに 1 回だけなので、`~/.zshrc` を変えたら、新しい session から効く。`ll` / `la` / `lt` は alias のまま eza を呼ぶ。
+  eza は、path が無く標準入力が端末でないと、標準入力から file の名前を読む。標準入力が空なら、何も出さない。
 - pipe や `Ctrl-O` の中の `ls` も端末ではないので、元の `ls` の表示になる。
 
 ### project ごとの環境

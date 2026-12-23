@@ -101,7 +101,10 @@ export PATH="$HOME/.local/bin:$PATH"
 # (#745). ll / la / lt have no original to fall back to and stay aliases, so
 # without a terminal they need a path. `command ls` / `command cat` reach the
 # originals. bat runs without a pager to stay cat-like. See docs/shell.md.
-unalias ls cat 2>/dev/null
+# `|| :` because unalias fails when either alias is not there, and in a shell
+# with ERR_RETURN set that ended a `source ~/.zshrc` here, before the agent
+# launch guards. (zsh ignores ERR_RETURN while it reads its startup files.)
+unalias ls cat 2>/dev/null || :
 if command -v eza >/dev/null 2>&1; then
   function ls {
     if [[ -t 0 && -t 1 ]]; then
