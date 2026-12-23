@@ -274,7 +274,7 @@ agent が tool の event に入れる中身は、Loki と保管に入る前に C
 
 | agent | event | attribute | 中身 |
 | --- | --- | --- | --- |
-| Claude Code | どれでも(今は `tool_result` と `tool_decision`) | `tool_input` | tool の入力。Bash の command、Write の file の中身、Edit の前後の文字列、WebFetch の URL など(値ごとに 512 文字で切られている) |
+| Claude Code | どれでも(今は `tool_result` と `tool_decision`) | `tool_input` | tool の入力。Bash の command、Write の file の中身、Edit の前後の文字列、WebFetch の URL など(512 文字を超える値は、先頭の 128 文字に切られている) |
 | Claude Code | どれでも | `tool_parameters` | Bash の command 全体(切り詰めない)と説明の文、MCP の server と tool の名前、skill の名前、subagent の種類 |
 | Claude Code | `tool_result` | `error` | 失敗の文。path や接続先の host を含むことがある。種類(`error_type`)は残す |
 | Codex | どれでも(今は `codex.tool_result`) | `arguments` | tool の引数。command、`apply_patch` の patch 全体、動いている process に送った入力(切り詰めない) |
@@ -289,8 +289,11 @@ agent が tool の event に入れる中身は、Loki と保管に入る前に C
 `git commit` は、`tool_input` だけでは見つからない。`tool_parameters` の `full_command` には command の全文が入る。
 2026-12-23 に、Claude Code 2.1.355 が出した本物の event で確かめた(長さと一致だけを見た)。
 
-- #741 より前に受けた data では、長い command の分の印が無い。中身は落としてあるので、後から付け直せない。その期間の
-  commit と PR の数は実際より少なく、1 commit あたりの token などの比は大きく出る。落ちた割合は、command の長さで日ごとに変わる。
+- 数えられていないのは、#741 の配備より前の、512 文字を超える command のうち、対象の文字列が先頭の 128 文字に入っていない
+  もの。#564 の配備より後の分は、中身を落としてあるので後から数え直せない。#564 より前の分は `tool_parameters` が残って
+  いるが、dashboard は切られた `tool_input` で数えるので、同じように漏れる。
+- この期間の commit と PR の数は実際より少なく、1 commit あたりの token などの比は大きく出る。漏れた割合は、command の
+  長さで日ごとに変わる。
 - 確かめ方は下の手順と同じ。直す前と後の設定で container を 2 つ動かし、長い command の後ろに `git commit`・`gh pr create`・
   `gh pr merge` がある event を送った。印が付いたのは直した後だけで、Loki にも保管にも中身は残らなかった(2026-12-23)。
 - `tool_parameters` には command の説明の文も入る(`tool_input` と同じ)。説明にだけ `git commit` と書いた呼び出しも数える。
