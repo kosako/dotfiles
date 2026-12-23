@@ -417,9 +417,9 @@ environmentKind が禁じる capability を true にした profile も、その�
   `--local-supplement` の path に無ければ exit 2、在るかを確かめられなければ exit 1 で、どちらも何も書かない。#421)→ 0700 temp に
   staging(補足リスト自体も canonical path `.config/dotfiles/backup-paths.local` の payload として
   先に stage、#208)→ machine-neutral manifest(時刻 / tool version / 各 file の type・mode・sha256。
-  絶対 home path・host 名は入れない)生成 → **self-check**(verify / restore と同じ `check_manifest`
-  を staging に当てる。不合格なら `--out` も `.partial` も書かず marker も更新せず exit 非 0、#224)
-  → 確認 → `tar | age -r recipient` を pipe(平文 tar をディスクに残さない)→ `--out` へ書き出し(`--out` は file の
+  絶対 home path・host 名は入れない)生成 → **self-check**(staging を tar に固めて 0700 temp に展開し、
+  verify / restore と同じ検査を当てる。不合格なら `--out` も `.partial` も書かず marker も更新せず exit 非 0、#224・#751)
+  → 確認 → 検査に通った tar を age で暗号化 → `--out` へ書き出し(`--out` は file の
   path。既存の directory(directory への symlink を含む)は書き込みの前に拒否し、mv の後にも regular file であることを
   確かめる、#298。marker と同じ file も staging の前に拒否する、#717)→
   marker(`~/.local/state/dotfiles/private-backup.json`、最終成功時刻 / archive basename / 件数 /
