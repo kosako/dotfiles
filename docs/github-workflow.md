@@ -77,11 +77,13 @@ AI agent に何を許し何を止めるかの設定は、agent 自身も書け�
 人が merge する(#738)。締める PR と中立の PR は、ほかの PR と同じ条件で agent が merge してよい。
 
 次のどれかに当たる変更を「緩める」とする。capability や値の向き(`true` / `false`)ではなく、出来上がる設定で判断する。
+一部の profile や、一部の file しか配備していない環境だけで緩む変更も含む。
 
 1. agent が確認なしでできることを増やす。allow を足す・広げる変更と、手元の file から allow を取り込む経路を足す・広げる変更。
-2. agent を止めるものを外す・狭める。deny・ask・prompt・forbidden・`deny_read`、守りの hook、commit の gate、sandbox、
-   agent を起動してよい directory、必須の check が当たる。それを配る module や capability を profile から外す変更も含む。
-3. agent に代わって承認に答える hook、外へ送る設定、plugin を足す。
+2. agent を止めるものを外す・効く範囲を狭める。deny・ask・prompt・forbidden・`deny_read`、守りの hook、commit の gate、sandbox、
+   起動の guard、必須の check が当たる。agent の起動を許す directory を増やす変更と、止めるものを配る module や capability を
+   profile から外す変更も含む。
+3. agent に代わって承認に答える hook、外へ送る設定、plugin を足す。既にある送信の、送り先や送る中身を広げる変更も含む。
 4. `environmentKind` の禁止の表を緩める。`installPackages`・`installGuiApps`・`allowSecretsAccess`・`allowNetworkTunnels` を
    `true` にする。
 5. この節の「緩める」の意味や対象を狭める。手順を省く。
@@ -91,7 +93,8 @@ AI agent に何を許し何を止めるかの設定は、agent 自身も書け�
 - Claude Code: `dot_claude/modify_settings.json.tmpl`
 - Codex: `dot_codex/`、`system/codex/requirements.toml`
 - OpenCode: `private_dot_config/opencode/`
-- commit の gate: `private_dot_config/git-hook-gates/`、`.chezmoitemplates/git-hook-gates-armed`
+- hook と gate の共通の部品: `.chezmoitemplates/`
+- commit の gate: `private_dot_config/git-hook-gates/`、`dot_gitconfig` の `hooks.gitconfig` の include
 - 配る範囲: `.chezmoidata/profiles.yaml`・`.chezmoidata/modules.yaml`・`.chezmoidata/capabilities.schema.yaml`、`.chezmoiignore`
 - 禁止の表: `scripts/lib-policy.sh` の `environment_kind_forbidden_*`
 - 起動の guard と既定の flag: `dot_zshrc` の agent の関数
@@ -100,14 +103,15 @@ AI agent に何を許し何を止めるかの設定は、agent 自身も書け�
 
 手順:
 
-1. 対象の file に触れる PR は、最初から draft で出す。途中で触れたときは draft に戻す(`gh pr ready --undo`)。
+1. 対象の file に触れる PR は、最初から draft で出す。
 2. PR の「agent の制限への影響」に、緩める・締める・中立のどれかと理由を書く。緩める変更が 1 つでも混ざれば「緩める」とする。
 3. review の依頼に、`agent の制限: 緩める`(または `締める`・`中立`)の 1 行を理由つきで返すことを入れる。結果のコメントに
    その行を載せる。
 4. PR の本文と review の両方が「締める」か「中立」のときだけ、agent が draft を外し、ほかの PR と同じ条件で merge してよい。
 5. どちらかが「緩める」のとき、行が無いとき、見分けられないときは、draft のままにする。何が新しくできるようになるかを
    1〜2 文で伝え、人に merge を頼む。
-6. commit を足したら、review の判定を取り直す。
+6. 差分が変わったら、PR の本文と review の両方の判定を取り直す。draft を外した後なら、draft に戻してから取り直す
+   (`gh pr ready --undo`)。途中から対象の file に触れたときも同じ。
 
 draft の PR は、agent が使う merge 前の検査(`personal-merge-preflight`)が止める。ただし、これは手順の約束で、強制ではない。
 同じ account で動く agent は draft を外せる。守られなかった例が出たら、merge 前の検査で強制する。
