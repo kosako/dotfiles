@@ -103,19 +103,19 @@ report_write_stop() {
 # fails and kill -0 finds nothing; a ps that fails while the process is
 # there is a failed read, not an exit). When that cannot be confirmed it
 # warns and goes on (the process may still add a child after the listing).
-# The kill then goes bottom-up. Returns 0: callers are cleanups and
-# deadlines, under set -e.
+# The kill then goes bottom-up, and a parent is killed only once each child
+# shows as dead (a zombie or gone; a failed read, or 2 to 3 s by the clock,
+# ends the wait: ci-run-suites.sh has about 10 s in all once CI cancels it).
+# A child still exiting when its parent dies is handed to launchd; where
+# launchd is in the same session (a launchd job, the CI runner), macOS then
+# takes the group for an orphaned one, and sends SIGHUP to all of it, this
+# shell included, if a member is stopped (#742). Returns 0: callers are
+# cleanups and deadlines, under set -e.
 kill_tree() {
-  local child state t
+  local child state t give_up
   kill -STOP "$1" 2>/dev/null || return 0
   for ((t = 0; t < 250; t++)); do
-    if state="$(LC_ALL=C ps -o stat= -p "$1" 2>/dev/null)"; then
-      state="${state//[[:space:]]/}"
-    elif kill -0 "$1" 2>/dev/null; then
-      state="unreadable"
-    else
-      state="gone"
-    fi
+    kill_tree_state "$1"
     case "$state" in
       gone | T* | Z*) break ;;
     esac
@@ -128,8 +128,28 @@ kill_tree() {
   esac
   for child in $(pgrep -P "$1" 2>/dev/null || true); do
     kill_tree "$child"
+    give_up=$((SECONDS + 3))
+    while ((SECONDS < give_up)); do
+      kill_tree_state "$child"
+      case "$state" in
+        gone | Z* | unreadable) break ;;
+      esac
+      sleep 0.02
+    done
   done
   kill -KILL "$1" 2>/dev/null || true
+}
+
+# kill_tree_state PID — set kill_tree's state: what ps shows for PID, "gone"
+# when it is not there, "unreadable" when it is there but ps failed.
+kill_tree_state() {
+  if state="$(LC_ALL=C ps -o stat= -p "$1" 2>/dev/null)"; then
+    state="${state//[[:space:]]/}"
+  elif kill -0 "$1" 2>/dev/null; then
+    state="unreadable"
+  else
+    state="gone"
+  fi
 }
 
 ok() {

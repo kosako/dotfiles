@@ -333,7 +333,7 @@ if [[ "$age_gate" == run ]]; then
   fi
   extract="$w_root/extract"
   mkdir -p "$extract"
-  if [[ -n "$first" ]] && age -d -i "$w_root/id.txt" "$w_dest/$first" | tar -xf - -C "$extract" \
+  if [[ -n "$first" ]] && age -d -i "$w_root/id.txt" "$w_dest/$first" | { tar -xf - -C "$extract" && cat > /dev/null; } \
     && [[ -f "$extract/manifest.json" ]] && cmp -s "$w_home/.zshrc.local" "$extract/files/.zshrc.local"; then
     pass "the archive decrypts with the fixture identity and holds the captured file"
   else
