@@ -15,12 +15,15 @@
 # command, the file content Write and Edit get, the URL WebFetch gets) and
 # the error of its tool_result (it can name a path or a host), and Codex's
 # arguments (the command, the whole apply_patch) and the output of its
-# tool_result. Before they go, a Bash tool_result whose tool_input holds
-# git commit, gh pr create or gh pr merge gets the attribute
-# command.git_commit, command.gh_pr_create or command.gh_pr_merge (true),
-# whether it succeeded or not: the dashboards count the successful ones
-# (#541; Loki shows them as command_git_commit and so on), with the same
-# patterns they used on tool_input. tool_input, tool_parameters and
+# tool_result. Before they go, a Bash tool_result whose tool_input or
+# tool_parameters holds git commit, gh pr create or gh pr merge gets the
+# attribute command.git_commit, command.gh_pr_create or
+# command.gh_pr_merge (true), whether it succeeded or not: the dashboards
+# count the successful ones (#541; Loki shows them as command_git_commit
+# and so on), with the same patterns they used on tool_input. Both are
+# read because Claude Code cuts a tool_input value over 512 characters to
+# its first 128, which loses a git commit late in a long command, while
+# tool_parameters carries the whole command (#741). tool_input, tool_parameters and
 # arguments go from every log record, whichever event carries them. error
 # goes only from Claude Code's tool_result, so api_error keeps the API's
 # message, and error_type stays; output goes only from Codex's
@@ -62,9 +65,9 @@ processors:
   transform/agent-tool-content:
     error_mode: ignore
     log_statements:
-      - set(log.attributes["command.git_commit"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and IsMatch(log.attributes["tool_input"], "git( -C [^ ]+)? commit")
-      - set(log.attributes["command.gh_pr_create"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and IsMatch(log.attributes["tool_input"], "gh pr create")
-      - set(log.attributes["command.gh_pr_merge"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and IsMatch(log.attributes["tool_input"], "gh pr merge")
+      - set(log.attributes["command.git_commit"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and (IsMatch(log.attributes["tool_input"], "git( -C [^ ]+)? commit") or IsMatch(log.attributes["tool_parameters"], "git( -C [^ ]+)? commit"))
+      - set(log.attributes["command.gh_pr_create"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and (IsMatch(log.attributes["tool_input"], "gh pr create") or IsMatch(log.attributes["tool_parameters"], "gh pr create"))
+      - set(log.attributes["command.gh_pr_merge"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and (IsMatch(log.attributes["tool_input"], "gh pr merge") or IsMatch(log.attributes["tool_parameters"], "gh pr merge"))
       - delete_key(log.attributes, "error") where log.attributes["event.name"] == "tool_result"
       - delete_key(log.attributes, "output") where log.attributes["event.name"] == "codex.tool_result"
       - delete_key(log.attributes, "tool_input")

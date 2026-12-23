@@ -527,16 +527,17 @@ fi
 # 5b) The logs processor is the transform that drops what the agents put in
 #     their tool events before Loki and the archive keep it (#564), after
 #     marking the Bash calls the dashboards count (7b). The statements are
-#     pinned in order: the marks read tool_input, so they come before it
-#     goes; tool_input, tool_parameters and arguments go from every record,
+#     pinned in order: the marks read tool_input and tool_parameters (the
+#     first is cut in a long command, #741), so they come before those go;
+#     tool_input, tool_parameters and arguments go from every record,
 #     error only from Claude Code's tool_result (api_error keeps the API's
 #     message) and output only from Codex's tool_result. A change here is
 #     measured again on the image's Collector with synthetic events (the
 #     steps are in docs/otel-backend.md). error_mode ignore keeps a record
 #     whose statement fails, where propagate would drop the whole payload.
-expected_statements='set(log.attributes["command.git_commit"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and IsMatch(log.attributes["tool_input"], "git( -C [^ ]+)? commit")
-set(log.attributes["command.gh_pr_create"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and IsMatch(log.attributes["tool_input"], "gh pr create")
-set(log.attributes["command.gh_pr_merge"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and IsMatch(log.attributes["tool_input"], "gh pr merge")
+expected_statements='set(log.attributes["command.git_commit"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and (IsMatch(log.attributes["tool_input"], "git( -C [^ ]+)? commit") or IsMatch(log.attributes["tool_parameters"], "git( -C [^ ]+)? commit"))
+set(log.attributes["command.gh_pr_create"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and (IsMatch(log.attributes["tool_input"], "gh pr create") or IsMatch(log.attributes["tool_parameters"], "gh pr create"))
+set(log.attributes["command.gh_pr_merge"], true) where log.attributes["event.name"] == "tool_result" and log.attributes["tool_name"] == "Bash" and (IsMatch(log.attributes["tool_input"], "gh pr merge") or IsMatch(log.attributes["tool_parameters"], "gh pr merge"))
 delete_key(log.attributes, "error") where log.attributes["event.name"] == "tool_result"
 delete_key(log.attributes, "output") where log.attributes["event.name"] == "codex.tool_result"
 delete_key(log.attributes, "tool_input")
