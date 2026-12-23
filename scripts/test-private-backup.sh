@@ -1763,35 +1763,59 @@ if [[ "$(uname)" == "Darwin" ]]; then
   fi
   # What an archive made elsewhere can leave in the temp ("cp -p" drops the
   # ACL of an immutable file, and backup makes no hardlink), so the cleanup is
-  # called on a tree built here: a file with both a flag and an ACL, the same
-  # with a second link in the tree, and one with a link outside, which must
-  # keep both and is all that stays, with a warning.
-  eval "$(sed -n '/^remove_workdir() {$/,/^}$/p' "$PB")"
+  # called on a tree built here, whose files carry both a flag and an ACL:
+  #   one-link    a file with no other link
+  #   many-links  3000 files with a second link in the tree. The environment
+  #               leaves less room than a list of them takes, so a cleanup
+  #               that passes such a list there or as arguments fails.
+  #   mixed       two files with a second link in the tree, and one with a
+  #               link outside: that one keeps both and is all that stays,
+  #               with a warning.
+  #   no-perl     the same tree with a perl that fails: which links are the
+  #               tree's own is not known, so no linked file is touched.
+  fl_fn="$(sed -n '/^remove_workdir() {$/,/^}$/p' "$PB")"
   fl_flags() { /bin/ls -lOe "$1" | sed -n '1s/.* \(uchg\) .*/\1/p; s/^ 0: //p' | paste -sd' ' -; }
   fl_both="uchg group:everyone deny delete"
-  for fl_case in one-link inner-link outer-link; do
-    fl_tree="$fixture_home/flags-tree-$fl_case" fl_outside="$fixture_home/flags-outside"
+  mkdir -p "$fixture_home/flags-no-perl"
+  printf '#!/bin/sh\nexit 1\n' > "$fixture_home/flags-no-perl/perl"
+  chmod +x "$fixture_home/flags-no-perl/perl"
+  for fl_case in one-link many-links mixed no-perl; do
+    fl_tree="$fixture_home/flags-tree-$fl_case" fl_outside="$fixture_home/flags-outside-$fl_case"
+    fl_want_left="" fl_want_out="" fl_path="$PATH"
     mkdir -p "$fl_tree/files"
-    printf 'x\n' > "$fl_tree/files/a"
+    for fl_name in a b c; do printf 'x\n' > "$fl_tree/files/$fl_name"; done
     case "$fl_case" in
-      inner-link) ln "$fl_tree/files/a" "$fl_tree/files/b" ;;
-      outer-link) ln "$fl_tree/files/a" "$fl_outside" ;;
+      many-links)
+        perl -e 'for my $n (1 .. 3000) { open my $f, ">", "$ARGV[0]/n$n" or die; close $f; link "$ARGV[0]/n$n", "$ARGV[0]/m$n" or die }' \
+          "$fl_tree/files"
+        for fl_name in a b c; do ln "$fl_tree/files/$fl_name" "$fl_tree/files/$fl_name.2"; done ;;
+      mixed | no-perl)
+        for fl_name in a b; do ln "$fl_tree/files/$fl_name" "$fl_tree/files/$fl_name.2"; done
+        ln "$fl_tree/files/c" "$fl_outside"
+        fl_want_left="$fl_tree/files/c"
+        if [[ "$fl_case" == no-perl ]]; then
+          fl_path="$fixture_home/flags-no-perl:$PATH"
+          fl_want_left="$(printf "$fl_tree/files/%s\n" a a.2 b b.2 c)"
+        fi
+        fl_want_out="[warn] could not remove the temp $fl_tree completely; remove it by hand (it may hold private config in clear)" ;;
     esac
-    /bin/chmod +a "everyone deny delete" "$fl_tree/files/a"
-    /usr/bin/chflags uchg "$fl_tree/files/a"
-    fl_before="$(fl_flags "$fl_tree/files/a")"
-    fl_out="$(remove_workdir "$fl_tree" 2>&1)"
-    case "$fl_case" in
-      outer-link)
-        fl_ok=0
-        [[ "$(fl_flags "$fl_outside")" == "$fl_both" && -f "$fl_tree/files/a" ]] \
-          && grep -Fq "could not remove the temp $fl_tree completely" <<< "$fl_out" && fl_ok=1 ;;
-      *) fl_ok=0; [[ ! -e "$fl_tree" && -z "$fl_out" ]] && fl_ok=1 ;;
-    esac
-    if [[ "$fl_before" == "$fl_both" && "$fl_ok" -eq 1 ]]; then
-      pass "the temp's cleanup treats a flag and an ACL together as it must ($fl_case)"
+    fl_before=""
+    for fl_name in a b c; do
+      /bin/chmod +a "everyone deny delete" "$fl_tree/files/$fl_name"
+      /usr/bin/chflags uchg "$fl_tree/files/$fl_name"
+      fl_before+="$(fl_flags "$fl_tree/files/$fl_name");"
+    done
+    fl_out="$(env -i PATH="$fl_path" /bin/bash -c 'set -euo pipefail
+      warn() { printf "[warn] %s\n" "$*"; }
+      PAD="$(printf "%1000000s" "")"; export PAD
+      eval "$1"; remove_workdir "$2"' sh "$fl_fn" "$fl_tree" 2>&1)" || fl_out+=" (exit $?)"
+    fl_left=""
+    [[ ! -e "$fl_tree" ]] || fl_left="$(find "$fl_tree" -type f | LC_ALL=C sort)"
+    if [[ "$fl_before" == "$fl_both;$fl_both;$fl_both;" && "$fl_left" == "$fl_want_left" && "$fl_out" == "$fl_want_out" ]] \
+      && { [[ ! -e "$fl_outside" ]] || [[ "$(fl_flags "$fl_outside")" == "$fl_both" ]]; }; then
+      pass "the temp's cleanup removes its own files with a flag and an ACL and leaves one linked from outside alone ($fl_case)"
     else
-      printf 'before: %s\n%s\n' "$fl_before" "$fl_out" >&2
+      printf 'before: %s\n%s\nleft: %s\n' "$fl_before" "$fl_out" "$(head -n 3 <<< "$fl_left")" >&2
       miss "the temp's cleanup left its own file or changed one outside ($fl_case)"
     fi
   done

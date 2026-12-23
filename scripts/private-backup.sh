@@ -404,26 +404,34 @@ validate_extracted_tree() {
 # hardlink to a file outside, whose flags are not ours to change. A file
 # with more links than names found here is such a one and stays. find picks
 # each file for the same reason: "chmod -RN" follows a symlink to its target.
+# The names of files with more than one link go through a pipe, NUL-ended:
+# their number is the archive's choice, and an argument or the environment
+# has a size limit. Without perl such a file stays and is warned about.
 # The flags go before the ACL, in one shell: chmod -N fails on an immutable
 # file, and macOS's find may run a second "-exec ... +" before the first.
 remove_workdir() {
-  local dir="$1" own=""
+  local dir="$1"
   [[ -n "$dir" && -e "$dir" ]] || return 0
   if [[ "$(uname)" == "Darwin" ]]; then
     find "$dir" -type d -exec /bin/sh -c \
       '/usr/bin/chflags nouchg,nouappnd "$1"; /bin/chmod -N "$1"; /bin/chmod u+rwx "$1"' sh {} \; 2>/dev/null || true
     find "$dir" -type f -links 1 -exec /bin/sh -c \
       '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh {} + 2>/dev/null || true
-    own="$(find "$dir" -type f -links +1 -exec /usr/bin/stat -f '%d:%i %l' {} + 2>/dev/null \
-      | awk '{ n[$1]++; l[$1] = $2 } END { for (k in n) if (n[k] == l[k]) printf " %s ", k }')" || own=""
-    if [[ -n "$own" ]]; then
-      OWN="$own" find "$dir" -type f -links +1 -exec /bin/sh -c 'for f do
-          case "$OWN" in
-            *" $(/usr/bin/stat -f %d:%i "$f") "*)
-              /usr/bin/chflags nouchg,nouappnd "$f"; /bin/chmod -N "$f" ;;
-          esac
-        done' sh {} + 2>/dev/null || true
-    fi
+    find "$dir" -type f -links +1 -print0 2>/dev/null \
+      | env -u PERL_UNICODE -u PERL5OPT -u PERL5LIB -u PERLLIB perl -0 -ne '
+          chomp;
+          my @st = lstat $_ or next;
+          my $id = "$st[0]:$st[1]";
+          $links{$id} = $st[3];
+          push @{ $names{$id} }, $_;
+          END {
+            for my $id (keys %names) {
+              next if @{ $names{$id} } != $links{$id};
+              print map { "$_\0" } @{ $names{$id} };
+            }
+          }' 2>/dev/null \
+      | xargs -0 /bin/sh -c \
+        '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh 2>/dev/null || true
   else
     find "$dir" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
   fi

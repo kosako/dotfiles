@@ -1265,7 +1265,7 @@ if [[ -f "$backup_marker" ]]; then
   if [[ -z "$marker_last" ]]; then
     warn "backup marker present but unreadable"
   elif [[ "$marker_capture" == "INCOMPLETE" ]]; then
-    action "last backup: $marker_last (archive: $marker_archive, files: $marker_count) was INCOMPLETE: a declared directory could not be fully enumerated, or an existing file could not be read or has a name the archive cannot carry, or a declared path was refused, so files are missing from that archive" \
+    action "last backup: $marker_last (archive: $marker_archive, files: $marker_count) was INCOMPLETE: a declared directory could not be fully enumerated, an existing file could not be read or has a name the archive cannot carry, or a declared path was refused or could not be checked, so files can be missing from that archive" \
       "fix the entries the backup run warned about, then run ./scripts/private-backup.sh backup again with --out PATH"
   else
     ok "last backup: $marker_last (archive: $marker_archive, files: $marker_count, capture: $marker_capture)"
@@ -1416,7 +1416,7 @@ report_pba_record() {
       warn "private-backup auto: last run $attempt did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pba_log"
       ;;
     incomplete)
-      warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files that could not be captured are missing from it; the wrapper tries again the next day, and $pba_log names them and says why"
+      warn "private-backup auto: last run $attempt was INCOMPLETE (archive: ${archive:-none}): files that could not be captured are missing from it; the wrapper tries again the next day, and $pba_log names the paths concerned and says why"
       ;;
     unknown)
       warn "private-backup auto: last run $attempt could not be confirmed (the shared marker did not name its archive with a capture state); the wrapper tries again the next day; see $pba_log"

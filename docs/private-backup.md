@@ -298,7 +298,8 @@ secret ではないが repo にはコミットしない)。
     bsdtar / GNU tar の既定の安全な展開に依る。
 - 復号物・一時展開は確実に削除(trap)し平文を残さない。verify / restore の temp は、archive が権限の無い dir(mode 000)を
   残しても、symlink を辿らずに dir を開けてから消す。macOS では、`cp -p` と tar が file の flag と ACL もコピーするので、
-  変更不可(uchg)・追記だけ(uappnd)の flag と ACL を temp の中だけで外してから消す(#751。復元した file には残る)。
+  変更不可(uchg)・追記だけ(uappnd)の flag と ACL を temp の中だけで外してから消す(#751。復元した file には残る)。hardlink のある file は、すべての link が
+  temp の中にあるときだけ外す(temp の外の file の属性を変えないため)。
   それでも消せなければ temp の path を出して知らせる(#335)。
   後始末は正常終了だけでなく Ctrl-C(SIGINT)/ SIGTERM でも走り、走り終えてから同じ signal で終わる(doctor の形に、
   次の無視を足したもの)。後始末の間は INT / TERM を無視し(実行する rm にも継承される)、2 回目の Ctrl-C や押しっぱなし
