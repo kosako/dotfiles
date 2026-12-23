@@ -94,8 +94,8 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
   無ければ fail-closed(平文や宛先なしのアーカイブを作らない)。公開鍵は repo にコミットしない。
 - identity は `--identity PATH` か `--identity-command CMD`(= #51 の op seam、`op read op://...`
   を想定)。後者は出力を /dev/fd 経由で age に渡し、秘密鍵をディスクに置かない。
-- archive は `tar | age` を pipe して平文 tar をディスクに残さない。アーカイブ内のパスは
-  home 相対(`-C` で絶対パスを含めない)。
+- archive は、下の「backup の自己検証」を通った tar をそのまま age で暗号化する。平文の tar は、staging と同じ 0700 の temp に
+  だけ置き、終わったら消す。アーカイブ内のパスは home 相対(`-C` で絶対パスを含めない)。
 - backup は捕捉 0 件なら空アーカイブを書かず fail(補足リストだけの archive も空扱い)。symlink /
   不在 / 非正規 / 読取不可のファイルは skip(warn)。ただし実在するのに読めない file は、設定が archive から
   欠けるので、下の「捕捉の不完全」として marker に記録する(#398)。検索の権限が無い directory の下の宣言は、file が
@@ -109,10 +109,17 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
   abort はしない)が、その directory を skip 1 件として数え、`capture INCOMPLETE` を warn し、marker に
   `capture_incomplete: true` を記録する。実在するのに読めない file(宣言した file も directory の配下も)も
   同じく `capture INCOMPLETE` と `capture_incomplete: true` にする(#398)。在るかどうかを確かめられない宣言(親の
-  directory を検索できない、#414)も同じ。通常の skip(任意の baseline file が不在)とは区別する。
-  self-check / verify は staging と manifest の整合を証明するだけで、**元 directory の完全取得は証明しない**
+  directory を検索できない、#414)も同じ。archive に入れられない名前の file(下の「入れられない名前」)も同じ。通常の skip(任意の baseline file が不在)とは区別する。
+  self-check / verify は archive と manifest の整合を証明するだけで、**元 directory の完全取得は証明しない**
   (完全性は marker が持つ)。doctor は `capture_incomplete` を読み、true なら再 backup を next action に
   出す。field の無い旧 marker は unknown(完全と推定しない)。
+- **入れられない名前(#751)**: `*`・`?`・`[`・`..`・制御文字を含む名前と、`._` で始まる名前(その名前の directory の下も)の
+  file は archive に入れない。`._` は、macOS の tar がほかの file の metadata とみなし、何も言わずに落とすため。該当する file は
+  名前を warn に出し、捕捉の不完全にする。補足リストに直接書いた path が安全でない形や正規でない形で拒まれたときも、不完全にする。
+  自動の backup は、名前を直すか宣言から外すまで、毎日取り直して通知する。
+- 日本語の名前は入れられる。macOS の tar は、合成済みの文字(1 文字の「が」など)を分解した形で展開するので、archive と
+  manifest の名前は Unicode の NFD にそろえて比べる(APFS も 2 つの形を同じ名前として扱う。#751)。manifest の 2 行が、file
+  system では 1 つの file になる名前(2 つの形、大文字と小文字)なら、復元が同じ file を 2 回書くことになるので拒む。
 - 書き込み前の確認は `--yes` で省略できる。`--yes` なしでは TTY での対話確認が必須:
   TTY が無い(cron / CI など無人実行)場合は明示エラーで **exit 非 0**、対話で decline
   した場合も **exit 非 0**(アーカイブを書かなかった実行は成功を返さない。無人実行での
@@ -120,12 +127,12 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
 - verify / restore は schema version 1 と metadata の型、非空の files 配列、各 path の安全性・一意性、
   各 file の SHA-256・mode・size、archive 内 file 集合との一致を検証する。JSON parse や列挙 query が
   失敗した場合も拒否し、restore は検証済みの path 一覧だけを使用する。
-- **backup の自己検証(#224、採用・常時 on)**: 暗号化の直前に、verify / restore と**同じ検査関数**を
-  staging(manifest + files/)に当てる。不合格なら `--out` を作らず marker も更新せず exit 非 0。
-  保証範囲は **staging / manifest の整合**まで(producer / consumer のズレを作成時に
-  検出する)。暗号化後の復号 round-trip は identity が要るため backup では行わない(`verify` の契約)。
-  受理条件は 3 コマンドで共有し、backup 独自の緩い検査は持たない。off にする flag は無い(対象は小さな
-  private path 集合で再 hash のコストは無視できる)。
+- **backup の自己検証(#224・#751、常時 on)**: 暗号化の直前に、staging を tar に固め、0700 の temp に展開し、
+  verify / restore と**同じ検査関数**(member の検査・展開・manifest との照合)を当てる。不合格なら `--out` を作らず
+  marker も更新せず exit 非 0。検査に通ったその tar を暗号化するので、残る違いは暗号化と復号だけになる。復号には identity が
+  要るため backup では確かめない(`verify` の契約)。以前は staging だけを見ていて、tar が名前を変えたり file を落としたりした
+  archive を「完全」と記録しえた。受理条件は 3 コマンドで共有し、backup 独自の緩い検査は持たない。off にする flag は無い
+  (対象は小さな private path 集合で、コストは無視できる)。
 - **書き込みは rename で置き換える(#398)**: archive は `--out` の隣に実行ごとに作る dir
   (`<out>.partial.XXXXXX`)へ書き、marker の記録も隣の一時 file に書き終えてから、archive、marker の順に
   rename で置き換える。同じ `--out` への並行の実行が互いの書きかけの file を取り違えない。archive の rename
@@ -290,7 +297,10 @@ secret ではないが repo にはコミットしない)。
   - 展開の途中で temp の外へ書かれないこと(絶対 path や `..` を含む link 先)は、展開前の名前の検査と、
     bsdtar / GNU tar の既定の安全な展開に依る。
 - 復号物・一時展開は確実に削除(trap)し平文を残さない。verify / restore の temp は、archive が権限の無い dir(mode 000)を
-  残しても、symlink を辿らずに dir を開けてから消す。それでも消せなければ temp の path を出して知らせる(#335)。
+  残しても、symlink を辿らずに dir を開けてから消す。macOS では、`cp -p` と tar が file の flag と ACL もコピーするので、
+  変更不可(uchg)・追記だけ(uappnd)の flag と ACL を temp の中だけで外してから消す(#751。復元した file には残る)。hardlink のある file は、すべての link が
+  temp の中にあるときだけ外す(temp の外の file の属性を変えないため)。
+  それでも消せなければ temp の path を出して知らせる(#335)。
   後始末は正常終了だけでなく Ctrl-C(SIGINT)/ SIGTERM でも走り、走り終えてから同じ signal で終わる(doctor の形に、
   次の無視を足したもの)。後始末の間は INT / TERM を無視し(実行する rm にも継承される)、2 回目の Ctrl-C や押しっぱなし
   でも削除を中断せず、平文を残さず、元の signal で終わる。削除が失敗したときは temp の path を warn して残りの削除を

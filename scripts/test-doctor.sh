@@ -642,7 +642,7 @@ fi
 printf '{"schema_version":1,"last_success":"2026-06-19T00:00:00Z","archive":"backup.age","file_count":2,"capture_incomplete":true}\n' \
   > "$fixture_home/.local/state/dotfiles/private-backup.json"
 if pb_out="$(HOME="$fixture_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
-  && grep -Fq "[warn] last backup: 2026-06-19T00:00:00Z (archive: backup.age, files: 2) was INCOMPLETE: a declared directory could not be fully enumerated or an existing file could not be read, so files are missing from that archive" <<< "$pb_out" \
+  && grep -Fq "[warn] last backup: 2026-06-19T00:00:00Z (archive: backup.age, files: 2) was INCOMPLETE: a declared directory could not be fully enumerated, an existing file could not be read or has a name the archive cannot carry, or a declared path was refused or could not be checked, so files can be missing from that archive" <<< "$pb_out" \
   && grep -Fq "then run ./scripts/private-backup.sh backup again" <<< "$pb_out"; then
   ok "test passed: marker capture_incomplete=true -> INCOMPLETE action with the re-run step (exit 0)"
 else
@@ -3025,7 +3025,7 @@ pa_expect "stopped run and no complete backup -> warns" -- \
 pa_healthy
 pa_write_record incomplete 0 "$pa_archive" 2 4
 pa_expect "incomplete run -> warn" -- \
-  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z was INCOMPLETE (archive: $pa_archive): files that could not be read are missing from it; the wrapper tries again the next day, and $pa_log says which" \
+  "[warn] private-backup auto: last run 2026-11-30T03:00:00Z was INCOMPLETE (archive: $pa_archive): files can be missing from it; the wrapper tries again the next day, and $pa_log names the paths concerned and says why" \
   ! "complete (archive:"
 # PA-5) an unreadable record and a destination file of the wrong form ->
 #       warns, and the path in it is not printed.

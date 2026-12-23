@@ -71,6 +71,14 @@ fixture_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-pb-test.XXXXXX")"
 # suite owns every process it started (#389, #413).
 cleanup() {
   stop_child_trees
+  # Case 26c's files carry flags and an ACL that refuse their removal. Regular
+  # files only, never "chmod -RN": it follows a symlink, and other cases link
+  # to /etc/passwd (macOS then asks the user to let the terminal change it).
+  # One shell runs both, flags first: chmod -N fails on an immutable file.
+  if [[ "$(uname)" == "Darwin" ]]; then
+    find "$fixture_home" -type f -exec /bin/sh -c \
+      '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh {} + 2>/dev/null || true
+  fi
   # Cases that take a permission away (case 22's mode 000 files, case 39's
   # unsearchable directory) give it back on their normal path only. Modes
   # are opened first, so a run interrupted inside that window still removes
@@ -1228,9 +1236,34 @@ for odd_name in 'space | back\slash' 'double"quote' ' leading-space'; do
   fi
 done
 
-# Distinct canonical names can still collide on the restore filesystem.
-# Preserve the displaced original even when case folding makes the second
-# target resolve to the first; case-sensitive filesystems restore both names.
+# A composed name ("が" and "プ" as one character each) round-trips, declared
+# itself and found under a declared directory (#751): macOS's tar extracts it
+# decomposed, and verify and restore refused the whole archive.
+nfc_home="$fixture_home/nfc-home"
+nfc_dst="$fixture_home/nfc-dst"
+nfc_ga=$'\xe3\x81\x8c.txt' nfc_pu=$'\xe3\x83\x97'
+seed_home "$nfc_home"
+mkdir -p "$nfc_home/.config/dotfiles" "$nfc_home/box/$nfc_pu" "$nfc_dst"
+printf 'one\n' > "$nfc_home/$nfc_ga"
+printf 'two\n' > "$nfc_home/box/$nfc_pu/$nfc_ga"
+printf 'backup_paths:\n  - { path: "%s", type: file }\n  - { path: "box", type: dir }\n' "$nfc_ga" \
+  > "$nfc_home/.config/dotfiles/backup-paths.local"
+nfc_rc=0
+nfc_out="$({ backup_in "$nfc_home" "$nfc_home/n.age" \
+  && run verify --in "$nfc_home/n.age" --identity "$fixture_home/keys/id.txt" \
+  && run restore --in "$nfc_home/n.age" --identity "$fixture_home/keys/id.txt" --target-home "$nfc_dst" --apply; } 2>&1)" || nfc_rc=$?
+if [[ "$nfc_rc" -eq 0 ]] && cmp -s "$nfc_home/$nfc_ga" "$nfc_dst/$nfc_ga" \
+  && cmp -s "$nfc_home/box/$nfc_pu/$nfc_ga" "$nfc_dst/box/$nfc_pu/$nfc_ga" \
+  && [[ "$(yq -p=json -o=tsv '.capture_incomplete' "$nfc_home/.local/state/dotfiles/private-backup.json")" == "false" ]]; then
+  pass "composed Japanese names round-trip through backup, verify and restore"
+else
+  printf '%s\n' "$nfc_out" >&2
+  miss "a composed Japanese name failed backup, verify or restore (rc=$nfc_rc)"
+fi
+
+# Two names the file system takes for one file: the archive holds one file
+# for two manifest rows, so restore refuses it before it touches the target
+# (#751). A case-sensitive file system restores both.
 case_stage="$fixture_home/case-stage"
 case_dst="$fixture_home/case-dst"
 mkdir -p "$case_stage/files" "$case_dst"
@@ -1250,15 +1283,45 @@ H="$case_hash" M="$(file_mode "$case_stage/files/lower")" yq -n -o=json '{
 }' > "$case_stage/manifest.json"
 make_archive "$case_stage" "$fixture_home/out/case.age"
 case_rc=0
-run restore --in "$fixture_home/out/case.age" --identity "$fixture_home/keys/id.txt" \
-  --target-home "$case_dst" --apply >/dev/null 2>&1 || case_rc=$?
-case_displaced="$(find "$case_dst/.local/state/dotfiles" -name lower -type f)"
-if [[ -f "$case_displaced" && "$(cat "$case_displaced")" == "original" ]] \
-  && { [[ "$case_folded" -eq 1 && "$case_rc" -ne 0 ]] \
-    || [[ "$case_folded" -eq 0 && "$case_rc" -eq 0 && "$(cat "$case_dst/LOWER")" == "restored" ]]; }; then
-  pass "case-distinct restore paths preserve the displaced original on this filesystem"
+case_out="$(run restore --in "$fixture_home/out/case.age" --identity "$fixture_home/keys/id.txt" \
+  --target-home "$case_dst" --apply 2>&1)" || case_rc=$?
+case_displaced="$(find "$case_dst" -path '*/restore-backup-*' -name lower -type f)"
+if { [[ "$case_folded" -eq 1 && "$case_rc" -ne 0 && ! -e "$case_dst/.local" && "$(cat "$case_dst/lower")" == "original" ]] \
+  && grep -Fq "the manifest names one file twice, in two forms: " <<< "$case_out"; } \
+  || { [[ "$case_folded" -eq 0 && "$case_rc" -eq 0 && "$(cat "$case_dst/LOWER")" == "restored" ]] \
+    && [[ -f "$case_displaced" && "$(cat "$case_displaced")" == "original" ]]; }; then
+  pass "two names for one file are refused before the target changes, or restored as two files where they are"
 else
-  miss "case-distinct restore paths lost the original or returned the wrong status"
+  printf '%s\n' "$case_out" >&2
+  miss "case-distinct restore paths changed the target or returned the wrong status (folded=$case_folded rc=$case_rc)"
+fi
+
+# The same with the two Unicode forms of one name (#751): the rows are two
+# strings, each finds the file, and only the count tells them apart. Where
+# the file system keeps the two forms apart, the archive holds two files.
+form_stage="$fixture_home/form-stage"
+mkdir -p "$form_stage/files"
+form_nfc=$'\xe3\x81\x8c.txt' form_nfd=$'\xe3\x81\x8b\xe3\x82\x99.txt'
+printf 'restored\n' > "$form_stage/files/$form_nfc"
+printf 'restored\n' > "$form_stage/files/$form_nfd"
+form_files="$(find "$form_stage/files" -type f | wc -l | tr -d ' ')"
+A="$form_nfc" B="$form_nfd" H="$case_hash" M="$(file_mode "$form_stage/files/$form_nfc")" yq -n -o=json '{
+  "schema_version": 1, "tool": "private-backup.sh", "tool_version": "1",
+  "created_at": "2026-01-01T00:00:00Z", "entries": [],
+  "files": [
+    {"path": strenv(A), "mode": strenv(M), "size": 9, "sha256": strenv(H)},
+    {"path": strenv(B), "mode": strenv(M), "size": 9, "sha256": strenv(H)}
+  ]
+}' > "$form_stage/manifest.json"
+make_archive "$form_stage" "$fixture_home/out/form.age"
+form_rc=0
+form_out="$(run verify --in "$fixture_home/out/form.age" --identity "$fixture_home/keys/id.txt" 2>&1)" || form_rc=$?
+if { [[ "$form_files" -eq 1 && "$form_rc" -ne 0 ]] && grep -Fq "the manifest names one file twice, in two forms: " <<< "$form_out"; } \
+  || { [[ "$form_files" -eq 2 && "$form_rc" -eq 0 ]]; }; then
+  pass "two Unicode forms of one name need two files in the archive"
+else
+  printf '%s\n' "$form_out" >&2
+  miss "a manifest with two Unicode forms of one name was judged wrongly (files=$form_files rc=$form_rc)"
 fi
 
 # 24. Exercise all three consumers with a valid first payload followed by
@@ -1609,6 +1672,206 @@ else
   printf '%s\n' "$sc_out" >&2
   miss "self-check did not refuse a corrupted staging (rc=$sc_rc)"
 fi
+
+# 26b. The self-check covers the packing (#751). A tar that dies after
+#      writing part of its output, and one that leaves a file out and exits
+#      0, both end the backup: no archive over the existing --out, no
+#      partial, marker unchanged, nothing left in its TMPDIR. A good run
+#      packs once and encrypts that very tar, the one it checked.
+tp_fakebin="$fixture_home/tar-pack-fakebin"
+mkdir -p "$tp_fakebin" "$fixture_home/tar-pack-tmp"
+cat > "$tp_fakebin/tar" <<'SH'
+#!/bin/sh
+if [ "$1" = -cf ]; then
+  [ -z "${TP_CALLS:-}" ] || echo "$2" >> "$TP_CALLS"
+  case "$TP_MODE" in
+    dies)
+      printf 'half-written' > "$2"
+      exit 1 ;;
+    drops) exec "$REAL_TAR" --exclude ./files/.ssh/config.local "$@" ;;
+    keeps)
+      "$REAL_TAR" "$@" || exit 1
+      [ "$2" = - ] || cat "$2" > "$TP_KEPT"
+      exit 0 ;;
+  esac
+fi
+exec "$REAL_TAR" "$@"
+SH
+chmod +x "$tp_fakebin/tar"
+tp_marker="$sc_home/.local/state/dotfiles/private-backup.json"
+cp "$sc_home/ok.age" "$fixture_home/tar-pack-before.age"
+cp "$tp_marker" "$fixture_home/tar-pack-before.json"
+for tp_mode in dies drops; do
+  case "$tp_mode" in
+    dies) tp_want="could not pack the staging; no archive written" ;;
+    drops) tp_want="manifest file missing or not regular: .ssh/config.local" ;;
+  esac
+  tp_rc=0
+  tp_out="$(TMPDIR="$fixture_home/tar-pack-tmp" TP_MODE="$tp_mode" REAL_TAR="$(command -v tar)" PATH="$tp_fakebin:$PATH" \
+    backup_in "$sc_home" "$sc_home/ok.age" 2>&1)" || tp_rc=$?
+  if [[ "$tp_rc" -eq 1 ]] && grep -Fq "$tp_want" <<< "$tp_out" && no_partial "$sc_home/ok.age" \
+    && cmp -s "$fixture_home/tar-pack-before.age" "$sc_home/ok.age" \
+    && cmp -s "$fixture_home/tar-pack-before.json" "$tp_marker" \
+    && [[ -z "$(find "$fixture_home/tar-pack-tmp" -mindepth 1)" ]]; then
+    pass "a tar that $tp_mode while packing ends the backup and keeps the previous archive and marker"
+  else
+    printf '%s\n' "$tp_out" >&2
+    miss "a tar that $tp_mode while packing did not end the backup cleanly (rc=$tp_rc)"
+  fi
+done
+tp_rc=0
+tp_out="$(TP_MODE=keeps TP_KEPT="$fixture_home/tar-pack-kept.tar" TP_CALLS="$fixture_home/tar-pack-calls" REAL_TAR="$(command -v tar)" PATH="$tp_fakebin:$PATH" \
+  backup_in "$sc_home" "$sc_home/ok.age" 2>&1)" || tp_rc=$?
+if [[ "$tp_rc" -eq 0 && "$(wc -l < "$fixture_home/tar-pack-calls" | tr -d ' ')" == 1 ]] \
+  && age -d -i "$fixture_home/keys/id.txt" "$sc_home/ok.age" | cmp -s - "$fixture_home/tar-pack-kept.tar"; then
+  pass "the encrypted archive is the one tar the backup packed and checked"
+else
+  printf '%s\n' "$tp_out" >&2
+  miss "backup packed more than once, or encrypted another tar than the one it checked (rc=$tp_rc)"
+fi
+
+# 26c. Files the owner cannot remove (macOS: immutable, append-only, an ACL
+#      that denies deletion) leave no copy in the temp of backup, verify or
+#      restore (#751), and the restored file keeps its flag.
+if [[ "$(uname)" == "Darwin" ]]; then
+  fl_home="$fixture_home/flags-home" fl_dst="$fixture_home/flags-dst" fl_tmp="$fixture_home/flags-tmp"
+  seed_home "$fl_home"
+  mkdir -p "$fl_home/.config/dotfiles" "$fl_home/box" "$fl_dst" "$fl_tmp"
+  for fl_name in uchg uappnd acl; do printf '%s\n' "$fl_name" > "$fl_home/box/$fl_name"; done
+  /usr/bin/chflags uchg "$fl_home/box/uchg"
+  /usr/bin/chflags uappnd "$fl_home/box/uappnd"
+  /bin/chmod +a "everyone deny delete" "$fl_home/box/acl"
+  printf 'backup_paths:\n  - { path: "box", type: dir }\n' > "$fl_home/.config/dotfiles/backup-paths.local"
+  fl_rc=0 fl_out=""
+  for fl_cmd in backup verify restore; do
+    case "$fl_cmd" in
+      backup) fl_args=(--out "$fl_home/f.age" --recipient "$recipient" --yes) ;;
+      verify) fl_args=(--in "$fl_home/f.age" --identity "$fixture_home/keys/id.txt") ;;
+      restore) fl_args=(--in "$fl_home/f.age" --identity "$fixture_home/keys/id.txt" --target-home "$fl_dst" --apply) ;;
+    esac
+    fl_out+="$(TMPDIR="$fl_tmp" run_in "$fl_home" "$fl_cmd" "${fl_args[@]}" 2>&1)"$'\n' || fl_rc=$?
+    fl_left="$(find "$fl_tmp" -mindepth 1)"
+    if [[ "$fl_rc" -eq 0 && -z "$fl_left" ]]; then
+      pass "$fl_cmd leaves no copy of an immutable, an append-only and a deletion-denied file in its temp"
+    else
+      printf '%s\nleft:\n%s\n' "$fl_out" "$fl_left" >&2
+      miss "$fl_cmd failed on, or left in its temp, a file that refuses removal (rc=$fl_rc)"
+    fi
+  done
+  if [[ "$(stat -f '%Sf' "$fl_dst/box/uchg")" == uchg ]] && cmp -s "$fl_home/box/acl" "$fl_dst/box/acl"; then
+    pass "a restored file keeps its immutable flag"
+  else
+    miss "a restored file lost its immutable flag"
+  fi
+  # What an archive made elsewhere can leave in the temp ("cp -p" drops the
+  # ACL of an immutable file, and backup makes no hardlink), so the cleanup is
+  # called on a tree built here, whose files carry both a flag and an ACL:
+  #   one-link    a file with no other link
+  #   many-links  3000 files with a second link in the tree. The environment
+  #               leaves less room than a list of them takes, so a cleanup
+  #               that passes such a list there or as arguments fails.
+  #   mixed       two files with a second link in the tree, and one with a
+  #               link outside: that one keeps both and is all that stays,
+  #               with a warning.
+  #   no-perl     the same tree with a perl that fails: which links are the
+  #               tree's own is not known, so no linked file is touched.
+  fl_fn="$(sed -n '/^remove_workdir() {$/,/^}$/p' "$PB")"
+  fl_flags() { /bin/ls -lOe "$1" | sed -n '1s/.* \(uchg\) .*/\1/p; s/^ 0: //p' | paste -sd' ' -; }
+  fl_both="uchg group:everyone deny delete"
+  mkdir -p "$fixture_home/flags-no-perl"
+  printf '#!/bin/sh\nexit 1\n' > "$fixture_home/flags-no-perl/perl"
+  chmod +x "$fixture_home/flags-no-perl/perl"
+  for fl_case in one-link many-links mixed no-perl; do
+    fl_tree="$fixture_home/flags-tree-$fl_case" fl_outside="$fixture_home/flags-outside-$fl_case"
+    fl_want_left="" fl_want_out="" fl_path="$PATH"
+    mkdir -p "$fl_tree/files"
+    for fl_name in a b c; do printf 'x\n' > "$fl_tree/files/$fl_name"; done
+    case "$fl_case" in
+      many-links)
+        perl -e 'for my $n (1 .. 3000) { open my $f, ">", "$ARGV[0]/n$n" or die; close $f; link "$ARGV[0]/n$n", "$ARGV[0]/m$n" or die }' \
+          "$fl_tree/files"
+        for fl_name in a b c; do ln "$fl_tree/files/$fl_name" "$fl_tree/files/$fl_name.2"; done ;;
+      mixed | no-perl)
+        for fl_name in a b; do ln "$fl_tree/files/$fl_name" "$fl_tree/files/$fl_name.2"; done
+        ln "$fl_tree/files/c" "$fl_outside"
+        fl_want_left="$fl_tree/files/c"
+        if [[ "$fl_case" == no-perl ]]; then
+          fl_path="$fixture_home/flags-no-perl:$PATH"
+          fl_want_left="$(printf "$fl_tree/files/%s\n" a a.2 b b.2 c)"
+        fi
+        fl_want_out="[warn] could not remove the temp $fl_tree completely; remove it by hand (it may hold private config in clear)" ;;
+    esac
+    fl_before=""
+    for fl_name in a b c; do
+      /bin/chmod +a "everyone deny delete" "$fl_tree/files/$fl_name"
+      /usr/bin/chflags uchg "$fl_tree/files/$fl_name"
+      fl_before+="$(fl_flags "$fl_tree/files/$fl_name");"
+    done
+    fl_out="$(env -i PATH="$fl_path" /bin/bash -c 'set -euo pipefail
+      warn() { printf "[warn] %s\n" "$*"; }
+      PAD="$(printf "%1000000s" "")"; export PAD
+      eval "$1"; remove_workdir "$2"' sh "$fl_fn" "$fl_tree" 2>&1)" || fl_out+=" (exit $?)"
+    fl_left=""
+    [[ ! -e "$fl_tree" ]] || fl_left="$(find "$fl_tree" -type f | LC_ALL=C sort)"
+    if [[ "$fl_before" == "$fl_both;$fl_both;$fl_both;" && "$fl_left" == "$fl_want_left" && "$fl_out" == "$fl_want_out" ]] \
+      && { [[ -z "$fl_want_out" ]] || [[ "$fl_outside" -ef "$fl_tree/files/c" ]]; } \
+      && { [[ -z "$fl_want_out" ]] || [[ "$(fl_flags "$fl_outside")" == "$fl_both" ]]; }; then
+      pass "the temp's cleanup removes its own files with a flag and an ACL and leaves one linked from outside alone ($fl_case)"
+    else
+      printf 'before: %s\n%s\nleft: %s\n' "$fl_before" "$fl_out" "$(head -n 3 <<< "$fl_left")" >&2
+      miss "the temp's cleanup left its own file or changed one outside ($fl_case)"
+    fi
+  done
+else
+  item "file flags and ACLs are macOS's; case 26c skipped"
+fi
+
+# 26d. A file whose name the archive cannot carry is left out by name and
+#      makes the capture incomplete (#751): a glob character, "..", a "._"
+#      name and everything below a "._" directory (macOS's tar drops those two
+#      without a word), found under a declared directory or declared itself.
+#      The other files are captured, and verify accepts the archive. The
+#      ways of declaring run apart, since each one marks the capture.
+un_home="$fixture_home/unnamable-home"
+seed_home "$un_home"
+mkdir -p "$un_home/.config/dotfiles" "$un_home/box/._dir"
+for un_name in plain 'icon[1].png' a..b ._real ._dir/f; do printf 'x\n' > "$un_home/box/$un_name"; done
+printf 'x\n' > "$un_home/._declared"
+un_prefix="[warn] skip a file whose name the archive cannot carry"
+un_named="existing file(s) have a name the archive cannot carry"
+for un_case in dir file glob dots; do
+  un_match="$un_prefix" un_what="$un_named"
+  case "$un_case" in
+    glob | dots)
+      un_name='icon[1].png'
+      [[ "$un_case" == glob ]] || un_name=a..b
+      un_entry="{ path: \"box/$un_name\", type: file }" un_count=1 un_kept=""
+      un_match="[warn] skip unsafe path (origin=" un_what="declared path(s) were refused as unsafe or not canonical"
+      un_want="[warn] skip unsafe path (origin=local): box/$un_name" ;;
+    dir)
+      un_entry='{ path: "box", type: dir }' un_count=4 un_kept=box/plain
+      un_want="$(printf "$un_prefix under box: box/%s\n" ._dir/f ._real a..b 'icon[1].png')" ;;
+    file)
+      un_entry='{ path: "._declared", type: file }' un_count=1 un_kept=""
+      un_want="$un_prefix: ._declared" ;;
+  esac
+  printf 'backup_paths:\n  - %s\n' "$un_entry" > "$un_home/.config/dotfiles/backup-paths.local"
+  mkdir -p "$fixture_home/un-extract-$un_case"
+  un_rc=0
+  un_out="$(backup_in "$un_home" "$un_home/$un_case.age" 2>&1)" || un_rc=$?
+  if [[ "$un_rc" -eq 0 ]] \
+    && [[ "$(grep -F "$un_match" <<< "$un_out" | LC_ALL=C sort)" == "$un_want" ]] \
+    && grep -Fq "capture INCOMPLETE: $un_count $un_what;" <<< "$un_out" \
+    && [[ "$(yq -p=json -o=tsv '.capture_incomplete' "$un_home/.local/state/dotfiles/private-backup.json")" == "true" ]] \
+    && extract_archive "$un_home/$un_case.age" "$fixture_home/un-extract-$un_case" \
+    && [[ "$(yq -p=json -o=tsv '[.files[].path | select(test("^box/|_declared"))] | join(" ")' "$fixture_home/un-extract-$un_case/manifest.json")" == "$un_kept" ]] \
+    && run verify --in "$un_home/$un_case.age" --identity "$fixture_home/keys/id.txt" >/dev/null 2>&1; then
+    pass "a file whose name the archive cannot carry (declared as a $un_case) is named and makes the capture incomplete, and the rest is captured"
+  else
+    printf '%s\n' "$un_out" >&2
+    miss "a file whose name the archive cannot carry (declared as a $un_case) was dropped without its name or counted as complete (rc=$un_rc)"
+  fi
+done
 
 # 27. A declared directory whose enumeration fails part-way (issue #242):
 #     find lists what it can and exits non-zero. backup must not report a
@@ -2345,7 +2608,9 @@ fi
 #     encrypting into. A file at that fixed name (another run's, or one left
 #     by an older version) must stay as it was, and the run must leave no
 #     partial dir behind, when the write succeeds and when age fails (an
-#     existing --out is then kept).
+#     existing --out and the marker are then kept, and nothing stays in its
+#     TMPDIR, where the checked tar is in clear). Declining the confirmation
+#     is not tested: it needs a terminal, and a person is there to see it.
 pd_home="$fixture_home/partial-dir-home"
 mkdir -p "$pd_home"
 printf 'fixture\n' > "$pd_home/.zshrc.local"
@@ -2377,13 +2642,18 @@ cat > /dev/null
 exit 1
 SH
 chmod +x "$pd_fakebin/age"
+pd_marker="$pd_home/.local/state/dotfiles/private-backup.json"
 cp "$pd_home/c.age" "$fixture_home/partial-dir-before.age"
+cp "$pd_marker" "$fixture_home/partial-dir-before.json"
+mkdir -p "$fixture_home/partial-dir-tmp"
 pd_rc=0
-pd_out="$(PATH="$pd_fakebin:$PATH" backup_in "$pd_home" "$pd_home/c.age" 2>&1)" || pd_rc=$?
+pd_out="$(TMPDIR="$fixture_home/partial-dir-tmp" PATH="$pd_fakebin:$PATH" backup_in "$pd_home" "$pd_home/c.age" 2>&1)" || pd_rc=$?
 pd_left="$(find "$pd_home" -maxdepth 1 -name 'c.age.partial.*' 2>/dev/null)"
 if [[ "$pd_rc" -ne 0 && -z "$pd_left" ]] && grep -Fq "failed to create encrypted archive" <<< "$pd_out" \
-  && cmp -s "$fixture_home/partial-dir-before.age" "$pd_home/c.age"; then
-  pass "a failed archive write removes its partial dir and keeps the existing --out"
+  && cmp -s "$fixture_home/partial-dir-before.age" "$pd_home/c.age" \
+  && cmp -s "$fixture_home/partial-dir-before.json" "$pd_marker" \
+  && [[ -z "$(find "$fixture_home/partial-dir-tmp" -mindepth 1)" ]]; then
+  pass "a failed archive write removes its partial dir and its temps, and keeps the existing --out and the marker"
 else
   printf '%s\nleft: %s\n' "$pd_out" "$pd_left" >&2
   miss "a failed archive write left a partial dir or changed --out (rc=$pd_rc)"

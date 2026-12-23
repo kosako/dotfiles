@@ -36,9 +36,10 @@ MARKER_FILE="$HOME/.local/state/dotfiles/private-backup.json"
 # registered once at the bottom, sees them after the function that made
 # them returned; empty until made, so the cleanup can run before that
 # under set -u (#358). backup: the 0700 staging (plaintext config), the
-# self-check dir and three list files, the run's own partial-output dir next
-# to --out and the marker temp (#398). verify / restore: the 0700 workdir
-# the archive is decrypted and extracted into.
+# self-check dir (the tar and its extracted copy) and three list files, the
+# run's own partial-output dir next to --out and the marker temp (#398).
+# verify / restore: the 0700 workdir the archive is decrypted and extracted
+# into.
 staging="" selfcheck="" declared="" seen_paths="" dir_listing="" workdir=""
 partial_dir="" marker_tmp=""
 
@@ -57,9 +58,9 @@ backup: resolve the public baseline (.chezmoidata/backup-paths.yaml) plus the
   $DEFAULT_RECIPIENT_FILE when no flag is given.
   The supplement itself is captured as $SUPPLEMENT_HOME_PATH (its
   --local-supplement path is backup-time input only, never recorded), so
-  restore lands it there. Before encrypting, the staging is self-checked
-  with the same manifest test verify/restore apply; on failure nothing is
-  written and the marker is left unchanged.
+  restore lands it there. Before encrypting, the tar is self-checked: it is
+  extracted into a 0700 temp and put through the same tests verify/restore
+  apply; on failure nothing is written and the marker is left unchanged.
 verify: decrypt --in into a 0700 temp dir and check it against its manifest
   (checksums, modes, no extra files, safe home-relative paths). Read-only;
   never writes into \$HOME.
@@ -109,6 +110,15 @@ stage_file() {
   cp -p "$src" "$staging/files/$rel"
   P="$rel" M="$mode" SZ="$size" H="$hash" \
     yq -i -p=json -o=json '.files += [{"path": strenv(P), "mode": strenv(M), "size": (strenv(SZ) | tonumber), "sha256": strenv(H)}]' "$manifest"
+}
+
+# name_is_dropped_by_tar REL — whether macOS's tar leaves the file REL out of
+# an archive without a word (#751): it takes a name that starts with "._",
+# and everything below such a directory, for the metadata of another file.
+# Refused on every platform, so that an archive does not depend on where it
+# was made.
+name_is_dropped_by_tar() {
+  [[ "/$1" == */._* ]]
 }
 
 # Whether HOME/REL is absent for certain (absence_confirmed in lib-policy):
@@ -378,28 +388,63 @@ validate_extracted_tree() {
   return 0
 }
 
-# remove_workdir DIR — the cleanup of a 0700 temp a foreign archive
-# was extracted into (verify / restore). `tar -xp` restores the archive's
+# remove_workdir DIR — the cleanup of a 0700 temp that holds plaintext:
+# backup's staging and self-check dir, and the one a foreign archive was
+# extracted into (verify / restore). `tar -xp` restores the archive's
 # modes, so a crafted archive can leave a directory without permissions
 # (mode 000) that a plain `rm -rf` cannot empty as a non-root user, keeping
 # decrypted content on disk. Directories are opened first, without following
 # symlinks (find does not follow them, and -type d never matches one), then
 # removed; errors stay quiet (they would carry archive-derived names). What
 # still could not be removed is named by the temp's own path (#335).
+# On macOS `cp -p` and `tar -xp` also copy the file flags and the ACL, and a
+# copy that is immutable (uchg), append-only (uappnd) or denied deletion
+# cannot be removed either, so those are cleared first (#751). Only on a
+# file whose every link is in the temp: a crafted archive can hold a
+# hardlink to a file outside, whose flags are not ours to change. A file
+# with more links than names found here is such a one and stays. find picks
+# each file for the same reason: "chmod -RN" follows a symlink to its target.
+# The names of files with more than one link go through a pipe, NUL-ended:
+# their number is the archive's choice, and an argument or the environment
+# has a size limit. Without perl such a file stays and is warned about.
+# The flags go before the ACL, in one shell: chmod -N fails on an immutable
+# file, and macOS's find may run a second "-exec ... +" before the first.
 remove_workdir() {
   local dir="$1"
   [[ -n "$dir" && -e "$dir" ]] || return 0
-  find "$dir" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
+  if [[ "$(uname)" == "Darwin" ]]; then
+    find "$dir" -type d -exec /bin/sh -c \
+      '/usr/bin/chflags nouchg,nouappnd "$1"; /bin/chmod -N "$1"; /bin/chmod u+rwx "$1"' sh {} \; 2>/dev/null || true
+    find "$dir" -type f -links 1 -exec /bin/sh -c \
+      '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh {} + 2>/dev/null || true
+    find "$dir" -type f -links +1 -print0 2>/dev/null \
+      | env -u PERL_UNICODE -u PERL5OPT -u PERL5LIB -u PERLLIB perl -0 -ne '
+          chomp;
+          my @st = lstat $_ or next;
+          my $id = "$st[0]:$st[1]";
+          $links{$id} = $st[3];
+          push @{ $names{$id} }, $_;
+          END {
+            for my $id (keys %names) {
+              next if @{ $names{$id} } != $links{$id};
+              print map { "$_\0" } @{ $names{$id} };
+            }
+          }' 2>/dev/null \
+      | xargs -0 /bin/sh -c \
+        '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh 2>/dev/null || true
+  else
+    find "$dir" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
+  fi
   rm -rf "$dir" 2>/dev/null || true
   if [[ -e "$dir" ]]; then
-    warn "could not remove the temp $dir completely; remove it by hand (it may hold decrypted content)"
+    warn "could not remove the temp $dir completely; remove it by hand (it may hold private config in clear)"
   fi
   return 0
 }
 
 # cleanup_temps — remove whatever temp the run made (the variables above):
-# backup's staging, self-check dir and list files, and the workdir of
-# verify / restore through remove_workdir. Registered once, at the bottom,
+# backup's list files, and through remove_workdir its staging and self-check
+# dir and the workdir of verify / restore. Registered once, at the bottom,
 # for EXIT and for INT / TERM (#358): with an EXIT trap alone, a second
 # Ctrl-C arriving while that trap was already removing the temp ended the
 # script half-way through it and left the plaintext behind (bash 3.2 and 5
@@ -414,14 +459,13 @@ remove_workdir() {
 # Returns 0 like remove_workdir (a trap body runs under set -e).
 cleanup_temps() {
   local t
-  for t in "$staging" "$selfcheck"; do
-    [[ -z "$t" ]] || rm -rf "$t" || warn "could not remove the temp $t; remove it by hand (it may hold plaintext)"
+  for t in "$staging" "$selfcheck" "$workdir"; do
+    remove_workdir "$t"
   done
   for t in "$declared" "$seen_paths" "$dir_listing" "$marker_tmp"; do
     [[ -z "$t" ]] || rm -f "$t" || warn "could not remove the temp $t; remove it by hand"
   done
   [[ -z "$partial_dir" ]] || rm -rf "$partial_dir" || warn "could not remove the temp $partial_dir; remove it by hand"
-  remove_workdir "$workdir"
   return 0
 }
 
@@ -619,7 +663,8 @@ cmd_backup() {
   # recorded in the marker so doctor can show it after the fact. Also set when
   # a file that exists could not be read (#398): unlike an absent optional
   # file, real configuration is then missing from the archive.
-  local capture_incomplete=0 incomplete_dirs=0 unreadable_files=0 unchecked_paths=0 find_rc
+  local capture_incomplete=0 incomplete_dirs=0 unreadable_files=0 unchecked_paths=0 unnamable_files=0
+  local refused_paths=0 find_rc
   # The supplement itself goes in first, as ordinary payload at its canonical
   # path (#208): restore then lands it with the same dry-run / skip-existing /
   # displace / symlink rules as every other file, verify hashes it, and the
@@ -643,10 +688,15 @@ cmd_backup() {
     path="$line"
     [[ -z "$path" ]] && continue
     # Defence in depth: the catalog is validated, but the (non-committed)
-    # local supplement is not, so re-check every path at runtime.
+    # local supplement is not, so re-check every path at runtime. What a
+    # refused line names is missing from the archive, so the capture is
+    # incomplete (#751); whether it exists is not looked up, since the path
+    # may lead out of the home.
     if ! backup_path_is_safe "$path"; then
       warn "skip unsafe path (origin=$origin): $path"
       skipped=$((skipped + 1))
+      refused_paths=$((refused_paths + 1))
+      capture_incomplete=1
       continue
     fi
     if grep -Fxq -- "$path" "$seen_paths"; then
@@ -700,9 +750,13 @@ cmd_backup() {
       find "$target" -type f -print0 > "$dir_listing" 2>/dev/null || find_rc=$?
       while IFS= read -r -d '' f; do
         rel="${f#"$HOME"/}"
-        if ! backup_path_is_safe "$rel"; then
-          warn "skip unsafe captured path under $path"
+        # A file that exists and is left out makes the capture incomplete,
+        # like an unreadable one, and is named (#751).
+        if ! backup_path_is_safe "$rel" || name_is_dropped_by_tar "$rel"; then
+          warn "skip a file whose name the archive cannot carry under $path: $rel"
           skipped=$((skipped + 1))
+          unnamable_files=$((unnamable_files + 1))
+          capture_incomplete=1
           continue
         fi
         # Deduplicate against paths already captured (a declared file inside
@@ -744,6 +798,13 @@ cmd_backup() {
         capture_incomplete=1
         continue
       fi
+      if name_is_dropped_by_tar "$path"; then
+        warn "skip a file whose name the archive cannot carry: $path"
+        skipped=$((skipped + 1))
+        unnamable_files=$((unnamable_files + 1))
+        capture_incomplete=1
+        continue
+      fi
       stage_file "$target" "$path" "$manifest" "$staging"
       captured=$((captured + 1))
     fi
@@ -757,18 +818,25 @@ cmd_backup() {
   fi
 
   section "private-backup: self-check manifest"
-  # Run the exact acceptance test verify / restore will run, against the
-  # staging before it is encrypted (#224): an archive they would reject is
-  # never written as a success, and a producer / consumer drift shows up at
-  # backup time instead of at restore time. Scope is staging / manifest
-  # consistency only — a decrypt round-trip needs the identity, which backup
-  # does not hold (that stays `verify`'s contract). A failed self-check
-  # writes no new archive (an existing --out is kept untouched); the marker
-  # is only written after a successful write below.
-  # Script-global for cleanup_temps, like staging.
+  # Pack the staging, extract that tar and run the exact acceptance test
+  # verify / restore will run on it (#224, #751): an archive they would
+  # reject is never written as a success. Checking the staging itself missed
+  # what tar does to a name. The very tar checked here is the one encrypted
+  # below; only the decryption is left to `verify`, since it needs the
+  # identity, which backup does not hold. "-C staging ." keeps the archive
+  # paths relative (no absolute home path in the archive). A failed
+  # self-check writes no new archive (an existing --out is kept untouched);
+  # the marker is only written after a successful write below.
+  # Script-global for cleanup_temps, like staging; as private as that one.
   selfcheck="$(mktemp -d "${TMPDIR:-/tmp}/private-backup-check.XXXXXX")"
   chmod 700 "$selfcheck"
-  if ! check_manifest "$staging" "$selfcheck"; then
+  local packed="$selfcheck/archive.tar"
+  mkdir "$selfcheck/extract"
+  if ! TMPDIR="$selfcheck" tar -cf "$packed" -C "$staging" .; then
+    fail "could not pack the staging; no archive written"
+    return 1
+  fi
+  if ! extract_checked "$packed" "$selfcheck/extract" || ! check_manifest "$selfcheck/extract" "$selfcheck"; then
     fail "staging failed self-check; no archive written"
     return 1
   fi
@@ -778,7 +846,7 @@ cmd_backup() {
   [[ "$skipped" -gt 0 ]] && warn "skipped entries: $skipped"
   # Incomplete is distinct from ordinary skips (an optional baseline file
   # being absent is normal); the marker records it so doctor can still tell
-  # later. The self-check above proves staging and manifest agree — it
+  # later. The self-check above proves the tar and manifest agree — it
   # cannot prove the capture was complete, which is what this flag is for.
   if [[ "$capture_incomplete" -eq 1 ]]; then
     local incomplete_what=""
@@ -791,7 +859,15 @@ cmd_backup() {
       [[ -z "$incomplete_what" ]] || incomplete_what+=" and "
       incomplete_what+="$unchecked_paths declared path(s) could not be checked (a parent directory is not searchable)"
     fi
-    warn "capture INCOMPLETE: $incomplete_what; the files it could not list or read are missing from this archive (fix the unreadable entries and back up again)"
+    if [[ "$unnamable_files" -gt 0 ]]; then
+      [[ -z "$incomplete_what" ]] || incomplete_what+=" and "
+      incomplete_what+="$unnamable_files existing file(s) have a name the archive cannot carry"
+    fi
+    if [[ "$refused_paths" -gt 0 ]]; then
+      [[ -z "$incomplete_what" ]] || incomplete_what+=" and "
+      incomplete_what+="$refused_paths declared path(s) were refused as unsafe or not canonical"
+    fi
+    warn "capture INCOMPLETE: $incomplete_what; files can be missing from this archive (fix the entries warned about above and back up again)"
   fi
   item "destination: $out"
   if [[ "$assume_yes" -ne 1 ]]; then
@@ -812,9 +888,7 @@ cmd_backup() {
   fi
 
   section "private-backup: write archive"
-  # tar the 0700 staging, pipe straight into age so no plaintext tar ever
-  # lands on disk; "-C staging ." keeps archive paths relative (no
-  # absolute home path in the archive).
+  # Encrypt the tar the self-check accepted.
   # age writes into this run's own dir next to --out (mktemp -d), and the
   # file is then renamed onto --out within the same file system. A fixed
   # "$out.partial" was shared by every run with the same --out: one run
@@ -823,7 +897,7 @@ cmd_backup() {
   # (#398). The dir is script-global, so cleanup_temps removes it when the
   # write fails or the run is interrupted.
   partial_dir="$(mktemp -d "$out.partial.XXXXXX")"
-  if ! tar -cf - -C "$staging" . | age "${age_recipient_args[@]}" -o "$partial_dir/archive"; then
+  if ! age "${age_recipient_args[@]}" -o "$partial_dir/archive" < "$packed"; then
     fail "failed to create encrypted archive"
     return 1
   fi
@@ -889,6 +963,25 @@ cmd_backup() {
   return 0
 }
 
+# extract_checked TAR EXTRACT — check every member of TAR, extract it into
+# EXTRACT (inside a 0700 temp) and check what came out. Shared by
+# decrypt_and_extract and backup's self-check, so that backup accepts exactly
+# what verify and restore accept (#751). TMPDIR: macOS's tar keeps the
+# metadata of a file with flags or an ACL in a temp of its own and leaves it
+# behind when it cannot remove it; next to TAR, our cleanup takes it.
+extract_checked() {
+  validate_tar_members "$1" || return 1
+  # -p: restore the modes recorded in the archive. Without it bsdtar applies
+  # the umask on extraction, so group/other-writable files (664/775) come out
+  # as 644/755 and the manifest mode comparison below rejects a good archive.
+  if ! TMPDIR="$(dirname "$1")" tar -xpf "$1" -C "$2" 2>/dev/null; then
+    fail "could not extract archive"
+    return 1
+  fi
+  validate_extracted_tree "$2" || return 1
+  ok "members validated, extracted to 0700 temp and checked again there (regular files and directories only, no hardlinks)"
+}
+
 # Resolve the identity, decrypt --in to a plaintext tar inside the 0700
 # temp, validate every member, and extract into <extract>. Shared by
 # verify and restore. Args: in identity identity_command workdir extract.
@@ -925,17 +1018,28 @@ decrypt_and_extract() {
   fi
   ok "decrypted to 0700 temp"
 
-  validate_tar_members "$cipher_tar" || return 1
-  # -p: restore the modes recorded in the archive. Without it bsdtar applies
-  # the umask on extraction, so group/other-writable files (664/775) come out
-  # as 644/755 and the manifest mode comparison below rejects a good archive.
-  if ! tar -xpf "$cipher_tar" -C "$extract" 2>/dev/null; then
-    fail "could not extract archive"
-    return 1
+  extract_checked "$cipher_tar" "$extract"
+}
+
+# nfd_lines FILE OUT — write FILE's lines to OUT in Unicode NFD, sorted by
+# byte, to compare names the way APFS does (#751): macOS's tar extracts a
+# composed name ("が" as one character) decomposed, and the file system takes
+# the two for the same name. A line that is not valid UTF-8 stays as it is,
+# and without a working perl every line does (perl is run as in
+# paths_fold_equal).
+nfd_lines() {
+  if ! env -u PERL_UNICODE -u PERL5OPT -u PERL5LIB -u PERLLIB perl -C0 -e '
+    use strict; use warnings;
+    use Unicode::Normalize qw(NFD);
+    use Encode qw(decode encode);
+    while (my $line = <STDIN>) {
+      my $text = eval { decode("UTF-8", $line, Encode::FB_CROAK | Encode::LEAVE_SRC) };
+      print defined $text ? encode("UTF-8", NFD($text)) : $line;
+    }
+  ' < "$1" > "$2.unsorted" 2>/dev/null; then
+    cat "$1" > "$2.unsorted" || return 1
   fi
-  validate_extracted_tree "$extract" || return 1
-  ok "members validated, extracted to 0700 temp and checked again there (regular files and directories only, no hardlinks)"
-  return 0
+  LC_ALL=C sort "$2.unsorted" > "$2"
 }
 
 # Validate types before emitting TSV: missing/empty fields and embedded
@@ -978,6 +1082,7 @@ check_manifest() {
 
   local manifest_paths="$workdir/manifest_paths" rows="$workdir/manifest_rows"
   local entry_paths="$workdir/entry_paths" archive_files="$workdir/archive_files"
+  local archive_paths="$workdir/archive_paths" extra unmatched
   if ! yq -p=json -o=tsv '.entries[].path' "$manifest" > "$entry_paths" \
     || ! yq -p=json -o=tsv '.files[] | [.sha256, .mode, (.size | tostring), .path] | join("\t")' "$manifest" > "$rows"; then
     fail "could not read manifest entries"
@@ -1037,13 +1142,33 @@ check_manifest() {
     return 1
   fi
   local rel
+  : > "$archive_paths" || return 1
   while IFS= read -r -d '' rel; do
     rel="${rel#./}"
-    if ! backup_path_is_safe "$rel" || ! grep -Fxq -- "$rel" "$manifest_paths"; then
+    if ! backup_path_is_safe "$rel"; then
       fail "archive file not in manifest or unsafe"
       status=1
+      continue
     fi
+    printf '%s\n' "$rel" >> "$archive_paths" || return 1
   done < "$archive_files"
+  # Compared as sorted lists, both ways: two files whose names differ only in
+  # form (possible on Linux) need two manifest rows, and two rows need two
+  # files. On a file system that takes both names for one file, each row
+  # passes the checks above, and restore would write that file twice.
+  if ! nfd_lines "$manifest_paths" "$manifest_paths.nfd" || ! nfd_lines "$archive_paths" "$archive_paths.nfd" \
+    || ! extra="$(LC_ALL=C comm -13 "$manifest_paths.nfd" "$archive_paths.nfd")" \
+    || ! unmatched="$(LC_ALL=C comm -23 "$manifest_paths.nfd" "$archive_paths.nfd")"; then
+    fail "could not compare the archive files with the manifest"
+    return 1
+  fi
+  if [[ -n "$extra" ]]; then
+    fail "archive file not in manifest or unsafe"
+    status=1
+  elif [[ "$status" -eq 0 && -n "$unmatched" ]]; then
+    fail "the manifest names one file twice, in two forms: ${unmatched%%$'\n'*}"
+    status=1
+  fi
 
   if [[ "$status" -eq 0 ]]; then
     ok "verified $count file(s); manifest and archive agree"
