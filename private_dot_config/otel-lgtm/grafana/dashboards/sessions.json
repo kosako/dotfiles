@@ -77,7 +77,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range]))",
+          "expr": "sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range]))",
           "queryType": "instant"
         },
         {
@@ -113,7 +113,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (session_id) (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=\"Bash\" | success=\"true\" | tool_input=~\".*git( -C [^ ]+)? commit.*\" or command_git_commit=\"true\" [$__range]))",
+          "expr": "sum by (session_id) (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=\"Bash\" | success=\"true\" | tool_input=~\".*git commit.*\" or command_git_commit=\"true\" [$__range]))",
           "queryType": "instant"
         },
         {
@@ -270,7 +270,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range]))",
+          "expr": "sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range]))",
           "queryType": "instant"
         }
       ],
@@ -315,7 +315,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "topk(10, sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range])))",
+          "expr": "topk(10, sum by (session_id) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range])))",
           "queryType": "instant"
         }
       ],
@@ -434,8 +434,8 @@
     },
     {
       "type": "table",
-      "title": "Codex: run ごと",
-      "description": "表示している期間の合計 (conversation_id ごと)",
+      "title": "Codex: run ごと (上位 50)",
+      "description": "表示している期間の合計 (conversation_id ごと)。token の多い順の 50 件だけを出す",
       "targets": [
         {
           "refId": "A",
@@ -443,34 +443,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap input_token_count [$__range])) + sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range]))",
-          "queryType": "instant"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range]))",
-          "queryType": "instant"
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" [$__range]))",
-          "queryType": "instant"
-        },
-        {
-          "refId": "D",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" [$__range]))",
+          "expr": "(label_replace(sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])), \"col\", \"token\", \"\", \"\") or label_replace(sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range])), \"col\", \"output\", \"\", \"\") or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" [$__range])), \"col\", \"responses\", \"\", \"\") or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" [$__range])), \"col\", \"tools\", \"\", \"\")) and on (conversation_id) topk(50, sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])))",
           "queryType": "instant"
         }
       ],
@@ -486,17 +459,29 @@
           "options": {}
         },
         {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "col",
+            "rowField": "conversation_id",
+            "valueField": "Value #A",
+            "emptyValue": "null"
+          }
+        },
+        {
           "id": "organize",
           "options": {
-            "excludeByName": {
-              "Time": true
+            "indexByName": {
+              "conversation_id\\col": 0,
+              "token": 1,
+              "output": 2,
+              "responses": 3,
+              "tools": 4
             },
             "renameByName": {
-              "conversation_id": "run",
-              "Value #A": "token (全部)",
-              "Value #B": "output",
-              "Value #C": "応答",
-              "Value #D": "tool の呼び出し"
+              "conversation_id\\col": "run",
+              "token": "token (全部)",
+              "responses": "応答",
+              "tools": "tool の呼び出し"
             }
           }
         },

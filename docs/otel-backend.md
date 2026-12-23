@@ -37,7 +37,7 @@ compose file の定義:
 | `volumes` | named volume `data` を `/data` に。bind は下の表の 4 つ | backend の data は VM の中、host から渡すのは決めた path だけ |
 | `restart` | `unless-stopped` | docker の daemon と一緒に戻る(常時起動の 2 段目) |
 | `environment` | `PROMETHEUS_EXTRA_ARGS: --enable-feature=otlp-deltatocumulative --storage.tsdb.retention.time=30d` | 下の「metric の temporality」と「保存期間」 |
-| `environment` | `LOKI_EXTRA_ARGS` と `TEMPO_EXTRA_ARGS`(保持の指定。Loki は 1 回の問い合わせの上限も) | 下の「保存期間」と「dashboard で 1 回に見られる期間」 |
+| `environment` | `LOKI_EXTRA_ARGS` と `TEMPO_EXTRA_ARGS`(保持の指定。Loki は 1 回の問い合わせの上限も)、`GF_DATAPROXY_TIMEOUT`(Grafana の proxy の時間の上限) | 下の「保存期間」と「dashboard で 1 回に見られる期間」 |
 | `environment` | `PYROSCOPE_EXTRA_ARGS: -self-profiling.disable-push=true` | 下の「保存期間」(Pyroscope が自分の profile を送らない) |
 | `environment` | `OTELCOL_EXTRA_ARGS: --feature-gates=exporter.file.nativeCompression --config=file:/otel-lgtm/otelcol-archive.yaml` | image の Collector の設定に、保管の pipeline と、tool の中身と trace の path を落とす処理を重ねる。gate は保管の zstd に要る(下の「tool の中身を落とす」「trace の path を落とす」と「生データの保管と読み戻し」) |
 
@@ -283,7 +283,6 @@ agent が tool の event に入れる中身は、Loki と保管に入る前に C
 印を付けるもの。Claude Code の Bash の `tool_result` で、`tool_input` か `tool_parameters` が `git commit`
 (`git -C <dir> commit` を含む)、`gh pr create`、`gh pr merge` を含むものに、`command.git_commit`・`command.gh_pr_create`・`command.gh_pr_merge`(true)
 を付ける。Loki では `command_git_commit` などの名前で見える。成否は問わずに付け、dashboard が成功したものを数える。
-判定の正規表現は、dashboard がそれまで `tool_input` に使っていたものと同じ。
 
 両方を見る理由(#741)。`tool_input` の 512 文字を超える値は、先頭の 128 文字に切られて届く。長い command の後ろにある
 `git commit` は、`tool_input` だけでは見つからない。`tool_parameters` の `full_command` には command の全文が入る。
@@ -327,7 +326,9 @@ commit したときの branch の名前(`vcs.ref.head.name`)。数、時間、�
 早くは消さないと決めた(2026-11-21、#569)。消すと、変更より前の dashboard の履歴(token、cost、commit の数など)も
 なくなる。今は手元の外へ何も送っていない。保管の file を別の server に読み戻すときは、手元で同じ処理を通してから
 外へ出す(下の「生データの保管と読み戻し」)。dashboard の数え方は、その分も数えるため、`tool_input` の正規表現と印の
-両方を見る。古い分が消えた後(2027-11 の下旬)は、印だけにできる。`test-otel-backend.sh` が、`tool_input` を読む
+両方を見る。印の無い分の commit は `git commit` だけを数え、`git -C <dir> commit` は数えない。正規表現のままだと、1 年の
+問い合わせが約 6 倍遅くなるため(41.7 秒が約 7 秒)。数は 61 件が 59 件になった(#741、2026-12-23)。
+古い分が消えた後(2027-11 の下旬)は、印だけにできる。`test-otel-backend.sh` が、`tool_input` を読む
 問い合わせを、印と組にした 3 つの数え方だけに限る。
 
 確かめ方(2026-11-21、0.39.0 で実施):
@@ -458,6 +459,15 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
   cached を引き output を足したもの。
 - Codex の応答の数は `codex.sse_event` の `event_kind="response.completed"` で数える。`codex.api_request` は model の一覧
   (`/models`)の取得だけだった(#542 で、上の Codex の dashboard も応答の数に直した)。
+- token の種類の和は、`label_format total=` で行ごとに足してから 1 回で読む。種類ごとに読んで足すと、同じ行を種類の数だけ
+  読むので遅い。種類ごとに読む前の形と、直近 3 日の data で全部の式の値が一致した(#741、2026-12-23)。token の属性が無い行は
+  0 として足す。前の形は、期間の全部の行に 1 つの属性が無いと点を出さなかった。今の形は、ほかの種類の和を出す。属性の無い行は、
+  全期間で Codex の応答 94,445 行のうち 79 行(3 つとも無い)で、Claude Code には無い(2026-12-24)。
+- 「session ごと」の Codex の表は、token の多い順の 50 件だけを出す。Loki は 1 つの答えの系列を 500 までにしていて、
+  7 日の run はそれを超える(2026-12-23 に 656 件)。4 つの列は 1 つの問い合わせで読み、50 件は 1 回だけ選ぶ。列ごとに選ぶと、50 番目の token の数が同じ run が
+  あるときに、列ごとに違う run が選ばれる(2026-12-24 に、同点の data を入れた Loki で再現した)。答えは run と列の組が縦に並ぶので、
+  Grafana の `groupingToMatrix` で列に分ける。`test-otel-backend.sh` がこの形を固定する。
+  Claude Code の表と分布は、期間の中の session が 500 を超えると同じ上限に当たる(2026-12-23 に、全期間で 135 件)。
 - 日ごとの棒の窓は `[1d] offset -15h`。点の時刻(UTC の 0 時)から 15 時間後ろへずらすと、窓がその日付の日本時間の 1 日になり、
   今日の途中までが最後の点に入る。`[$__interval]` は UTC の 0 時で区切るので、今日の分が翌日の 9 時まで出ない。Loki も
   Prometheus も負の offset を受け付ける。
@@ -551,11 +561,15 @@ dashboard の panel は、ほとんどが Loki を読む。例外は、Codex の
 - Loki の既定の上限は 30 日と 1 時間で、image の Loki の設定は `limits_config` を持たない。2026-11-14 に container の中から
   問い合わせると、29 日は通り、31 日と 365 日は `the query time range exceeds the limit` で拒まれた。366 日と 1 時間に
   したのは、うるう年の 1 年にも、既定と同じ 1 時間の余裕を残すため。
-- 速さ: 同じ image の Loki を単独で起動し、約 1KB の行を約 27 万行(約 250MB)入れて測った。365 日の集計(stat の panel の
-  形)は約 2 秒、6 時間ごとの推移(timeseries の panel の形)は約 0.5 秒だった。Loki の問い合わせの時間の上限
-  (`query_timeout`、既定 1 分)に十分収まるので、分割の間隔(`split_queries_by_interval`、既定 1h)は変えない。
-  入れた data は直近の 6 日に集まっている。Loki は取り込みで 7 日より古い行を拒むので、1 年に散らばった data では
-  測れていない。行が無い期間を含めた 1 年分の分割は、上の時間に入っている。
+- 1 回の問い合わせは 5 分まで(#741)。止める上限は 3 つあり、いちばん短いものが効く。Loki の HTTP の書き込み
+  (`-server.http-write-timeout`、既定 30 秒)、Loki の問い合わせ(`-querier.query-timeout`、既定 1 分)、Grafana の proxy
+  (`GF_DATAPROXY_TIMEOUT`、既定 30 秒)で、3 つとも 5 分にそろえる。既定のままでは、「Last 1 year」にすると 30 秒で止まる
+  panel があった。
+- 速さ: 2026-12-23 に、本物の data(約 43 日分、Claude Code の約 200 万行)で、#741 で変えた 28 の式を 365 日の期間で 1 つずつ
+  流した。2 秒から 23 秒で、全部返った。machine がほかの作業で混んでいたときの値。その後、Codex の表の 4 つの式を 1 つに
+  まとめた。まとめた式は、2026-12-24 に同じ期間で 22.8 秒だった。時間は行の数にほぼ比例する。data が 1 年分になると、
+  遅い panel は 3 分ほどかかる見込み。
+- 分割の間隔(`split_queries_by_interval`、既定 1h)は変えない。24h にした Loki で同じ式を流しても、速くならなかった。
 - Tempo の検索は、8 日以上を `range specified by start and end exceeds 168h0m0s` で拒む。trace の panel は直近の
   trace を見るためのもので、表示期間を 7 日より長くすると、この panel だけがエラーになる。古い trace は、Grafana の
   Explore で 7 日以内の期間を指定して探す。Tempo が持つのは 30 日分(上の表)で、それより前は保管の file から読み戻す。

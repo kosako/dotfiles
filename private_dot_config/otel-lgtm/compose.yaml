@@ -25,6 +25,9 @@
 # Loki, and its default limit of 30d1h refused a dashboard range of a year.
 # Tempo's search keeps its default of 7 days, enough for the panel of
 # recent traces.
+# One query may take 5 minutes (#741). Three limits end it, and the shortest
+# counts: Loki's HTTP write timeout (30s by default), its query timeout (1m)
+# and Grafana's proxy timeout (30s, GF_DATAPROXY_TIMEOUT in seconds).
 # The Collector gets the archive config and, for its zstd files, the
 # exporter.file.nativeCompression feature gate (#527) in OTELCOL_EXTRA_ARGS.
 # Compose passes the environment only when it creates the container, and a
@@ -49,9 +52,10 @@ services:
     restart: unless-stopped
     environment:
       PROMETHEUS_EXTRA_ARGS: --enable-feature=otlp-deltatocumulative --storage.tsdb.retention.time=30d
-      LOKI_EXTRA_ARGS: -store.retention=365d -compactor.retention-enabled=true -compactor.delete-request-store=filesystem -store.max-query-length=366d1h
+      LOKI_EXTRA_ARGS: -store.retention=365d -compactor.retention-enabled=true -compactor.delete-request-store=filesystem -store.max-query-length=366d1h -querier.query-timeout=5m -server.http-write-timeout=5m
       TEMPO_EXTRA_ARGS: -backend-scheduler.provider.work.compaction.block-retention=720h -backend-worker.compaction.block-retention=720h
       PYROSCOPE_EXTRA_ARGS: -self-profiling.disable-push=true
+      GF_DATAPROXY_TIMEOUT: "300"
       OTELCOL_EXTRA_ARGS: --feature-gates=exporter.file.nativeCompression --config=file:/otel-lgtm/otelcol-archive.yaml
     ports:
       - "127.0.0.1:3000:3000"

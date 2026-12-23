@@ -77,7 +77,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range]))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=~\"Edit|Write|MultiEdit|NotebookEdit\" | success=\"true\" [$__range])) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range]))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=~\"Edit|Write|MultiEdit|NotebookEdit\" | success=\"true\" [$__range])) > 0)",
           "queryType": "instant"
         }
       ],
@@ -139,7 +139,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range]))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=\"Bash\" | success=\"true\" | tool_input=~\".*git( -C [^ ]+)? commit.*\" or command_git_commit=\"true\" [$__range])) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range]))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=\"Bash\" | success=\"true\" | tool_input=~\".*git commit.*\" or command_git_commit=\"true\" [$__range])) > 0)",
           "queryType": "instant"
         }
       ],
@@ -201,7 +201,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range]))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"user_prompt\" [$__range])) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range]))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"user_prompt\" [$__range])) > 0)",
           "queryType": "instant"
         }
       ],
@@ -263,7 +263,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap input_token_count [$__range])) + sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range]))) / (sum (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.conversation_starts\" [$__range])) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range]))) / (sum (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.conversation_starts\" [$__range])) > 0)",
           "queryType": "instant"
         }
       ],
@@ -464,7 +464,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [1d] offset -15h))",
+          "expr": "sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [1d] offset -15h))",
           "queryType": "range",
           "legendFormat": "token"
         },
@@ -570,7 +570,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap input_token_count [1d] offset -15h)) + sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [1d] offset -15h))",
+          "expr": "sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [1d] offset -15h))",
           "queryType": "range",
           "legendFormat": "token"
         },
@@ -689,7 +689,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [1d] offset -15h))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=~\"Edit|Write|MultiEdit|NotebookEdit\" | success=\"true\" [1d] offset -15h)) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [1d] offset -15h))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=~\"Edit|Write|MultiEdit|NotebookEdit\" | success=\"true\" [1d] offset -15h)) > 0)",
           "queryType": "range",
           "legendFormat": "cache を含む"
         },
@@ -699,7 +699,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [1d] offset -15h))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=~\"Edit|Write|MultiEdit|NotebookEdit\" | success=\"true\" [1d] offset -15h)) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [1d] offset -15h))) / (sum (count_over_time({service_name=~\"claude-code.*\"} | event_name=\"tool_result\" | tool_name=~\"Edit|Write|MultiEdit|NotebookEdit\" | success=\"true\" [1d] offset -15h)) > 0)",
           "queryType": "range",
           "legendFormat": "cache を除く"
         }
@@ -760,7 +760,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap input_token_count [1d] offset -15h)) + sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [1d] offset -15h))) / (sum (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.conversation_starts\" [1d] offset -15h)) > 0)",
+          "expr": "(sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [1d] offset -15h))) / (sum (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.conversation_starts\" [1d] offset -15h)) > 0)",
           "queryType": "range",
           "legendFormat": "1 run あたり"
         }

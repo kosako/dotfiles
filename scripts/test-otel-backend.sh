@@ -83,7 +83,7 @@ for dash_case in "${dashboard_cases[@]}"; do
   dashboard_rels+=("$dashboards_rel/${dash_case%% *}")
   dashboard_listing+="${dash_case%% *} "
 done
-expected_definition='{"name":"otel-lgtm","services":{"lgtm":{"container_name":"otel-lgtm","environment":{"LOKI_EXTRA_ARGS":"-store.retention=365d -compactor.retention-enabled=true -compactor.delete-request-store=filesystem -store.max-query-length=366d1h","OTELCOL_EXTRA_ARGS":"--feature-gates=exporter.file.nativeCompression --config=file:/otel-lgtm/otelcol-archive.yaml","PROMETHEUS_EXTRA_ARGS":"--enable-feature=otlp-deltatocumulative --storage.tsdb.retention.time=30d","PYROSCOPE_EXTRA_ARGS":"-self-profiling.disable-push=true","TEMPO_EXTRA_ARGS":"-backend-scheduler.provider.work.compaction.block-retention=720h -backend-worker.compaction.block-retention=720h"},"image":"grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe","ports":["127.0.0.1:3000:3000","127.0.0.1:4317:4317","127.0.0.1:4318:4318"],"restart":"unless-stopped","volumes":["data:/data",{"bind":{"create_host_path":false},"read_only":true,"source":"./otelcol/archive.yaml","target":"/otel-lgtm/otelcol-archive.yaml","type":"bind"},{"bind":{"create_host_path":false},"read_only":true,"source":"./grafana/provisioning/agents.yaml","target":"/otel-lgtm/grafana/conf/provisioning/dashboards/agents.yaml","type":"bind"},{"bind":{"create_host_path":false},"read_only":true,"source":"./grafana/dashboards","target":"/otel-lgtm/agent-dashboards","type":"bind"},{"bind":{"create_host_path":false},"source":"${HOME}/.local/share/otel-lgtm/archive","target":"/archive","type":"bind"}]}},"volumes":{"data":null}}'
+expected_definition='{"name":"otel-lgtm","services":{"lgtm":{"container_name":"otel-lgtm","environment":{"GF_DATAPROXY_TIMEOUT":"300","LOKI_EXTRA_ARGS":"-store.retention=365d -compactor.retention-enabled=true -compactor.delete-request-store=filesystem -store.max-query-length=366d1h -querier.query-timeout=5m -server.http-write-timeout=5m","OTELCOL_EXTRA_ARGS":"--feature-gates=exporter.file.nativeCompression --config=file:/otel-lgtm/otelcol-archive.yaml","PROMETHEUS_EXTRA_ARGS":"--enable-feature=otlp-deltatocumulative --storage.tsdb.retention.time=30d","PYROSCOPE_EXTRA_ARGS":"-self-profiling.disable-push=true","TEMPO_EXTRA_ARGS":"-backend-scheduler.provider.work.compaction.block-retention=720h -backend-worker.compaction.block-retention=720h"},"image":"grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe","ports":["127.0.0.1:3000:3000","127.0.0.1:4317:4317","127.0.0.1:4318:4318"],"restart":"unless-stopped","volumes":["data:/data",{"bind":{"create_host_path":false},"read_only":true,"source":"./otelcol/archive.yaml","target":"/otel-lgtm/otelcol-archive.yaml","type":"bind"},{"bind":{"create_host_path":false},"read_only":true,"source":"./grafana/provisioning/agents.yaml","target":"/otel-lgtm/grafana/conf/provisioning/dashboards/agents.yaml","type":"bind"},{"bind":{"create_host_path":false},"read_only":true,"source":"./grafana/dashboards","target":"/otel-lgtm/agent-dashboards","type":"bind"},{"bind":{"create_host_path":false},"source":"${HOME}/.local/share/otel-lgtm/archive","target":"/archive","type":"bind"}]}},"volumes":{"data":null}}'
 
 section "otel-backend: managed set per profile"
 
@@ -423,6 +423,18 @@ else
   status=1
 fi
 
+# 4k) One query may take five minutes (#741). The shortest of three limits
+#     ends it: Loki's HTTP write timeout, Loki's query timeout and Grafana's
+#     proxy timeout. The first and the last are 30s by default, and panels
+#     over a year ended there. Raising only some of them changes nothing.
+gf_proxy_timeout="$(yq -r '.services.lgtm.environment.GF_DATAPROXY_TIMEOUT | select(tag == "!!str")' "$managed" 2>/dev/null || true)"
+if extra_args_have LOKI_EXTRA_ARGS -querier.query-timeout=5m -server.http-write-timeout=5m && [[ "$gf_proxy_timeout" == 300 ]]; then
+  ok "test passed: Loki and Grafana's proxy all let one query run for five minutes"
+else
+  fail "test failed: LOKI_EXTRA_ARGS must carry -querier.query-timeout=5m and -server.http-write-timeout=5m exactly once each, and GF_DATAPROXY_TIMEOUT must be the string 300 (#741)"
+  status=1
+fi
+
 # 4g) The Collector reads the archive config from the read-only bind of
 #     ./otelcol/archive.yaml: OTELCOL_EXTRA_ARGS names exactly that bind's
 #     target (another path would start the Collector without the archive
@@ -636,7 +648,7 @@ fi
 #     {{.tool_input}} is a read too). There must be such counts to check,
 #     so the rule cannot pass by losing them.
 count_forms=(
-  'tool_input=~".*git( -C [^ ]+)? commit.*" or command_git_commit="true"'
+  'tool_input=~".*git commit.*" or command_git_commit="true"'
   'tool_input=~".*gh pr create.*" or command_gh_pr_create="true"'
   'tool_input=~".*gh pr merge.*" or command_gh_pr_merge="true"'
 )
@@ -658,6 +670,50 @@ if [[ -z "$reads_bad" && "${form_counts[0]}" -gt 0 && "${form_counts[1]}" -gt 0 
   ok "test passed: the dashboards read tool_input only in the commit / PR counts that also take the Collector's marks (${form_counts[0]}, ${form_counts[1]}, ${form_counts[2]}), and never tool_parameters or arguments"
 else
   fail "test failed: a dashboard query may read tool_input only as one of the three counts with the command_* mark beside it, and never tool_parameters or arguments (offending: ${reads_bad:-none}; counts found: ${form_counts[*]})"
+  status=1
+fi
+
+#    The table of Codex runs keeps the 50 heaviest (#741): Loki refuses an
+#    answer of more than 500 series, and a week has more runs than that, so
+#    the whole table stayed empty. One query reads all four columns and ranks
+#    once: ranked per column, runs tied at the 50th place can differ from
+#    column to column (Codex review, PR #754). So the table has that one
+#    query, written out here, and the pivot that makes its "col" label the
+#    columns, heaviest first; and no other query names conversation_id,
+#    whatever its spacing.
+codex_run='{service_name=~"codex.*"} | event_name="codex.sse_event" | event_kind="response.completed"'
+codex_tokens="sum by (conversation_id) (sum_over_time($codex_run | label_format total=\`{{add (int .input_token_count) (int .output_token_count)}}\` | unwrap total [\$__range]))"
+runs_want="(label_replace($codex_tokens, \"col\", \"token\", \"\", \"\")"
+runs_want+=" or label_replace(sum by (conversation_id) (sum_over_time($codex_run | unwrap output_token_count [\$__range])), \"col\", \"output\", \"\", \"\")"
+runs_want+=" or label_replace(sum by (conversation_id) (count_over_time($codex_run [\$__range])), \"col\", \"responses\", \"\", \"\")"
+runs_want+=" or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" [\$__range])), \"col\", \"tools\", \"\", \"\"))"
+runs_want+=" and on (conversation_id) topk(50, $codex_tokens)"
+runs_bad=""
+runs_panel="$(jq -c '[.panels[] | select(any(.targets[]?; (.expr // "") | contains("conversation_id")))]' \
+  "$personal_root/home/$dashboards_rel/sessions.json" 2>/dev/null || true)"
+jq -e --arg want "$runs_want" 'length == 1 and .[0].type == "table"
+  and (.[0].targets | length == 1 and .[0].expr == $want and .[0].queryType == "instant" and .[0].refId == "A")' \
+  <<< "$runs_panel" >/dev/null 2>&1 || runs_bad+="query "
+jq -e '.[0].transformations
+  | (map(.id) | index("groupingToMatrix")) as $pivot | (map(.id) | index("organize")) as $names
+  | $pivot != null and $names != null and $pivot < $names
+    and .[$pivot].options == {columnField: "col", rowField: "conversation_id", valueField: "Value #A", emptyValue: "null"}
+    and (.[$names].options.indexByName == {"conversation_id\\col": 0, token: 1, output: 2, responses: 3, tools: 4})
+    and .[$names].options.renameByName.token == "token (全部)"
+    and (.[-1] | .id == "sortBy" and .options.sort == [{field: "token (全部)", desc: true}])' \
+  <<< "$runs_panel" >/dev/null 2>&1 || runs_bad+="pivot "
+runs_reads=0
+for dash_case in "${dashboard_cases[@]}"; do
+  n="$(jq '[.. | objects | select(has("expr")) | .expr | strings | select(contains("conversation_id"))] | length' \
+    "$personal_root/home/$dashboards_rel/${dash_case%% *}" 2>/dev/null || echo 99)"
+  runs_reads=$(( runs_reads + n ))
+done
+[[ "$runs_reads" -eq 1 ]] || runs_bad+="reads=$runs_reads "
+if [[ -z "$runs_bad" ]]; then
+  ok "test passed: the table of Codex runs reads its four columns in one query, for 50 runs ranked once, and is the only one per run"
+else
+  printf '%s\n' "$runs_panel" >&2
+  fail "test failed: the table of Codex runs must be the one query that ranks its 50 runs once, pivoted on \"col\" and sorted by tokens, with no other query per run (wrong: $runs_bad; #741)"
   status=1
 fi
 
