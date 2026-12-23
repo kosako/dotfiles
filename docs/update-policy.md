@@ -60,8 +60,9 @@ install と update を分けても、install の時点で「どの版が入る�
 - Dependabot の version updates(`.github/dependabot.yml`)が週 1 回、新しい版を PR で知らせる(#433)。minor と patch は
   1 本の PR にまとめ、major は個別の PR にする。security updates もまとめる。公開から 7 日未満の版は version updates に
   出さない(`cooldown`。npm の `min-release-age` と同じ待ち。security updates には効かない)。
-- PR は自動では merge しない。人が release notes と差分を確かめてから merge する(Dependabot の PR は AI の trailer を
-  持たないので、AI 同士の相互 review には回らない)。
+- 自動 merge は設定しない。ほかの PR と同じ条件で、agent が merge してよい(#738)。reviewer は Claude。action の pin だけを
+  変える PR は、agent-tools の `personal-dependabot-pin-check` が ok なら AI の review を省ける。この検査が見るのは、SHA が宣言した
+  版と一致することと変更の範囲で、更新先の中身の安全は保証しない。ok でなければ Claude が release notes も見て review する。
 - CI が版と sha256 を固定して取る binary(yq / age / chezmoi / codex。`validate.yml` の `env`)は Dependabot の対象外。
   更新は版と sha256 を変える PR で行う。codex の版を上げるときは、CI の execpolicy の検査をその版で確かめ、
   `.chezmoidata/cli-checked-versions.yaml` の `cliCheckedVersions.codex` も同じ版にする(`test-cli-checked-versions.sh` が

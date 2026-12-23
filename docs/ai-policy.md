@@ -16,6 +16,9 @@ AI tool の導入は software catalog の capability(`installPackages` / `instal
 | Codex | projects trust / approval_policy(`config.toml`) | **管理不可**(codex 所有 live ファイル・#181) | doctor が report-only で監視: home root への trust と実在しない path の残骸を warn |
 | OpenCode | `permission`(read / bash / edit の pattern rule: secret floor は deny、外向き・昇格と 1Password の CLI(`op`)と AWS CLI(`aws`。#639)は ask、`gh` は既定 ask で read 系 subcommand だけ allow(#240。env を読む jq を含む形は ask、#504)、作業を捨てる git は ask で hook の skip と参照先 note への edit は deny(#304)、bash の既定は ask で、local で完結する読み取りと git の操作だけを allow に戻す(#381)。OpenCode 自身の既定は allow all なので床が要る。read の deny は grep / glob に効かないので、project の外は `external_directory` を ask に固定(#315)) | managed `~/.config/opencode/opencode.json`([opencode-settings](opencode-settings.md)・#234) | 設定は global → local → project の merge・後勝ちなので、project / local 側の緩和は床を上書きできる(boundary ではない)。managed 側の乖離は drift として apply で戻る |
 
+この設定を**緩める** PR は、agent ではなく人が merge する(#738)。緩めるの意味、対象の file、手順は
+[GitHub Workflow](github-workflow.md) の「agent の制限を緩める PR」を参照。
+
 原則(全 tool 共通):
 
 - **read(ローカル完結・読み取り)は無確認で許可してよい**。Codex baseline の allow は
