@@ -887,6 +887,24 @@ else
   miss "restore did not back up the displaced file"
 fi
 
+# 14a. A restore that stops half-way has already said where it moved the
+#      existing files (#751): here .ssh is a file, so .ssh/config.local cannot
+#      be written, after .zshrc.local was replaced.
+hdst="$fixture_home/restore-halfway-dst"
+mkdir -p "$hdst"
+printf 'LOCAL EDIT\n' > "$hdst/.zshrc.local"
+printf 'not a directory\n' > "$hdst/.ssh"
+half_rc=0
+out="$(run restore --in "$archive" --identity "$fixture_home/keys/id.txt" --target-home "$hdst" --apply 2>&1)" || half_rc=$?
+half_dir="$(sed -n 's/^\[info\] - existing files are moved to: //p' <<< "$out")"
+if [[ "$half_rc" -ne 0 && "$half_dir" == "$hdst/.local/state/dotfiles/restore-backup-"* ]] \
+  && [[ "$(cat "$half_dir/.zshrc.local")" == "LOCAL EDIT" && "$(cat "$hdst/.zshrc.local")" == "export SECRET_TOKEN=abc123" ]]; then
+  pass "a restore that stops half-way has named the directory the existing files went to"
+else
+  printf '%s\n' "$out" >&2
+  miss "a restore that stopped half-way did not say where the existing files went (rc=$half_rc)"
+fi
+
 # 14b. New restore parents, including intermediate directories, must be
 #      private even when the caller uses umask 022 (issue #282).
 parent_stage="$fixture_home/stage-parent-mode"

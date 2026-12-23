@@ -689,9 +689,9 @@ cmd_backup() {
     [[ -z "$path" ]] && continue
     # Defence in depth: the catalog is validated, but the (non-committed)
     # local supplement is not, so re-check every path at runtime. What a
-    # refused line names is missing from the archive, so the capture is
-    # incomplete (#751); whether it exists is not looked up, since the path
-    # may lead out of the home.
+    # refused line names can be missing from the archive (unless another
+    # line covers it), so the capture is incomplete (#751); whether it
+    # exists is not looked up, since the path may lead out of the home.
     if ! backup_path_is_safe "$path"; then
       warn "skip unsafe path (origin=$origin): $path"
       skipped=$((skipped + 1))
@@ -1343,6 +1343,10 @@ cmd_restore() {
         continue
       fi
       if [[ "$apply" -eq 1 ]]; then
+        # Before the first move: a restore that stops half-way must have said
+        # where the originals went (#751). A second try gets its own dir and
+        # finds this run's files in place, so only this line leads to them.
+        [[ "$overwritten" -gt 0 ]] || item "existing files are moved to: $backup_dir"
         (umask 077; mkdir -p "$(dirname "$backup_dir/$path")")
         if [[ -e "$backup_dir/$path" || -L "$backup_dir/$path" ]]; then
           fail "refusing to overwrite a displaced file: $path"
