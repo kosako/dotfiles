@@ -123,6 +123,9 @@ RENDER_TEST_HOME="/dotfiles-render-test-home"
 # file; PIPESTATUS is read inside a group whose failure is caught, and so is
 # mkdir, so a failure returns 1 whether or not the caller set errexit and
 # pipefail (an existing src is a failure too: the copy must not mix with it).
+# The reading side ends with cat: bsdtar stops at the archive's end mark and
+# does not read the padding after it, so a writer that still has some to
+# write would fail (EPIPE) though every file was copied (#742).
 make_flipped_source() {
   local dest_parent="$1" entry statuses=""
   if ! mkdir "$dest_parent/src"; then
@@ -140,7 +143,7 @@ make_flipped_source() {
       if [[ -e "$DOTFILES_ROOT/$entry" || -L "$DOTFILES_ROOT/$entry" ]]; then
         printf '%s\0' "$entry"
       fi
-    done | (cd "$DOTFILES_ROOT" && tar -cf - --no-recursion --null -T -) | (cd "$dest_parent/src" && tar -xf -)
+    done | (cd "$DOTFILES_ROOT" && tar -cf - --no-recursion --null -T -) | (cd "$dest_parent/src" && tar -xf - && cat > /dev/null)
     statuses="${PIPESTATUS[*]}"
   } || true
   if [[ "$statuses" != "0 0 0 0" ]]; then

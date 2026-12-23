@@ -207,9 +207,8 @@ done
 #    stopped (a TERM trap re-raising, a child in a group of its own, a suite
 #    and a child that ignore TERM), the logs so far and the suites not run
 #    are shown, and the runner ends by the signal. The stubborn suite ends
-#    by the KILL after kill_tree stopped it (137), or, as seen once on the
-#    macOS runner, by a SIGHUP that reached it while it was stopped (129):
-#    either is a stop, and it is reported as one.
+#    by the KILL after kill_tree stopped it (137). A 129 here is the SIGHUP
+#    kill_tree itself caused on the macOS runner before #742.
 for sig in INT TERM; do
   reset_state
   set -m
@@ -236,7 +235,7 @@ for sig in INT TERM; do
   want_rc=$((128 + $(kill -l "$sig")))
   if [[ "$rc" -eq "$want_rc" && -z "${left// /}" && -e "$st/trapped" && ! -e "$st/ran-never" ]] \
     && grep -Eq "^::group::test-trapper\.sh: stopped by SIG$sig \(exit 143\), [0-9]+s$" <<< "$out" \
-    && grep -Eq "^::group::test-stubborn\.sh: stopped by SIG$sig \(exit (137|129)\), [0-9]+s$" <<< "$out" \
+    && grep -Eq "^::group::test-stubborn\.sh: stopped by SIG$sig \(exit 137\), [0-9]+s$" <<< "$out" \
     && grep -Fxq '[fail] test-never.sh: not run' <<< "$out"; then
     ok "test passed: SIG$sig to the runner stops every suite's tree, shows the logs, and ends it by the signal ($rc)"
   else

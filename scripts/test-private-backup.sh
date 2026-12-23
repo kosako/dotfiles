@@ -136,8 +136,10 @@ seed_home() {
 }
 # extract_archive ARCHIVE DIR — decrypt ARCHIVE with the fixture identity and
 # unpack it into DIR, modes kept (-p). Called as a plain statement, so a
-# failed decrypt or unpack still stops the suite (set -e, pipefail).
-extract_archive() { age -d -i "$fixture_home/keys/id.txt" "$1" | tar -xpf - -C "$2"; }
+# failed decrypt or unpack still stops the suite (set -e, pipefail). cat
+# reads what tar leaves after the archive's end mark, so age never fails on
+# a closed pipe (#742, as in make_flipped_source).
+extract_archive() { age -d -i "$fixture_home/keys/id.txt" "$1" | { tar -xpf - -C "$2" && cat > /dev/null; }; }
 # wait_deadline PID SECONDS — wait for PID, a child of this shell, for up to
 # SECONDS; past that, KILL it and its descendants (kill_tree). Sets
 # wd_timed_out (1 when it was killed) and wd_rc (its status). Not inside
@@ -2655,7 +2657,7 @@ sx_backup() {
 # sx_captures_private NAME — the archive NAME.age carries private.conf, the
 # file only the supplement declares.
 sx_captures_private() {
-  [[ "$(age -d -i "$fixture_home/keys/id.txt" "$sx_home/$1.age" 2>/dev/null | tar -xOf - ./manifest.json 2>/dev/null \
+  [[ "$(age -d -i "$fixture_home/keys/id.txt" "$sx_home/$1.age" 2>/dev/null | { tar -xOf - ./manifest.json && cat > /dev/null; } 2>/dev/null \
     | yq -p=json -o=tsv '[.files[].path | select(. == "private.conf")] | length' 2>/dev/null)" == "1" ]]
 }
 # sx_refused NAME RC MESSAGE — the last run exited RC with MESSAGE, made no

@@ -5360,6 +5360,12 @@ if doctor_part 5; then
 #     KT-c) ps answers "S" every time: kill_tree asks at least kt_late
 #           times, warns that the target did not stop, and the whole tree
 #           is still killed.
+#     KT-d) a child's death shows late: once the target's first child is
+#           dead, ps answers "S" for it kt_late times, then the real state.
+#           The target must still be there, stopped, each time: a parent
+#           killed while its child still exits hands the child to launchd,
+#           and in launchd's session that sends SIGHUP to the whole group
+#           (#742; the CI runner's suites ended by it).
 #     Each run must return 0 (callers are under set -e). KT-b and KT-c wait
 #     out kill_tree's bound (5 s). kt_late (20 questions, about 0.4 s) is
 #     well under that bound, so it does not pin it, but a wait cut to a few
@@ -5396,6 +5402,23 @@ if [ "$#" -eq 4 ] && [ "$1" = -o ] && [ "$2" = stat= ] && [ "$3" = -p ] && [ "$4
       exit 0
       ;;
   esac
+fi
+if [ "$KT_MODE" = child ] && [ "$#" -eq 4 ] && [ "$1" = -o ] && [ "$2" = stat= ] && [ "$3" = -p ] \
+  && read -r first rest < "$KT_KIDS" && [ "$4" = "$first" ]; then
+  st="$("$KT_PS" "$@")"
+  rc=$?
+  case "$st" in
+    T*) ;;
+    *)
+      if [ "$(grep -c '^child ' "$KT_LOG")" -lt "$KT_LATE" ]; then
+        printf 'child S, target %s\n' "$("$KT_PS" -o stat= -p "$KT_TARGET" | tr -d ' ')" >> "$KT_LOG"
+        printf 'S\n'
+        exit 0
+      fi
+      ;;
+  esac
+  [ -z "$st" ] || printf '%s\n' "$st"
+  exit "$rc"
 fi
 exec "$KT_PS" "$@"
 SH
@@ -5439,7 +5462,7 @@ kt_case() {
   # be while kill_tree still runs; that is the expected end, so it is not
   # shown.
   {
-    kt_out="$(KT_MODE="$mode" KT_LATE="$kt_late" KT_TARGET="$kt_target" KT_LOG="$kt_dir/log" KT_PS="$kt_real_ps" KT_PGREP="$kt_real_pgrep" \
+    kt_out="$(KT_MODE="$mode" KT_LATE="$kt_late" KT_TARGET="$kt_target" KT_KIDS="$kt_dir/kids" KT_LOG="$kt_dir/log" KT_PS="$kt_real_ps" KT_PGREP="$kt_real_pgrep" \
       PATH="$kt_dir/shim:$PATH" "$BASH" -c 'set -euo pipefail; source "$1"; kill_tree "$2"' \
       kill-tree "$SCRIPT_DIR/lib-policy.sh" "$kt_target" 2>&1 < /dev/null)" || kt_rc=$?
     for ((t = 0; t < 50; t++)); do
@@ -5500,6 +5523,18 @@ if [[ "$kt_alive" -eq 3 && "$kt_rc" -eq 0 && "$kt_seq" =~ $kt_re && -z "$kt_left
   ok "test passed: kill_tree warns when a process does not show as stopped, and still kills the whole tree"
 else
   kt_failed "kill_tree asked fewer than $kt_late times, the did-not-stop warn was missing, or a process was left"
+fi
+#     KT-d) the first child's death shows late. BSD ps shows a stopped
+#     process as T, procps as T too, with flags after it.
+kt_case child
+kt_waits="$(grep -c '^child S, target T' "$kt_dir/log" || true)"
+if [[ "$kt_alive" -eq 3 && "$kt_rc" -eq 0 && "$kt_waits" -eq "$kt_late" && -z "$kt_left" ]] \
+  && ! grep '^child S' "$kt_dir/log" | grep -vq '^child S, target T' \
+  && ! grep -Fq "kill_tree:" <<< "$kt_out"; then
+  ok "test passed: kill_tree kills a parent only after ps shows its child dead, so the child is not handed over while it exits"
+else
+  sort "$kt_dir/log" | uniq -c >&2
+  kt_failed "the parent was killed before ps showed its child dead ($kt_waits of $kt_late questions while it was stopped), or a warn or a process was left"
 fi
 rm -rf "$kt_dir"
 
