@@ -1860,7 +1860,7 @@ for ob_case in "84 ok" "85 warn" "94 warn" "95 action" "100 action"; do
   ob_disk_said="otel backend: the VM's docker disk is ${ob_case% *}% full (1.5 GiB free)"
   case "${ob_case#* }" in
     ok) ob_expect "VM disk ${ob_case% *}% -> ok" -- "[ok] $ob_disk_said" ! "image prune" ;;
-    warn) ob_expect "VM disk ${ob_case% *}% -> warn" -- "~[warn] $ob_disk_said — " ! "[ok] $ob_disk_said" "image prune" ;;
+    warn) ob_expect "VM disk ${ob_case% *}% -> warn" -- "[warn] $ob_disk_said — docker --context colima system df shows what takes the room" ! "[ok] $ob_disk_said" "image prune" "        \$ docker --context colima" ;;
     action) ob_expect "VM disk ${ob_case% *}% -> action" -- "~[warn] $ob_disk_said — once it is full " "        \$ docker --context colima system df   # what takes the room" "        \$ docker --context colima image prune   # removes untagged, unused images; asks first" ! "[ok] $ob_disk_said" ;;
   esac
   if ! ob_only_reads; then

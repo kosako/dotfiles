@@ -566,9 +566,9 @@ image とも共有する。量は使い方で大きく変わるので、見込�
 |---|---|---|
 | VM の docker の disk | 14GB / 30GB(50%) | `colima ssh -- df -h /var/lib/docker` |
 | image・container・volume の内訳 | image 8.3GB、volume 6.3GB | `docker --context colima system df` |
-| backend の volume | 5.7GB(Tempo 3.3GB、Prometheus 1.5GB、Grafana 0.6GB、Pyroscope と Loki が 0.1GB ずつ) | `docker exec otel-lgtm sh -c 'du -sm /data/*'` |
-| host の保管の file | 4.4GB | `du -sh ~/.local/share/otel-lgtm/archive` |
-| そのうち、直近 30 日に書いた file | 3.8GB(1 日に約 130MB) | `find ~/.local/share/otel-lgtm/archive -type f -mtime -30 -exec stat -f %z {} + \| awk '{s += $1} END {printf "%.1f GB\n", s / 1e9}'` |
+| backend の volume | 5.7GB(Tempo 3.3GB、Prometheus 1.5GB、Grafana 0.6GB、Pyroscope と Loki が 0.1GB ずつ) | `docker --context colima exec otel-lgtm sh -c 'du -sm /data/*'` |
+| host の保管の file | 4.4GB | `find ~/.local/share/otel-lgtm/archive -type f -exec stat -f %z {} + \| awk '{s += $1} END {printf "%.1f GB\n", s / 1e9}'` |
+| そのうち、直近 30 日に書いた file | 3.8GB(1 日に約 130MB) | 上の command の `-type f` の後に `-mtime -30` を足す |
 
 - 保管の file は host の disk にある。1 年残すと、この使い方で約 46GB になる。期間は 1 年のままにする(2026-12-23 に決定)。
 - Tempo と Prometheus は 30 日で消えるので、使い方が同じなら、上の量で頭打ちになる。
