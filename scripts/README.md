@@ -345,13 +345,13 @@ git が要る。無いと静的な検査だけを行う。
 ## test-npmrc.sh
 
 npm の hardening の設定が `npmHardeningMode=enforce` のときだけ配られ、`doctor.sh` の期待値とずれないことを守る。
-yq が要る。chezmoi があれば、実際に render した `~/.npmrc` も検査する。
+yq が要る。chezmoi があれば、実際に render した `~/.npmrc` も検査する(このときは git も要る)。
 
 ## test-doctor.sh
 
 fixture の HOME と、PATH の先頭に置いた fake で `doctor.sh` を走らせ、各節の表示と、報告だけで何も変えないことを守る。
-yq・git・jq・zsh・node が要る。yq が古いか UTF-8 の locale が無いと、それを使う case を手元では skip し、CI(`CI=true`)では fail にする。
-`TEST_DOCTOR_PART=N` で part N だけを回す。空なら全部を回す。境界は test の `# ---- part N of ...` の行にある。
+yq・git・jq・zsh・node が要る。perl が無いと、dev-tunnel の制御 socket の検査だけを、CI でも skip する。
+yq が古いか、`C.UTF-8` も `en_US.UTF-8` も無いと、それを使う case を手元では skip し、CI(`CI=true`)では fail にする。`TEST_DOCTOR_PART=N` で part N だけを回す(空なら全部)。
 
 ## install-packages.sh
 
@@ -448,7 +448,7 @@ environmentKind が禁じる capability を true にした profile も、その�
 ## test-private-backup.sh
 
 `private-backup.sh` の backup / verify / restore の往復と、壊れた archive・中断・許可の無い profile で平文や既存の file を損なわないことを守る。
-yq・age・age-keygen・python3・perl が要る。age か python3 が無いと、手元では skip(python3 は使う case だけ)し、CI(`CI=true`)では fail にする。
+yq・age・age-keygen・python3・perl が要る。age・age-keygen・python3 のどれかが無いと、手元では skip(python3 は使う case だけ)し、CI(`CI=true`)では fail にする。
 
 ## test-secrets-gate.sh
 
@@ -457,7 +457,7 @@ yq が要る。chezmoi が実際の profile を返す環境では、その profi
 
 ## test-render.sh
 
-全 profile を使い捨ての home に apply し、配備される file の一覧が期待値と一致することを守る。一覧が変わる変更では期待値も直す。
+全 profile を使い捨ての home に apply し、`chezmoi managed` の一覧が期待値と一致し、その外に何も書かれないことを守る。一覧が変わる変更では期待値も直す。
 宣言の無い source が配備されないこと、profile や capability の値が誤っていれば apply が止まることも守る。
 chezmoi・yq・jq・git が要る。
 
@@ -465,13 +465,13 @@ chezmoi・yq・jq・git が要る。
 
 配備する `~/.claude/settings.json` の権限の rule、hook の登録、telemetry と手元の allow の取り込みを、意図した内容に固定する。
 既にある file に適用しても、template が管理しない key を失わず、壊れた file では上書きせずに止まることも守る。
-chezmoi・yq・jq が要る。
+chezmoi・yq・jq・git が要る。
 
 ## test-codex-settings.sh
 
 `~/.codex` に配備する hook の登録、承認の rules、review と worker の profile file の内容と、capability を切ると消えることを守る。
 rules の判定は `codex execpolicy check` でも見る。codex が無いと、この検査を手元では skip し、CI(`CI=true`)では fail にする。
-chezmoi・yq・jq が要る。
+chezmoi・yq・jq・git が要る。
 
 ## test-opencode-settings.sh
 
@@ -534,14 +534,14 @@ chezmoi・yq・python3・perl が要る。launchd にも Colima にも触れな�
 
 ## test-private-backup-auto.sh
 
-自動の backup の launchd の plist と wrapper が personal だけに入り、期限が来たときだけ、手元の main の script で取ることを守る。
+自動 backup の plist(launchd)と wrapper が personal だけに入り、期限が来たときだけ、手元の main の script で取ることを守る。
 不完全な backup を完全と記録しないことも守る。実 home と launchd には触れない。
-chezmoi・yq・python3・git が要る。age が無いと、本物の archive を作る case を手元では skip し、CI(`CI=true`)では fail にする。
+chezmoi・yq・python3・git が要る。age か age-keygen が無いと、本物の archive を作る case を手元では skip し、CI(`CI=true`)では fail にする。
 
 ## test-dev-tunnel.sh
 
 別の Mac の開発 server を手元へ転送する `dev-tunnel` が、決めた port だけを localhost に転送し、自分の接続だけを閉じることを守る。
-本物の ssh は使わず、test 用の ssh で動かす。chezmoi・yq・python3・perl が要る。
+本物の ssh は使わず、test 用の ssh で動かす。chezmoi・yq・git・python3・perl が要る。
 
 ## test-agent-tools-usage-reader.sh
 
@@ -579,4 +579,4 @@ git が要る。tomllib のある python3 が無いと、TOML の検査を手元
 他 script から source される共通 helper。
 data file path、profile/module/capability 取得、出力 helper、command availability check、Git remote credential 検出(`git_remotes_with_credentials`。remote 名のみを出力し、URL 値は出力しない)、global excludes の解決(`git_excludes_file_setting`: global > system・`GIT_CONFIG_NOSYSTEM` 尊重・unset / empty / path / error の 4 状態、`git_default_excludes_file`: XDG 既定。doctor と preflight が共有、#248)を提供する。ほかに、BSD/GNU をまたぐ octal mode 取得(`file_mode`)、doctor / preflight が共有する policy ゲート(`run_policy_validation`)と標準 project roots 報告(`report_standard_project_roots`)、catalog source → package manager の対応表(`manager_present`。installer と catalog drift 報告の単一 source)を持つ。environmentKind の禁止の表を読む判定(違反の一覧 `profile_environment_kind_violations`、capability ごとの許可 `profile_grants_capability`、副作用のある入口での拒否 `require_environment_kind_limits`)もここにあり、validate-policy・install-packages・private-backup が共有する(#357)。
 
-policy data(`.chezmoidata/*.yaml`)の読み取りは mikefarah/yq v4 で行う。`require_yq` が yq の存在と variant・版を検査し、満たさなければ fail closed する。yq を直接使う script と test は、使う前に `require_yq` を呼ぶ。`doctor.sh` / `preflight.sh` は、内部で先に実行する `validate-policy.sh` がこの検査をする。例外として catalog drift 報告(`report_catalog_drift`)は、yq を満たさないとき fail closed せず warn を出して skip する。profile / module / capability 名は `strenv()` 経由で渡し、yq 式へ展開しない。
+policy data(`.chezmoidata/*.yaml`)の読み取りは mikefarah/yq v4 で行う。`require_yq` が yq の存在と variant・版を検査し、満たさなければ fail closed する。yq を直接使う script と test の多くは、先に `require_yq` を呼ぶ(呼ぶ位置はそれぞれの code を見る)。`doctor.sh` / `preflight.sh` は、内部で先に実行する `validate-policy.sh` がこの検査をする。例外として catalog drift 報告(`report_catalog_drift`)は、yq を満たさないとき fail closed せず warn を出して skip する。profile / module / capability 名は `strenv()` 経由で渡し、yq 式へ展開しない。
