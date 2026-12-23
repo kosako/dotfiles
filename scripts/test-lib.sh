@@ -218,7 +218,7 @@ shell_word() {
 # lenient: it takes a leading or trailing comma in an object, a missing comma
 # between members, a raw line break in a string, several documents and an
 # empty file. The managed JSON templates join their members by hand, so the
-# validity checks use this; yq stays the reader for the content.
+# validity checks use this; yq stays the reader for the content (#478).
 strict_json_object() {
   jq -e -s 'length == 1 and (.[0] | type) == "object"' "$1" >/dev/null 2>&1
 }

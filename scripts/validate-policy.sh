@@ -684,8 +684,8 @@ check_name_map capabilities '.capabilities' "$CAPABILITIES_FILE" || names_status
 [[ "$names_status" -eq 0 ]] || exit 1
 
 # The known lists are held in variables, not temp files behind an EXIT
-# trap: bash 3.2 runs no EXIT trap when Ctrl-C ends the script, so such
-# files were left in TMPDIR (#329).
+# trap: a second signal landing while the trap removes them ends that
+# cleanup half-way and leaves the files in TMPDIR (#329, #358).
 known_modules_list="$(known_modules | sort)"
 known_caps_list="$(known_capabilities | sort)"
 

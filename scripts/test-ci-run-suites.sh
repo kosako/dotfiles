@@ -500,7 +500,9 @@ fi
 #     its 5 s wait), and is the real ps for the rest, so test-deaf-2.sh stops
 #     at once when reached. The fake reads no process list: ps can take
 #     longer than the wait's 250 rounds allow. The INT waits until both
-#     suites ignore TERM (the files they write after the trap).
+#     suites ignore TERM (the files they write after the trap). bash's own
+#     "Killed: 9" report of the first suite, on the same stderr, must not
+#     keep the second one running either.
 fake test-deaf-1.sh 'trap "" TERM; echo $$ > "$FAKE_STATE/deaf-1.pid"; exec sleep "3006.$FAKE_SLEEP"'
 fake test-deaf-2.sh 'trap "" TERM; : > "$FAKE_STATE/deaf-2-up"; exec sleep "3007.$FAKE_SLEEP"'
 real_ps="$(command -v ps)"

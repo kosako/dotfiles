@@ -159,6 +159,9 @@ d="$(fixture badrecord)"; tool_in "$d" "$(printf '%s' "$want" | tr 'a-f' 'A-F')"
 check_state "a record that is not one lowercase sha256 is broken" "$d" "$want" broken
 d="$(fixture shortrecord)"; tool_in "$d" "${want:0:63}"
 check_state "a record one digit short is broken" "$d" "$want" broken
+# The checks on the record overlap: reading only its first line, or counting
+# characters instead of bytes (no LC_ALL=C), fails none of these cases,
+# because another check refuses the same record.
 d="$(fixture tworecords)"; tool_in "$d" "$want"; printf '%s\n' "$other" >> "$d/tool.source-sha256"
 check_state "a record with a second line after the sha256 is broken, not current" "$d" "$want" broken
 d="$(fixture trailing)"; tool_in "$d" "$want"; printf '%sx' "$want" > "$d/tool.source-sha256"
@@ -475,6 +478,10 @@ else
 fi
 
 section "wrapper (fixture HOME, fake tool, osascript and sleep)"
+# Some of the wrapper's checks back each other up: dropping one of a pair
+# fails no case here, dropping both does. The pairs: recording the attempt /
+# checking the history file, the inode after reading the log's range / after
+# its head cksum, and the head cksum / the inode and size comparison.
 whome="$tmp/whome"
 wfake="$tmp/wfake"
 wstate="$tmp/wstate"
