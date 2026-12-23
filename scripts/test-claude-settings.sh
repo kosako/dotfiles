@@ -271,11 +271,12 @@ fi
 section "claude settings GitHub injection guard (#119)"
 
 # 4) Committed personal render: the never-legit secret floor is UNCONDITIONAL
-#    (33 entries: ssh-key / credential-store / env-dump / gh-secret reads; the
+#    (34 entries: ssh-key / credential-store / env-dump / gh-secret reads; the
 #    credential-store files — gh OAuth token, AWS keys, ~/.netrc, Codex
 #    auth.json — joined in #136, OpenCode auth.json in #234; the credential
 #    display forms `gh auth token` / `gh auth status --show-token|-t|-at`
-#    plus `gh auth` with options before or right after `auth`, and the
+#    plus `gh auth` with options before or right after `auth`, `gh auth
+#    git-credential` (it prints the same token, #744), and the
 #    keychain password read / dump / export, each also behind leading
 #    `security` options, in #315, symmetric with OpenCode; `cat *~/.aws/*`
 #    and the AWS credential display `aws configure export-credentials` /
@@ -290,9 +291,10 @@ section "claude settings GitHub injection guard (#119)"
 #    naming the home by its absolute path, rendered only for a home of
 #    letters, digits, `.`, `_`, `-` and `/`; the check below applies the
 #    same test to the home chezmoi rendered for), so the
-#    deny is those 45 + mcp__github = 46, followed by gateUnusedClaudeMcp's
-#    22 (#341, ON for personal: the five claude.ai connectors as whole
-#    servers, Notion joining in #530, then 17 Notion write tools) = 68
+#    deny is those 46 + mcp__github = 47, followed by gateUnusedClaudeMcp's
+#    37 (#341, ON for personal: the five claude.ai connectors as whole
+#    servers, Notion joining in #530, then the Notion write tools: 29 names
+#    and 3 verb globs, #744) = 84
 #    (the floor present even with enforceAiSandbox off is
 #    the core of Phase 2 task B). The ask block is the whole 1Password CLI
 #    (`op *`: global options can sit anywhere, so the program is the unit;
@@ -334,16 +336,16 @@ if [[ "$find_home" =~ ^(/[A-Za-z0-9._-]+)+$ ]]; then
 fi
 expected_git_ask=$'Bash(git clean *)\nBash(git * clean *)\nBash(git restore *)\nBash(git * restore *)\nBash(git *checkout* -- *)\nBash(git *checkout* .)\nBash(git *push* +*)\nBash(git *push* :**)\nBash(git *reset* --hard)\nBash(git *reset* --hard *)\nBash(git *checkout* --force)\nBash(git *checkout* --force *)\nBash(git *checkout* -f)\nBash(git *checkout* -f *)\nBash(git *checkout* -qf)\nBash(git *checkout* -qf *)\nBash(git *checkout* -fq)\nBash(git *checkout* -fq *)\nBash(git *switch* --force)\nBash(git *switch* --force *)\nBash(git *switch* --discard-changes)\nBash(git *switch* --discard-changes *)\nBash(git *switch* -f)\nBash(git *switch* -f *)\nBash(git *switch* -qf)\nBash(git *switch* -qf *)\nBash(git *switch* -fq)\nBash(git *switch* -fq *)\nBash(git *push* --force)\nBash(git *push* --force *)\nBash(git *push* -f)\nBash(git *push* -f *)\nBash(git *push* -uf)\nBash(git *push* -uf *)\nBash(git *push* -fu)\nBash(git *push* -fu *)\nBash(git *branch* -D)\nBash(git *branch* -D *)\nBash(git *branch* --force)\nBash(git *branch* --force *)\nBash(git *branch* -f)\nBash(git *branch* -f *)\nBash(git *branch* -df)\nBash(git *branch* -df *)\nBash(git *branch* -fd)\nBash(git *branch* -fd *)\nBash(git *commit* -n)\nBash(git *commit* -n *)\nBash(git *commit* -nm)\nBash(git *commit* -nm *)\nBash(git *commit* -an)\nBash(git *commit* -an *)\nBash(git *commit* -anm)\nBash(git *commit* -anm *)\nBash(git *push* --mirror)\nBash(git *push* --mirror *)\nBash(git *push* --delete)\nBash(git *push* --delete *)\nBash(git *push* -d)\nBash(git *push* -d *)\nBash(git *branch* -M)\nBash(git *branch* -M *)\nBash(git *stash* drop)\nBash(git *stash* drop *)\nBash(git *stash* clear)\nBash(git *stash* clear *)\nBash(git *worktree remove* --force)\nBash(git *worktree remove* --force *)\nBash(git *worktree remove* -f)\nBash(git *worktree remove* -f *)\nBash(git *--no-verify*)'
 expected_unused_mcp=$'mcp__claude_ai_Gmail\nmcp__claude_ai_Google_Calendar\nmcp__claude_ai_Google_Drive\nmcp__claude_ai_Claude_Docs\nmcp__claude_ai_Notion'
-for notion_tool in notion-create-comment notion-create-attachment notion-create-database notion-create-view notion-update-view notion-update-data-source notion-create-folder notion-update-folder notion-restore-pages notion-convert-page-to-skill notion-upload-skill notion-spawn-session notion-send-message-to-session notion-stop-session notion-move-pages notion-duplicate-page notion-create-file-upload; do
+for notion_tool in notion-create-comment notion-create-attachment notion-create-database notion-create-view notion-update-view notion-update-data-source notion-create-folder notion-update-folder notion-restore-pages notion-convert-page-to-skill notion-upload-skill notion-spawn-session notion-send-message-to-session notion-stop-session notion-move-pages notion-duplicate-page notion-create-file-upload "notion-delete-*" "notion-restore-*" "notion-set-*" notion-update-comment notion-update-page-favorites notion-update-sidebar-tabs notion-update-skill-settings notion-create-suggested-edit notion-resolve-suggested-edit notion-create-meeting-note notion-convert-to-meetings-database notion-link-meeting-note-to-calendar-event notion-calendar-create-events notion-calendar-update-events notion-calendar-cancel-events; do
   expected_unused_mcp+=$'\nmcp__plugin_Notion_notion__'"$notion_tool"
 done
-expected_deny=$'Read(~/.ssh/**)\nRead(~/.aws/**)\nRead(~/.config/gh/**)\nRead(~/.netrc)\nRead(~/.codex/auth.json)\nRead(~/.local/share/opencode/auth.json)\nBash(cat *~/.ssh/*)\nBash(cat *~/.aws/*)\nBash(gh secret *)\nBash(gh api *secrets*)\nBash(env)\nBash(env *)\nBash(printenv)\nBash(printenv *)\nBash(gh auth token)\nBash(gh auth token *)\nBash(gh auth status *--show-token*)\nBash(gh auth status -t*)\nBash(gh auth status * -t*)\nBash(gh auth status -at*)\nBash(gh auth status * -at*)\nBash(gh -* auth *)\nBash(gh auth -*)\nBash(security find-generic-password *)\nBash(security * find-generic-password *)\nBash(security find-internet-password *)\nBash(security * find-internet-password *)\nBash(security dump-keychain*)\nBash(security * dump-keychain*)\nBash(security export *)\nBash(security * export *)\nBash(aws *configure* export-credentials*)\nBash(aws *sso* get-role-credentials*)\n'"$expected_git_deny"$'\n'"$expected_login_deny"$'\n'"$expected_find_deny"$'\nmcp__github\n'"$expected_unused_mcp"
+expected_deny=$'Read(~/.ssh/**)\nRead(~/.aws/**)\nRead(~/.config/gh/**)\nRead(~/.netrc)\nRead(~/.codex/auth.json)\nRead(~/.local/share/opencode/auth.json)\nBash(cat *~/.ssh/*)\nBash(cat *~/.aws/*)\nBash(gh secret *)\nBash(gh api *secrets*)\nBash(env)\nBash(env *)\nBash(printenv)\nBash(printenv *)\nBash(gh auth token)\nBash(gh auth token *)\nBash(gh auth status *--show-token*)\nBash(gh auth status -t*)\nBash(gh auth status * -t*)\nBash(gh auth status -at*)\nBash(gh auth status * -at*)\nBash(gh -* auth *)\nBash(gh auth -*)\nBash(gh auth git-credential *)\nBash(security find-generic-password *)\nBash(security * find-generic-password *)\nBash(security find-internet-password *)\nBash(security * find-internet-password *)\nBash(security dump-keychain*)\nBash(security * dump-keychain*)\nBash(security export *)\nBash(security * export *)\nBash(aws *configure* export-credentials*)\nBash(aws *sso* get-role-credentials*)\n'"$expected_git_deny"$'\n'"$expected_login_deny"$'\n'"$expected_find_deny"$'\nmcp__github\n'"$expected_unused_mcp"
 actual_deny="$(yq -p json -o yaml '.permissions.deny[]' "$off_file")"
-expected_ask=$'Bash(op *)\nBash(aws *)\nRead(~/.codex/config.toml)\nRead(~/.zshrc.local)\nRead(~/.zprofile.local)\nRead(~/.config/opencode/opencode.local.json)\n'"$expected_git_ask"
+expected_ask=$'Bash(op *)\nBash(aws *)\nRead(~/.codex/config.toml*)\nRead(~/.zshrc.local)\nRead(~/.zprofile.local)\nRead(~/.config/opencode/opencode.local.json)\n'"$expected_git_ask"
 ask_default="$(yq -p json -o yaml '.permissions.ask[]' "$off_file" 2>/dev/null || true)"
 rest_default="$(yq -p json -o json -I0 '.permissions | del(.deny, .ask)' "$off_file" 2>/dev/null || true)"
 if [[ "$actual_deny" == "$expected_deny" && "$ask_default" == "$expected_ask" && "$rest_default" == "$expected_allow" ]]; then
-  ok "test passed: committed personal deny is exactly the secret floor + #304 hook-skip / note deny + #530 MCP login tools + #642's find from / or home + github MCP + #341's unused MCP (68 with a plain home path, ordered); ask is exactly the whole 1Password and AWS CLIs, #334's reads of secret-bearing config files, and the work-discarding git and hook skips of #304 / #334 (77, ordered); allow is exactly mcp__pencil and the merged-branch cleanup script, and permissions holds nothing else (enforceAiSandbox off)"
+  ok "test passed: committed personal deny is exactly the secret floor + #304 hook-skip / note deny + #530 MCP login tools + #642's find from / or home + github MCP + #341's unused MCP (84 with a plain home path, ordered); ask is exactly the whole 1Password and AWS CLIs, #334's reads of secret-bearing config files, and the work-discarding git and hook skips of #304 / #334 (77, ordered); allow is exactly mcp__pencil and the merged-branch cleanup script, and permissions holds nothing else (enforceAiSandbox off)"
 else
   fail "test failed: committed personal permissions unexpected (allow and the rest=$rest_default ask=$ask_default); deny was:"
   printf '%s\n' "$actual_deny" >&2
@@ -590,6 +592,34 @@ else
   status=1
 fi
 
+# 4c-gh) The gh forms that print the token deny, `gh auth git-credential`
+#     (#744) among them, and an everyday gh command is left alone. git calls
+#     the credential helper itself; no Bash rule sees that.
+gh_misses=""
+while IFS='|' read -r want cmd; do
+  [[ -n "$want" ]] || continue
+  got="$(claude_decision "$cmd")"
+  [[ "$got" == "$want" ]] || gh_misses+="  $cmd -> $got (expected $want)"$'\n'
+done <<'CASES'
+deny|gh auth git-credential
+deny|gh auth git-credential get
+deny|gh auth token
+deny|gh auth token --hostname github.com
+deny|gh auth status --show-token
+deny|gh auth status -t
+deny|gh auth status -at
+deny|gh --hostname github.com auth git-credential get
+none|gh auth status
+none|gh pr view 1
+CASES
+if [[ -z "$gh_misses" ]]; then
+  ok "test passed: the committed rules deny the listed gh forms that print the token (git-credential too) and leave gh auth status and gh pr alone"
+else
+  fail "test failed: committed rules decide gh commands unexpectedly:"
+  printf '%s' "$gh_misses" >&2
+  status=1
+fi
+
 # 4c-aws) What the committed rules decide for the AWS CLI and ~/.aws (#639),
 #     read the same way: printing credentials denies, with global options
 #     before the first word or between the two (the AWS CLI takes them
@@ -771,10 +801,12 @@ fi
 
 # 4d) What the committed Read rules decide for real paths (#334, Codex review
 #     R2, PR #338), per the documented path rules: `~/path` is from the home
-#     directory, a trailing `/**` covers everything under it, and deny is
-#     checked before ask. Only those two shapes are evaluated; any other Read
-#     rule fails the test instead of being guessed at. A made-up home keeps
-#     the real one out of it.
+#     directory, a trailing `/**` covers everything under it, a `*` at the
+#     end of a file name stands for the rest of that name (gitignore
+#     patterns: it does not cross a `/`), and deny is checked before ask.
+#     Only those shapes are evaluated; any other Read rule fails the test
+#     instead of being guessed at. A made-up home keeps the real one out of
+#     it.
 claude_read_home="/fixture-home"
 # The committed deny then ask Read rules, read once (kind and body).
 claude_read_kinds=()
@@ -789,11 +821,14 @@ for kind in deny ask; do
 done
 # claude_read_decision PATH -> deny / ask / none under the committed Read rules.
 claude_read_decision() {
-  local i body base
+  local i body base rest
   for ((i = 0; i < ${#claude_read_bodies[@]}; i++)); do
     body="${claude_read_bodies[i]}"
-    # Only `~/<path>` and `~/<path>/**` (no other wildcard) are evaluated.
-    if [[ "$body" != \~/* || "${body%/\*\*}" == *"*"* ]]; then
+    # Only `~/<path>`, `~/<path>/**` and `~/<path>*` (no other wildcard) are
+    # evaluated.
+    rest="${body%/\*\*}"
+    [[ "$rest" != "$body" ]] || rest="${body%\*}"
+    if [[ "$body" != \~/* || "$rest" == *"*"* || "$rest" == */ ]]; then
       printf 'unsupported:%s\n' "$body"
       return 0
     fi
@@ -801,6 +836,12 @@ claude_read_decision() {
     if [[ "$body" == *"/**" ]]; then
       base="${base%/\*\*}"
       [[ "$1" == "$base"/* ]] && { printf '%s\n' "${claude_read_kinds[i]}"; return 0; }
+    elif [[ "$body" == *"*" ]]; then
+      base="${base%\*}"
+      if [[ "$1" == "$base"* && "${1#"$base"}" != */* ]]; then
+        printf '%s\n' "${claude_read_kinds[i]}"
+        return 0
+      fi
     elif [[ "$1" == "$base" ]]; then
       printf '%s\n' "${claude_read_kinds[i]}"
       return 0
@@ -818,7 +859,10 @@ ask|$claude_read_home/.codex/config.toml
 ask|$claude_read_home/.zshrc.local
 ask|$claude_read_home/.zprofile.local
 ask|$claude_read_home/.config/opencode/opencode.local.json
-none|$claude_read_home/.codex/config.toml.bak
+ask|$claude_read_home/.codex/config.toml.bak
+ask|$claude_read_home/.codex/config.toml.bak-example
+none|$claude_read_home/.codex/config.json
+none|$claude_read_home/src/repo/.codex/config.toml
 none|$claude_read_home/.zshrc
 none|$claude_read_home/.config/opencode/opencode.json
 none|$claude_read_home/src/repo/.zshrc.local
@@ -956,7 +1000,7 @@ else
 fi
 
 # 6c) gateUnusedClaudeMcp=false (#341): the render is the committed one (4)
-#     minus its 22 denies and nothing else, compared as the whole JSON (an
+#     minus its 37 denies and nothing else, compared as the whole JSON (an
 #     unrelated entry lost with the flip is caught too); validity first, as
 #     in 6. The daily Notion writes are never denied either way.
 render_flip unused-mcp-off gateUnusedClaudeMcp=false
@@ -967,16 +1011,64 @@ if ! yq -p json -o yaml '.' "$unused_file" >/dev/null 2>&1; then
 elif [[ "$(yq -p json -o json '.' "$unused_file")" == "$(yq -p json -o json 'del(.permissions.deny[] | select(test("^mcp__(claude_ai_|plugin_Notion_notion__)")))' "$off_file")" ]] \
   && ! grep -Fq 'mcp__claude_ai_' "$unused_file" \
   && ! grep -Fq 'mcp__plugin_Notion_notion__' "$unused_file"; then
-  ok "test passed: gateUnusedClaudeMcp=false drops its 22 denies and nothing else (valid JSON, github MCP deny kept)"
+  ok "test passed: gateUnusedClaudeMcp=false drops its 37 denies and nothing else (valid JSON, github MCP deny kept)"
 else
-  fail "test failed: gateUnusedClaudeMcp=false render is not the committed render minus its 22 denies (one still renders or another change leaked)"
+  fail "test failed: gateUnusedClaudeMcp=false render is not the committed render minus its 37 denies (one still renders or another change leaked)"
   status=1
 fi
-if grep -Fq 'notion-update-page' "$off_file" || grep -Fq 'notion-create-pages' "$off_file"; then
+if grep -Fq 'notion-update-page"' "$off_file" || grep -Fq 'notion-create-pages"' "$off_file"; then
   fail "test failed: a daily Notion write (notion-update-page / notion-create-pages) is denied"
   status=1
 else
   ok "test passed: the daily Notion writes (notion-update-page / notion-create-pages) are not denied"
+fi
+
+# 6d) What the committed deny decides for the Notion plugin's tools (#744),
+#     read the way Claude Code documents MCP rules: `mcp__<server>` takes every
+#     tool of the server, `*` stands for any text. The list is the plugin's
+#     tools as a session saw them on 2026-12-23 (the write tools first, then
+#     the ones that must stay), plus three names no server has yet, for the
+#     verb globs. A tool added later is not in it: the sweep compares the
+#     list, not this test.
+notion_misses=""
+notion_deny="$(yq -p json -o yaml '.permissions.deny[]' "$off_file" | grep '^mcp__')"
+notion_decision() {
+  local tool="mcp__plugin_Notion_notion__$1" rule
+  while IFS= read -r rule; do
+    # shellcheck disable=SC2254  # the rule's * is the pattern
+    case "$tool" in
+      $rule | "$rule"__*) printf 'deny'; return 0 ;;
+    esac
+  done <<< "$notion_deny"
+  printf 'none'
+}
+while IFS='|' read -r want tools; do
+  [[ -n "$want" ]] || continue
+  for tool in $tools; do
+    got="$(notion_decision "notion-$tool")"
+    [[ "$got" == "$want" ]] || notion_misses+="  notion-$tool -> $got (expected $want)"$'\n'
+  done
+done <<'CASES'
+deny|delete-pages delete-databases delete-comment restore-version restore-pages set-comment-reaction set-discussion-resolved
+deny|delete-future-thing restore-future-thing set-future-thing
+deny|update-comment update-page-favorites update-sidebar-tabs update-skill-settings create-suggested-edit resolve-suggested-edit
+deny|create-meeting-note convert-to-meetings-database link-meeting-note-to-calendar-event
+deny|calendar-create-events calendar-update-events calendar-cancel-events
+deny|create-comment create-attachment create-database create-view update-view update-data-source create-folder update-folder
+deny|convert-page-to-skill upload-skill spawn-session send-message-to-session stop-session move-pages duplicate-page create-file-upload
+none|create-pages update-page
+none|fetch search get-context get-async-task get-comments get-enabled-skills get-file-content get-file-download-urls get-groups
+none|get-self get-setup-guide get-sidebar-tabs get-suggested-edit get-teams get-tool-access get-users get-version-changes
+none|list-page-backlinks list-pages memory-search query-data-sources query-meeting-notes view-version
+none|calendar-list-calendar-resources calendar-list-calendars calendar-list-contacts calendar-list-coworkers-events calendar-list-events
+none|download-attachment download-skill complete-mcp-setup
+CASES
+if [[ -z "$notion_misses" ]]; then
+  ok "test passed: the committed deny takes the Notion plugin's unused write tools (a new delete / restore / set tool too) and leaves the two daily writes and the read tools"
+else
+  fail "test failed: the committed deny decides Notion tools unexpectedly:"
+  printf '%s' "$notion_misses" >&2
+  status=1
 fi
 
 # 7) Bypass negative test. The static command-string matchers are steering, NOT
