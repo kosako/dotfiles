@@ -159,14 +159,18 @@ GitHub runtime prompt-injection 防御(epic #119)の capability 2 本。射程�
 
 Claude Code に接続されていても日常で使っていない MCP を露出から外す capability(#341)。
 
-- `gateUnusedClaudeMcp`(boolean): managed `~/.claude/settings.json` の `permissions.deny` に次の 22 件を出す。
+- `gateUnusedClaudeMcp`(boolean): managed `~/.claude/settings.json` の `permissions.deny` に次の 37 件を出す。
   - claude.ai の hosted connector 5 つを server 単位で: `mcp__claude_ai_Gmail` / `mcp__claude_ai_Google_Calendar` /
     `mcp__claude_ai_Google_Drive` / `mcp__claude_ai_Claude_Docs` / `mcp__claude_ai_Notion`。Notion は #530 で足した。
     Claude Code は Notion を plugin で使う。connector にログインすると同じ tool が別の名前
-    (`mcp__claude_ai_Notion__…`)で出て、下の 17 個の deny に当たらないため。
-  - Notion plugin の書込 tool のうち、利用が無いかまれな 17 個(`mcp__plugin_Notion_notion__<tool>`)。毎日使う
+    (`mcp__claude_ai_Notion__…`)で出て、下の deny に当たらないため。
+  - Notion plugin の書込 tool のうち、利用が無いかまれなもの(`mcp__plugin_Notion_notion__<tool>`)。名前 29 個と、
+    動詞の glob 3 個(`notion-delete-*` / `notion-restore-*` / `notion-set-*`)で書く。毎日使う
     `notion-update-page` / `notion-create-pages` と読取系は出さない。正確な一覧は template と
     `scripts/test-claude-settings.sh` の exact pin。
+  - Notion の tool は接続先の server の側で増える。glob の 3 つの動詞は増えても当たるが、それ以外の動詞の新しい tool は
+    漏れる(#744 の時点で 18 個増えていた)。`create-*` と `update-*` は毎日使う 2 つに、`calendar-*-events` は読取の
+    list に当たるので、glob にしない。`notion-complete-mcp-setup` は、設定の案内を終えた記録を残すだけなので出さない。
 - 根拠は 2026-09-01〜10-08 の Claude Code の transcript の集計(4 つの connector は 0 回、Notion は update-page と
   fetch が大半)。まれに使う 3 つ(move-pages / duplicate-page / create-file-upload)は、ask が人に届くと確かめたら
   ask へ移す予定。
