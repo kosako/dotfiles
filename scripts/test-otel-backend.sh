@@ -679,7 +679,8 @@ fi
 #    once: ranked per column, runs tied at the 50th place can differ from
 #    column to column (Codex review, PR #754). So the table has that one
 #    query, written out here, and the pivot that makes its "col" label the
-#    columns; and no other query names conversation_id, whatever its spacing.
+#    columns, heaviest first; and no other query names conversation_id,
+#    whatever its spacing.
 codex_run='{service_name=~"codex.*"} | event_name="codex.sse_event" | event_kind="response.completed"'
 codex_tokens="sum by (conversation_id) (sum_over_time($codex_run | label_format total=\`{{add (int .input_token_count) (int .output_token_count)}}\` | unwrap total [\$__range]))"
 runs_want="(label_replace($codex_tokens, \"col\", \"token\", \"\", \"\")"
@@ -697,7 +698,9 @@ jq -e '.[0].transformations
   | (map(.id) | index("groupingToMatrix")) as $pivot | (map(.id) | index("organize")) as $names
   | $pivot != null and $names != null and $pivot < $names
     and .[$pivot].options == {columnField: "col", rowField: "conversation_id", valueField: "Value #A", emptyValue: "null"}
-    and (.[$names].options.indexByName == {"conversation_id\\col": 0, token: 1, output: 2, responses: 3, tools: 4})' \
+    and (.[$names].options.indexByName == {"conversation_id\\col": 0, token: 1, output: 2, responses: 3, tools: 4})
+    and .[$names].options.renameByName.token == "token (全部)"
+    and (.[-1] | .id == "sortBy" and .options.sort == [{field: "token (全部)", desc: true}])' \
   <<< "$runs_panel" >/dev/null 2>&1 || runs_bad+="pivot "
 runs_reads=0
 for dash_case in "${dashboard_cases[@]}"; do
@@ -710,7 +713,7 @@ if [[ -z "$runs_bad" ]]; then
   ok "test passed: the table of Codex runs reads its four columns in one query, for 50 runs ranked once, and is the only one per run"
 else
   printf '%s\n' "$runs_panel" >&2
-  fail "test failed: the table of Codex runs must be the one query that ranks its 50 runs once, pivoted on \"col\", with no other query per run (wrong: $runs_bad; #741)"
+  fail "test failed: the table of Codex runs must be the one query that ranks its 50 runs once, pivoted on \"col\" and sorted by tokens, with no other query per run (wrong: $runs_bad; #741)"
   status=1
 fi
 

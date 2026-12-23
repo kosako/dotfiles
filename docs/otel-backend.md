@@ -565,9 +565,10 @@ dashboard の panel は、ほとんどが Loki を読む。例外は、Codex の
   (`-server.http-write-timeout`、既定 30 秒)、Loki の問い合わせ(`-querier.query-timeout`、既定 1 分)、Grafana の proxy
   (`GF_DATAPROXY_TIMEOUT`、既定 30 秒)で、3 つとも 5 分にそろえる。既定のままでは、「Last 1 year」にすると 30 秒で止まる
   panel があった。
-- 速さ: 2026-12-23 に、本物の data(約 43 日分、Claude Code の約 200 万行)で、#741 で変えた 25 の式を 365 日の期間で 1 つずつ
-  流した。2 秒から 23 秒で、全部返った。machine がほかの作業で混んでいたときの値で、時間は行の数に
-  ほぼ比例する。data が 1 年分になると、遅い panel は 3 分ほどかかる見込み。
+- 速さ: 2026-12-23 に、本物の data(約 43 日分、Claude Code の約 200 万行)で、#741 で変えた 28 の式を 365 日の期間で 1 つずつ
+  流した。2 秒から 23 秒で、全部返った。machine がほかの作業で混んでいたときの値。その後、Codex の表の 4 つの式を 1 つに
+  まとめた。まとめた式は、2026-12-24 に同じ期間で 22.8 秒だった。時間は行の数にほぼ比例する。data が 1 年分になると、
+  遅い panel は 3 分ほどかかる見込み。
 - 分割の間隔(`split_queries_by_interval`、既定 1h)は変えない。24h にした Loki で同じ式を流しても、速くならなかった。
 - Tempo の検索は、8 日以上を `range specified by start and end exceeds 168h0m0s` で拒む。trace の panel は直近の
   trace を見るためのもので、表示期間を 7 日より長くすると、この panel だけがエラーになる。古い trace は、Grafana の
