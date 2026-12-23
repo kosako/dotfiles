@@ -606,12 +606,14 @@ deny|gh auth git-credential get
 deny|gh auth token
 deny|gh auth token --hostname github.com
 deny|gh auth status --show-token
+deny|gh auth status -t
+deny|gh auth status -at
 deny|gh --hostname github.com auth git-credential get
 none|gh auth status
 none|gh pr view 1
 CASES
 if [[ -z "$gh_misses" ]]; then
-  ok "test passed: the committed rules deny every gh form that prints the token (git-credential too) and leave gh auth status and gh pr alone"
+  ok "test passed: the committed rules deny the listed gh forms that print the token (git-credential too) and leave gh auth status and gh pr alone"
 else
   fail "test failed: committed rules decide gh commands unexpectedly:"
   printf '%s' "$gh_misses" >&2
