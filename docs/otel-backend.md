@@ -559,11 +559,23 @@ dashboard の panel は、ほとんどが Loki を読む。例外は、Codex の
 
 ### 容量
 
-docker の data は VM の別の disk(`/var/lib/docker`、30GB)にある。2026-11-14 の使用は 4.2GB(image 3.6GB と
-backend の volume。volume の中は Grafana の plugin 0.6GB、Pyroscope 0.13GB、Prometheus 0.09GB、Tempo 0.05GB、Loki 1MB)。
-上の期間なら、1 年後の backend の data は約 2GB(Grafana の 0.6GB を含む)で、ほぼ頭打ちになる見込み。保管の file は
-host の disk にあり、1 年で約 2.3GB の見込み(下の「生データの保管と読み戻し」)。`colima ssh -- df -h /var/lib/docker` で
-見る。足りなくなったら `colima stop` の後に `colima start --disk <GB>` で大きくする(増やすことしかできない)。
+docker の data は VM の別の disk(`/var/lib/docker`、30GB)にある。この disk は、default の context を使うほかの project の
+image とも共有する。量は使い方で大きく変わるので、見込みではなく、測った値と確かめる command を書く(#748)。
+
+| 何の量か | 2026-12-23 の実測 | 確かめる command |
+|---|---|---|
+| VM の docker の disk | 14GB / 30GB(50%) | `colima ssh -- df -h /var/lib/docker` |
+| image・container・volume の内訳 | image 8.3GB、volume 6.3GB | `docker system df` |
+| backend の volume | 5.7GB(Tempo 3.3GB、Prometheus 1.5GB、Grafana 0.6GB、Pyroscope と Loki が 0.1GB ずつ) | `docker exec otel-lgtm sh -c 'du -sm /data/*'` |
+| host の保管の file | 4.4GB。直近 30 日で 3.9GB(1 日に約 130MB) | `du -sh ~/.local/share/otel-lgtm/archive` |
+
+- 保管の file は host の disk にある。1 年残すと、この使い方で約 47GB になる。期間は 1 年のままにする(2026-12-23 に決定)。
+- Tempo と Prometheus は 30 日で消えるので、使い方が同じなら、上の量で頭打ちになる。
+- VM の disk が埋まると、Loki・Tempo・Prometheus の書き込みと、同じ VM を使うほかの project の docker の作業が失敗する。
+  2026-12-23 の朝は 94% だった。主な原因は、ほかの project の build が残したタグの無い image だった。
+- doctor が使用率を見る。85% から warn、95% から次の手順に出す。
+- 空けるときは、`docker system df` で内訳を見て、`docker image prune` でタグの無い、使われていない image を消す。それでも
+  足りなければ、`colima stop` の後に `colima start --disk <GB>` で大きくする(増やすことしかできない)。
 
 ## 生データの保管と読み戻し
 
@@ -636,8 +648,8 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
 - 容量の目安: 圧縮する前の量は、短い `codex exec` の 1 回で約 1.1MB(trace が約 0.88MB、metric が約 0.18MB、log が
   約 0.03MB。2026-11-11 の実測)。skill が起動した review(effort が xhigh)の 1 回では、数分で約 8MB になった
   (ほとんどが trace)。zstd では、回した traces の file 1 つ(66.9MB)が 3.1MB になった(約 21 分の 1。#527 で、この
-  image の Collector に同じ data を送って実測)。2026-11-11〜13 の使い方なら、traces は 1 日に約 5MB、1 年で約 2GB の
-  見込み。大きさと最後に書いた時刻は doctor が出す(`du -sh ~/.local/share/otel-lgtm/archive` でも見られる)。
+  image の Collector に同じ data を送って実測)。圧縮した後の実測は、上の「保存期間」の「容量」にある。大きさと最後に
+  書いた時刻は doctor が出す。
 - Collector の自分の metric(`prometheus/collector` の scrape)は入らない。agent から届いたものだけ。
 
 #527 より前の file(`*.jsonl` と、回した `<名前>-<UTC の時刻>-size.jsonl`)は、圧縮しないまま残る。今の設定の名前と
@@ -769,7 +781,7 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
   消すなら `colima delete`。**どちらも保管の file には触れない**(host にあるため)。保管の file は、回した file が
   365 日で消える(上の「生データの保管と読み戻し」)ほかは、`~/.local/share/otel-lgtm/archive/` を人が消すときだけ消える。
 - 保管の file と Loki は 1 年、Prometheus と Tempo は 30 日で消える(上の「保存期間」。保管は回した file の単位で、今書いて
-  いる file は期間では消えない)。volume は 1 年後に約 2GB の見込み(上の「保存期間」の「容量」)。
+  いる file は期間では消えない)。今の量は上の「保存期間」の「容量」。
 - telemetry には tool の出力の抜粋が入りうる(agent-tools#652)。data は手元に留め、外へは送らない。外部の
   backend への転送と項目の絞り込みは、この module の範囲外。
 
@@ -788,7 +800,7 @@ action(`mkdir -p ~/.config` と `chezmoi apply` の手順)で、ほかは見な�
 出す。
 
 compose file があるときは、実行時の状態と保管の directory を**読むだけ**で確かめる(何も起動せず、何も変えない)。
-使う command は `docker ps`・`docker inspect`(image と port、環境変数の 2 回)・`colima ssh -- mount` で、どれも期限付き
+使う command は `docker ps`・`docker inspect`(image と port、環境変数の 2 回)・`colima ssh -- mount`・`colima ssh -- df` で、どれも期限付き
 (`bounded_probe`)。
 
 | 見ること | 結果 |
@@ -800,6 +812,7 @@ compose file があるときは、実行時の状態と保管の directory を**
 | container の環境変数に、定義の `environment` がすべて同じ値であるか(#527) | 違う・無い変数があれば、その名前だけを並べた action(`up -d`。値は出さない)。`OTELCOL_EXTRA_ARGS` が違うときは、保管が読めない形になりうることも書く。image の持つほかの変数はあってよい。答えが取れない、または定義の `environment` が 1 行の文字列の map でなければ「未確認」 |
 | 公開した port が、すべて `127.0.0.1` か | 1 つでも違えば action(`0.0.0.0`・空の address・IPv6 の any)。公開が 0 なら warn。port の JSON は、strict な 1 つの object と読めたときだけ使う(下の注) |
 | VM の host の share が、上の 2 つだけか | 2 つだけで設定が `ro`、保管が `rw` なら ok。ほかの share、設定が `rw`、保管が `ro`、2 つのどちらかが無い、のどれかなら、それを全部並べた 1 つの action(`colima stop` の後、保管の directory を作って `chmod 700` し、2 つの mount で起動し直す。`colima start --mount` は VM の mount を指定どおりに置き換えるので、どれもこの手順で直る)。share の行で形が読めないものがあれば「未確認」 |
+| VM の docker の disk の使用率(#748) | 85% 未満なら ok、85% から warn、95% から action(`docker system df` と `docker image prune`。doctor は何も消さない)。mount を読めなかったときは、同じ `colima ssh` を待ち直さず「未確認」 |
 | Colima が login の常駐に登録されているか | どちらでも中立の item(常時起動にするかは選べる) |
 | 保管の directory | 無ければ action(`mkdir` と `chmod 700`)、0700 でなければ action(`chmod 700`)。一覧できなければ「未確認」。file が無ければ item、あれば数・大きさ・最後に書いた時刻の item(`du` が失敗したら大きさは「未確認」)。数えるのは `*.jsonl.zst`(回した `*.jsonl-*.zst` も)と、#527 より前の `*.jsonl`・`*.jsonl.gz` で、前の 2 つはその数を分けて出す(期間では消えないため)。zstd の file は先頭の 4 byte だけを読み(ほかは読まない)、zstd の frame の magic で始まらない file を、名前を並べた action にする(container を止め、`unreadable/` に移し、起動する手順。#529)。4 byte に満たない file は判定しない。読めない file は「未確認」 |
 
@@ -823,9 +836,9 @@ compose file があるときは、実行時の状態と保管の directory を**
 - loopback の port には、同じ Mac の process と browser から届く。Grafana は認証なしで、Admin の権限で応える。
 - docker の socket は、使える process にとって強い権限になる。VM に mount する host の directory を 2 つ(設定は
   読み取りだけ、保管だけ書き込み可)に限ることで、影響を狭めている。doctor がこの mount の形を確かめる。
-- 保管の file と Loki は 1 年残すので、それまでは容量が増え続ける。保管の traces は、今の使い方で 1 年に約 2GB の見込み
-  (上の「生データの保管と読み戻し」)。backend の量の見込み(上の「保存期間」とその「容量」)は 2026-11-10〜14 の使い方から
-  の推定で、使い方が変われば変わる。
+- 保管の file と Loki は 1 年残すので、それまでは容量が増え続ける。保管の file は、2026-12-23 の使い方で 1 年に約 47GB に
+  なる(上の「保存期間」の「容量」)。上の「保存期間」の表の理由に書いた signal ごとの量は、2026-11-10〜14 の使い方からの推定で、
+  今はその数倍ある。
 - Prometheus と Tempo は 30 日で消えるので、30 日より前の metric と trace を Grafana で見るには、保管の file から別の
   backend へ読み戻す。
 - 保管の zstd は Alpha の feature gate に頼る。image を更新するときに gate の有無を確かめる(上の「image の更新」)。
