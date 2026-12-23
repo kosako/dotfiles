@@ -115,9 +115,11 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
   出す。field の無い旧 marker は unknown(完全と推定しない)。
 - **入れられない名前(#751)**: `*`・`?`・`[`・`..`・制御文字を含む名前と、`._` で始まる名前(その名前の directory の下も)の
   file は archive に入れない。`._` は、macOS の tar がほかの file の metadata とみなし、何も言わずに落とすため。該当する file は
-  名前を warn に出し、捕捉の不完全にする。自動の backup は、名前を直すか宣言から外すまで、毎日取り直して通知する。
+  名前を warn に出し、捕捉の不完全にする。補足リストに直接書いた path が安全でない形や正規でない形で拒まれたときも、不完全にする。
+  自動の backup は、名前を直すか宣言から外すまで、毎日取り直して通知する。
 - 日本語の名前は入れられる。macOS の tar は、合成済みの文字(1 文字の「が」など)を分解した形で展開するので、archive と
-  manifest の名前は Unicode の NFD にそろえて比べる(APFS も 2 つの形を同じ名前として扱う。#751)。
+  manifest の名前は Unicode の NFD にそろえて比べる(APFS も 2 つの形を同じ名前として扱う。#751)。manifest の 2 行が、file
+  system では 1 つの file になる名前(2 つの形、大文字と小文字)なら、復元が同じ file を 2 回書くことになるので拒む。
 - 書き込み前の確認は `--yes` で省略できる。`--yes` なしでは TTY での対話確認が必須:
   TTY が無い(cron / CI など無人実行)場合は明示エラーで **exit 非 0**、対話で decline
   した場合も **exit 非 0**(アーカイブを書かなかった実行は成功を返さない。無人実行での

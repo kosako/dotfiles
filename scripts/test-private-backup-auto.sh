@@ -431,7 +431,7 @@ else
 fi
 # 6f) Incomplete: counted as an archive, not as a complete backup, notified.
 if w_outcome incomplete 0 6 "Automatic backup was incomplete. See ~/Library/Logs/dotfiles-private-backup.log" \
-  && w_logged "INCOMPLETE:"; then
+  && w_logged "is missing files that could not be captured (fix what the lines above name)"; then
   pass "an incomplete capture is not counted complete and is notified"
 else
   miss "an incomplete capture must be recorded incomplete and notified (rc $w_rc)"

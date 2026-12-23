@@ -403,14 +403,16 @@ validate_extracted_tree() {
 # files with one link: a crafted archive can hold a hardlink to a file
 # outside the temp, whose flags are not ours to change. find picks each
 # file for the same reason: "chmod -RN" follows a symlink to its target.
+# The flags go before the ACL, in one shell: chmod -N fails on an immutable
+# file, and macOS's find may run a second "-exec ... +" before the first.
 remove_workdir() {
   local dir="$1"
   [[ -n "$dir" && -e "$dir" ]] || return 0
   if [[ "$(uname)" == "Darwin" ]]; then
     find "$dir" -type d -exec /bin/sh -c \
       '/usr/bin/chflags nouchg,nouappnd "$1"; /bin/chmod -N "$1"; /bin/chmod u+rwx "$1"' sh {} \; 2>/dev/null || true
-    find "$dir" -type f -links 1 -exec /usr/bin/chflags nouchg,nouappnd {} + \
-      -exec /bin/chmod -N {} + 2>/dev/null || true
+    find "$dir" -type f -links 1 -exec /bin/sh -c \
+      '/usr/bin/chflags nouchg,nouappnd "$@"; /bin/chmod -N "$@"' sh {} + 2>/dev/null || true
   else
     find "$dir" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
   fi
@@ -642,7 +644,8 @@ cmd_backup() {
   # recorded in the marker so doctor can show it after the fact. Also set when
   # a file that exists could not be read (#398): unlike an absent optional
   # file, real configuration is then missing from the archive.
-  local capture_incomplete=0 incomplete_dirs=0 unreadable_files=0 unchecked_paths=0 unnamable_files=0 find_rc
+  local capture_incomplete=0 incomplete_dirs=0 unreadable_files=0 unchecked_paths=0 unnamable_files=0
+  local refused_paths=0 find_rc
   # The supplement itself goes in first, as ordinary payload at its canonical
   # path (#208): restore then lands it with the same dry-run / skip-existing /
   # displace / symlink rules as every other file, verify hashes it, and the
@@ -666,10 +669,15 @@ cmd_backup() {
     path="$line"
     [[ -z "$path" ]] && continue
     # Defence in depth: the catalog is validated, but the (non-committed)
-    # local supplement is not, so re-check every path at runtime.
+    # local supplement is not, so re-check every path at runtime. What a
+    # refused line names is missing from the archive, so the capture is
+    # incomplete (#751); whether it exists is not looked up, since the path
+    # may lead out of the home.
     if ! backup_path_is_safe "$path"; then
       warn "skip unsafe path (origin=$origin): $path"
       skipped=$((skipped + 1))
+      refused_paths=$((refused_paths + 1))
+      capture_incomplete=1
       continue
     fi
     if grep -Fxq -- "$path" "$seen_paths"; then
@@ -835,6 +843,10 @@ cmd_backup() {
     if [[ "$unnamable_files" -gt 0 ]]; then
       [[ -z "$incomplete_what" ]] || incomplete_what+=" and "
       incomplete_what+="$unnamable_files existing file(s) have a name the archive cannot carry"
+    fi
+    if [[ "$refused_paths" -gt 0 ]]; then
+      [[ -z "$incomplete_what" ]] || incomplete_what+=" and "
+      incomplete_what+="$refused_paths declared path(s) were refused as unsafe or not canonical"
     fi
     warn "capture INCOMPLETE: $incomplete_what; those files are missing from this archive (fix the entries warned about above and back up again)"
   fi
@@ -1051,7 +1063,7 @@ check_manifest() {
 
   local manifest_paths="$workdir/manifest_paths" rows="$workdir/manifest_rows"
   local entry_paths="$workdir/entry_paths" archive_files="$workdir/archive_files"
-  local archive_paths="$workdir/archive_paths" extra
+  local archive_paths="$workdir/archive_paths" extra unmatched
   if ! yq -p=json -o=tsv '.entries[].path' "$manifest" > "$entry_paths" \
     || ! yq -p=json -o=tsv '.files[] | [.sha256, .mode, (.size | tostring), .path] | join("\t")' "$manifest" > "$rows"; then
     fail "could not read manifest entries"
@@ -1121,15 +1133,21 @@ check_manifest() {
     fi
     printf '%s\n' "$rel" >> "$archive_paths" || return 1
   done < "$archive_files"
-  # Compared as sorted lists, not name by name: two files whose names differ
-  # only in form (possible on Linux) need two manifest rows.
+  # Compared as sorted lists, both ways: two files whose names differ only in
+  # form (possible on Linux) need two manifest rows, and two rows need two
+  # files. On a file system that takes both names for one file, each row
+  # passes the checks above, and restore would write that file twice.
   if ! nfd_lines "$manifest_paths" "$manifest_paths.nfd" || ! nfd_lines "$archive_paths" "$archive_paths.nfd" \
-    || ! extra="$(LC_ALL=C comm -13 "$manifest_paths.nfd" "$archive_paths.nfd")"; then
+    || ! extra="$(LC_ALL=C comm -13 "$manifest_paths.nfd" "$archive_paths.nfd")" \
+    || ! unmatched="$(LC_ALL=C comm -23 "$manifest_paths.nfd" "$archive_paths.nfd")"; then
     fail "could not compare the archive files with the manifest"
     return 1
   fi
   if [[ -n "$extra" ]]; then
     fail "archive file not in manifest or unsafe"
+    status=1
+  elif [[ "$status" -eq 0 && -n "$unmatched" ]]; then
+    fail "the manifest names one file twice, in two forms: ${unmatched%%$'\n'*}"
     status=1
   fi
 
