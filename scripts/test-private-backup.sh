@@ -2655,10 +2655,13 @@ sx_backup() {
     backup_in "$sx_home" "$sx_home/$name.age" "$@" 2>&1)" || sx_rc=$?
 }
 # sx_captures_private NAME — the archive NAME.age carries private.conf, the
-# file only the supplement declares.
+# file only the supplement declares. A failed decrypt or read is a no, also
+# when the count came out.
 sx_captures_private() {
-  [[ "$(age -d -i "$fixture_home/keys/id.txt" "$sx_home/$1.age" 2>/dev/null | { tar -xOf - ./manifest.json && cat > /dev/null; } 2>/dev/null \
-    | yq -p=json -o=tsv '[.files[].path | select(. == "private.conf")] | length' 2>/dev/null)" == "1" ]]
+  local count
+  count="$(age -d -i "$fixture_home/keys/id.txt" "$sx_home/$1.age" 2>/dev/null | { tar -xOf - ./manifest.json && cat > /dev/null; } 2>/dev/null \
+    | yq -p=json -o=tsv '[.files[].path | select(. == "private.conf")] | length' 2>/dev/null)" || return 1
+  [[ "$count" == "1" ]]
 }
 # sx_refused NAME RC MESSAGE — the last run exited RC with MESSAGE, made no
 # temp (no mktemp call), wrote no archive and left the marker as it was.

@@ -104,14 +104,15 @@ report_write_stop() {
 # there is a failed read, not an exit). When that cannot be confirmed it
 # warns and goes on (the process may still add a child after the listing).
 # The kill then goes bottom-up, and a parent is killed only once each child
-# shows as dead (a zombie or gone, up to 5 s; a failed read ends the wait).
+# shows as dead (a zombie or gone; a failed read, or 2 to 3 s by the clock,
+# ends the wait: ci-run-suites.sh has about 10 s in all once CI cancels it).
 # A child still exiting when its parent dies is handed to launchd; where
 # launchd is in the same session (a launchd job, the CI runner), macOS then
 # takes the group for an orphaned one, and sends SIGHUP to all of it, this
 # shell included, if a member is stopped (#742). Returns 0: callers are
 # cleanups and deadlines, under set -e.
 kill_tree() {
-  local child state t
+  local child state t give_up
   kill -STOP "$1" 2>/dev/null || return 0
   for ((t = 0; t < 250; t++)); do
     kill_tree_state "$1"
@@ -127,7 +128,8 @@ kill_tree() {
   esac
   for child in $(pgrep -P "$1" 2>/dev/null || true); do
     kill_tree "$child"
-    for ((t = 0; t < 250; t++)); do
+    give_up=$((SECONDS + 3))
+    while ((SECONDS < give_up)); do
       kill_tree_state "$child"
       case "$state" in
         gone | Z* | unreadable) break ;;

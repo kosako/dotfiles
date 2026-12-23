@@ -151,7 +151,7 @@ CI の yq・age・chezmoi・codex の取得は、`curl -fsSL --retry 3 --retry-a
 runner 自体が GitHub との通信を失う障害は、この再試行の対象外とする。
 
 macOS の `bash32 (doctor-2)` で runner の喪失が 14 回続いた件は、GitHub の側の障害ではなく、`kill_tree` が原因と見ている(#742)。
-親を子より先に止めると、終了の途中の子が launchd に引き取られる。launchd と同じ session では、macOS が process group を
+子に SIGKILL を送った後、子が終わる前に親が終わると、その子は launchd に引き取られる。launchd と同じ session では、macOS が process group を
 孤立したものと数え、止まった process がいると group の全員に SIGHUP を送る。手元の launchd の job で 690 回ずつ試すと、
 SIGHUP は直す前が 20 回、直した後は 0 回だった。runner の喪失そのものは再現していない。
 
