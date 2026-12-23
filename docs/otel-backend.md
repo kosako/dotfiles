@@ -274,16 +274,29 @@ agent が tool の event に入れる中身は、Loki と保管に入る前に C
 
 | agent | event | attribute | 中身 |
 | --- | --- | --- | --- |
-| Claude Code | どれでも(今は `tool_result` と `tool_decision`) | `tool_input` | tool の入力。Bash の command、Write の file の中身、Edit の前後の文字列、WebFetch の URL など(値ごとに 512 文字で切られている) |
+| Claude Code | どれでも(今は `tool_result` と `tool_decision`) | `tool_input` | tool の入力。Bash の command、Write の file の中身、Edit の前後の文字列、WebFetch の URL など(512 文字を超える値は、先頭の 128 文字に切られている) |
 | Claude Code | どれでも | `tool_parameters` | Bash の command 全体(切り詰めない)と説明の文、MCP の server と tool の名前、skill の名前、subagent の種類 |
 | Claude Code | `tool_result` | `error` | 失敗の文。path や接続先の host を含むことがある。種類(`error_type`)は残す |
 | Codex | どれでも(今は `codex.tool_result`) | `arguments` | tool の引数。command、`apply_patch` の patch 全体、動いている process に送った入力(切り詰めない) |
 | Codex | `codex.tool_result` | `output` | tool の出力の抜粋。agent-tools の worker は 0 byte にしているので、今は切り詰めの印だけ |
 
-印を付けるもの。Claude Code の Bash の `tool_result` で、`tool_input` が `git commit`(`git -C <dir> commit` を含む)、
-`gh pr create`、`gh pr merge` を含むものに、`command.git_commit`・`command.gh_pr_create`・`command.gh_pr_merge`(true)
+印を付けるもの。Claude Code の Bash の `tool_result` で、`tool_input` か `tool_parameters` が `git commit`
+(`git -C <dir> commit` を含む)、`gh pr create`、`gh pr merge` を含むものに、`command.git_commit`・`command.gh_pr_create`・`command.gh_pr_merge`(true)
 を付ける。Loki では `command_git_commit` などの名前で見える。成否は問わずに付け、dashboard が成功したものを数える。
 判定の正規表現は、dashboard がそれまで `tool_input` に使っていたものと同じ。
+
+両方を見る理由(#741)。`tool_input` の 512 文字を超える値は、先頭の 128 文字に切られて届く。長い command の後ろにある
+`git commit` は、`tool_input` だけでは見つからない。`tool_parameters` の `full_command` には command の全文が入る。
+2026-12-23 に、Claude Code 2.1.355 が出した本物の event で確かめた(長さと一致だけを見た)。
+
+- 数えられていないのは、#741 の配備より前の、512 文字を超える command のうち、対象の文字列が先頭の 128 文字に入っていない
+  もの。#564 の配備より後の分は、中身を落としてあるので後から数え直せない。#564 より前の分は `tool_parameters` が残って
+  いるが、dashboard は切られた `tool_input` で数えるので、同じように漏れる。
+- この期間の commit と PR の数は実際より少なく、1 commit あたりの token などの比は大きく出る。漏れた割合は、command の
+  長さで日ごとに変わる。
+- 確かめ方は下の手順と同じ。直す前と後の設定で container を 2 つ動かし、長い command の後ろに `git commit`・`gh pr create`・
+  `gh pr merge` がある event を送った。印が付いたのは直した後だけで、Loki にも保管にも中身は残らなかった(2026-12-23)。
+- `tool_parameters` には command の説明の文も入る(`tool_input` と同じ)。説明にだけ `git commit` と書いた呼び出しも数える。
 
 決めたこと(2026-11-21):
 
@@ -458,7 +471,7 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
   の検査(loki・prometheus・tempo だけ)に合わないので使わない。Loki と Prometheus をまたぐ比(行あたりの token)は置かない。
 - 生産の数は log から数える(1 年分を見られる)。編集は成功した `Edit`・`Write`・`MultiEdit`・`NotebookEdit`。commit と PR は、
   Bash の成功した呼び出しのうち、Collector が `command_git_commit`・`command_gh_pr_create`・`command_gh_pr_merge` の印を
-  付けたもの(上の「tool の中身を落とす」。#564)。印より前の data は、`tool_input` に `git commit`・`gh pr create`・
+  付けたもの(上の「tool の中身を落とす」。#564・#741)。印より前の data は、`tool_input` に `git commit`・`gh pr create`・
   `gh pr merge` を含むもので数える(`OTEL_LOG_TOOL_DETAILS=1` で command が入る。[claude-settings](claude-settings.md) の
   「telemetry」)。すべての repo の分を数え、人が画面で merge したものは入らない。Codex は review と委譲の worker が中心なので、生産は `codex.conversation_starts` の数(run)で見る。
 - 変えた行と編集した file の言語は、Claude Code の metric(`claude_code_lines_of_code_count_total` と
