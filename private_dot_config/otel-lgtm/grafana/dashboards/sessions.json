@@ -443,34 +443,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "topk(50, sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])))",
-          "queryType": "instant"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range])) and on (conversation_id) topk(50, sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])))",
-          "queryType": "instant"
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" [$__range])) and on (conversation_id) topk(50, sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])))",
-          "queryType": "instant"
-        },
-        {
-          "refId": "D",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" [$__range])) and on (conversation_id) topk(50, sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])))",
+          "expr": "(label_replace(sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])), \"col\", \"token\", \"\", \"\") or label_replace(sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range])), \"col\", \"output\", \"\", \"\") or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" [$__range])), \"col\", \"responses\", \"\", \"\") or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" [$__range])), \"col\", \"tools\", \"\", \"\")) and on (conversation_id) topk(50, sum by (conversation_id) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range])))",
           "queryType": "instant"
         }
       ],
@@ -486,17 +459,29 @@
           "options": {}
         },
         {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "col",
+            "rowField": "conversation_id",
+            "valueField": "Value #A",
+            "emptyValue": "null"
+          }
+        },
+        {
           "id": "organize",
           "options": {
-            "excludeByName": {
-              "Time": true
+            "indexByName": {
+              "conversation_id\\col": 0,
+              "token": 1,
+              "output": 2,
+              "responses": 3,
+              "tools": 4
             },
             "renameByName": {
-              "conversation_id": "run",
-              "Value #A": "token (全部)",
-              "Value #B": "output",
-              "Value #C": "応答",
-              "Value #D": "tool の呼び出し"
+              "conversation_id\\col": "run",
+              "token": "token (全部)",
+              "responses": "応答",
+              "tools": "tool の呼び出し"
             }
           }
         },
