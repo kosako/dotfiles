@@ -77,7 +77,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [1d] offset -15h)) + sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [1d] offset -15h))",
+          "expr": "sum (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [1d] offset -15h))",
           "queryType": "range",
           "legendFormat": "Claude Code"
         },
@@ -87,7 +87,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap input_token_count [1d] offset -15h)) + sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [1d] offset -15h))",
+          "expr": "sum (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [1d] offset -15h))",
           "queryType": "range",
           "legendFormat": "Codex"
         }
@@ -152,7 +152,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (model) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap input_tokens [$__range])) + sum by (model) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_read_tokens [$__range])) + sum by (model) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap cache_creation_tokens [$__range])) + sum by (model) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | unwrap output_tokens [$__range]))",
+          "expr": "sum by (model) (sum_over_time({service_name=~\"claude-code.*\"} | event_name=\"api_request\" | label_format total=`{{add (int .input_tokens) (int .cache_read_tokens) (int .cache_creation_tokens) (int .output_tokens)}}` | unwrap total [$__range]))",
           "queryType": "instant"
         },
         {
@@ -161,7 +161,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (model) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap input_token_count [$__range])) + sum by (model) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | unwrap output_token_count [$__range]))",
+          "expr": "sum by (model) (sum_over_time({service_name=~\"codex.*\"} | event_name=\"codex.sse_event\" | event_kind=\"response.completed\" | label_format total=`{{add (int .input_token_count) (int .output_token_count)}}` | unwrap total [$__range]))",
           "queryType": "instant"
         }
       ],
