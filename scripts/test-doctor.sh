@@ -1542,7 +1542,7 @@ ob_zstd_magic='\050\265\057\375'
 printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/logs.jsonl.zst"
 cp "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml" "$ob_managed"
 # OB-1) a working backend -> every check ok, the login service a neutral
-#       item, and doctor ran exactly its four read-only commands (docker
+#       item, and doctor ran exactly its five read-only commands (docker
 #       inspect twice: the image and ports, then the environment).
 ob_healthy
 ob_expect "healthy -> ok for container, image, environment, ports, VM mounts and VM disk" -- \
@@ -1554,13 +1554,17 @@ ob_expect "healthy -> ok for container, image, environment, ports, VM mounts and
     "otel backend environment not checked" "environment differs" \
     "publishes no port" "host shares are not the two" "VM disk not checked" \
     "archive directory missing" "not private" "from before #527" "Lima override not"
-if [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "5" ]] \
-  && grep -q '^docker ps ' "$ob_state/calls" \
-  && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "2" ]] \
-  && grep -Fxq 'docker inspect --format {{range .Config.Env}}{{println .}}{{end}} otel-lgtm' "$ob_state/calls" \
-  && grep -Fxq 'colima ssh -- mount' "$ob_state/calls" \
-  && grep -Fxq 'colima ssh -- df -Pk /var/lib/docker' "$ob_state/calls" \
-  && [[ ! -s "$ob_state/lsof-calls" ]]; then
+# ob_only_reads — the last run called exactly the five read-only commands.
+ob_only_reads() {
+  [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "5" ]] \
+    && grep -q '^docker ps ' "$ob_state/calls" \
+    && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "2" ]] \
+    && grep -Fxq 'docker inspect --format {{range .Config.Env}}{{println .}}{{end}} otel-lgtm' "$ob_state/calls" \
+    && grep -Fxq 'colima ssh -- mount' "$ob_state/calls" \
+    && grep -Fxq 'colima ssh -- df -Pk /var/lib/docker' "$ob_state/calls" \
+    && [[ ! -s "$ob_state/lsof-calls" ]]
+}
+if ob_only_reads; then
   ok "test passed: otel backend runtime check runs only docker ps, docker inspect (twice), colima ssh -- mount and colima ssh -- df (no lsof without a Lima instance)"
 else
   cat "$ob_state/calls" "$ob_state/lsof-calls" >&2
@@ -1832,7 +1836,7 @@ for ob_bad_share in "lima-3 on /Users/someone type virtiofs (rw,relatime" "lima-
   ob_healthy
   printf '%s\n' "$ob_bad_share" >> "$ob_state/mount-out"
   ob_expect "unreadable share line ($ob_bad_share) -> mounts not checked" -- \
-    "[warn] otel backend VM mounts not checked: 1 host share line(s) of the VM's mount table could not be read" \
+    "[warn] otel backend VM mounts not checked: 1 host share line(s) of the VM's mount table could not be read" "$ob_disk_ok" \
     ! "$ob_mounts_ok" "host shares are not the two"
 done
 # OB-11) colima ssh fails -> not checked, never the mounts ok line; the disk
@@ -1855,19 +1859,26 @@ for ob_case in "84 ok" "85 warn" "94 warn" "95 action" "100 action"; do
   ob_df 1572864 "${ob_case% *}"
   ob_disk_said="otel backend: the VM's docker disk is ${ob_case% *}% full (1.5 GiB free)"
   case "${ob_case#* }" in
-    ok) ob_expect "VM disk ${ob_case% *}% -> ok" -- "[ok] $ob_disk_said" ! "docker image prune" ;;
-    warn) ob_expect "VM disk ${ob_case% *}% -> warn" -- "~[warn] $ob_disk_said — " ! "[ok] $ob_disk_said" "docker image prune" ;;
-    action) ob_expect "VM disk ${ob_case% *}% -> action" -- "~[warn] $ob_disk_said — once it is full " "        \$ docker system df   # what takes the room" "        \$ docker image prune   # removes untagged, unused images; asks first" ! "[ok] $ob_disk_said" ;;
+    ok) ob_expect "VM disk ${ob_case% *}% -> ok" -- "[ok] $ob_disk_said" ! "image prune" ;;
+    warn) ob_expect "VM disk ${ob_case% *}% -> warn" -- "~[warn] $ob_disk_said — " ! "[ok] $ob_disk_said" "image prune" ;;
+    action) ob_expect "VM disk ${ob_case% *}% -> action" -- "~[warn] $ob_disk_said — once it is full " "        \$ docker --context colima system df   # what takes the room" "        \$ docker --context colima image prune   # removes untagged, unused images; asks first" ! "[ok] $ob_disk_said" ;;
   esac
+  if ! ob_only_reads; then
+    cat "$ob_state/calls" >&2
+    fail "test failed: at ${ob_case% *}% doctor must still run its five read-only commands and nothing else"
+    status=1
+  fi
 done
-# OB-11c) df failing, or an answer that is not a header and one line -> not
-#         checked, never ok.
+# OB-11c) df failing, or an answer that is not the 1024-block header and one
+#         line -> not checked, never ok.
 ob_healthy
 printf '1' > "$ob_state/df-rc"
 ob_expect "df in the VM fails -> VM disk not checked" -- \
   "[warn] otel backend VM disk not checked: colima ssh gave no usable answer (exit 1)" "$ob_mounts_ok" ! "docker disk is "
 for ob_df_bad in "" "Filesystem     1024-blocks     Used Available Capacity Mounted on" \
   "/dev/vdb1 30785444 14312132 14884168 50% /var/lib/docker" \
+  $'Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/vdb1 61570888 28624264 29768336 50% /var/lib/docker' \
+  $'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb1 30785444 14312132\n14884168 50% /var/lib/docker' \
   $'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb1 30785444 14312132 - 50% /var/lib/docker' \
   $'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 1 1 1 9% /\n/dev/vdb1 30785444 14312132 14884168 50% /var/lib/docker'; do
   ob_healthy
@@ -1912,7 +1923,7 @@ fi
 ob_healthy
 doctor_expect "otel backend without colima on PATH -> the mount check is an item" ob_doctor "$ob_dockeronly:$ob_tools:$ob_sysbin" personal -- \
   "$ob_running" "$ob_image_ok" "$ob_ports_ok" \
-  "[info] - otel backend VM mounts not checked: colima not on PATH (docker reaches a daemon that is not Colima's, or the catalog is not installed)" \
+  "[info] - otel backend VM mounts and disk not checked: colima not on PATH (docker reaches a daemon that is not Colima's, or the catalog is not installed)" \
   ! "$ob_mounts_ok"
 # OB-15) the archive directory on the host: missing -> action naming mkdir
 #        then chmod 700; not private -> action naming chmod 700; empty ->
