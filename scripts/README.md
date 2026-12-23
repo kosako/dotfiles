@@ -12,6 +12,7 @@ Git remote mutation は行わない。
 
 `test-*.sh` の節は、1 つの test につき 3 行までにする。書くのは、何を守る test か、要る tool と環境変数、part の分け方だけ。
 case の中身、そうする理由、test では分からないことは、その test の comment に書く。ここへは書き写さない(#736)。
+awk・sed・tar・pgrep・shasum のような OS の基本の tool は、要る tool に挙げない。
 
 ## 終了コード方針
 
@@ -530,12 +531,12 @@ chezmoi・yq が要る。Colima とは通信しない。
 
 CI の runner を login 時に起こす launchd の plist と wrapper を守る。
 wrapper は、VM の守りと DNS を確かめられないと runner を起こさず、途中で止めても process を残さない。
-chezmoi・yq・python3・perl が要る。launchd にも Colima にも触れない。
+chezmoi・yq・python3・perl が要る。plutil があれば plist の構文も見る。launchd にも Colima にも触れない。
 
 ## test-private-backup-auto.sh
 
 自動 backup の plist(launchd)と wrapper が personal だけに入り、期限が来たときだけ、手元の main の script で取ることを守る。
-不完全な backup を完全と記録しないことも守る。実 home と launchd には触れない。
+不完全な backup を完全と記録しないことも守る。実 home と launchd には触れない。plutil があれば plist の構文も見る。
 chezmoi・yq・python3・git が要る。age か age-keygen が無いと、本物の archive を作る case を手元では skip し、CI(`CI=true`)では fail にする。
 
 ## test-dev-tunnel.sh
@@ -551,7 +552,7 @@ chezmoi・yq・jq が要る。
 ## test-git-hook-gates.sh
 
 commit の gate が、agent-tools の配備が揃ったときだけ有効になり、配備か capability が無くなれば外れることを守る。
-有効な間は、gate の失敗が実際の commit を止めることも、使い捨ての home で見る。chezmoi・yq・git が要る。
+有効な間は、gate の失敗が実際の commit を止めることも、使い捨ての home で見る。chezmoi・yq・jq・git が要る。
 
 ## test-ssh.sh
 
