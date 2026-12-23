@@ -209,8 +209,9 @@ run_ok "validates all profiles" "$fixture/scripts/validate-policy.sh" --all
 run_ok_contains "lists profiles" "work" "$fixture/scripts/validate-policy.sh" --list-profiles
 
 # #329: validate-policy holds its lists in variables, so a run writes no temp
-# file that a Ctrl-C could leave behind (bash 3.2 runs no EXIT trap then).
-# A normal run used to clean its files up, so an empty TMPDIR alone proves
+# file that an interrupt could leave behind: a second signal landing while an
+# EXIT trap removes the files ends that cleanup half-way (#358). A normal
+# run used to clean its files up, so an empty TMPDIR alone proves
 # nothing: a PATH-front mktemp leaves a marker and fails, and TMPDIR (an
 # empty fixture dir) must stay empty too.
 mkdir "$fixture/tmpdir" "$fixture/no-mktemp"
@@ -1211,6 +1212,9 @@ done
 # is deliberately not modeled (the committed work profile runs report for
 # company-npm reasons and must keep validating). enforce must also pass for
 # every kind: flip all profiles to enforce and assert --all still validates.
+# This case and the ones below named "for every environmentKind" run only the
+# defined profiles (personal and work), so they do not see a value or a
+# capability added to the client, agent or sandbox row alone.
 make_fixture
 set_capability_all "$fixture" npmHardeningMode enforce
 run_ok \

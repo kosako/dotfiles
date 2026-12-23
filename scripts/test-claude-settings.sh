@@ -382,7 +382,9 @@ fi
 #     inside the prefix stays literal — read from Claude Code 2.1.293 (#334),
 #     and the reason a rule may not mix the two (4e).
 #     This pins the rule TEXT against that reading; it does not prove the
-#     harness — the matchers stay steering.
+#     harness — the matchers stay steering. A commit message with a
+#     rule's word on its own ("add clean support") may ask too; no case pins
+#     that.
 # claude_rule_regex BODY — sets claude_rule_re to the anchored regex of a
 # wildcard Bash rule body (inside Bash(...)). A body with a regex-special
 # character other than `*`, `.`, `+` and `$` returns 2 instead of being

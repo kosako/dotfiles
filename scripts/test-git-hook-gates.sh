@@ -451,7 +451,7 @@ EOF
   fi
 
   # prepare-commit-msg is not skipped by --no-verify, so the git-identity gate
-  # the dispatcher runs there still stops the commit (agent-tools#449).
+  # the dispatcher runs there still stops the commit (agent-tools#449, #431).
   : > "$dispatcher_log"
   if output="$(FAKE_IDENTITY_EXIT=1 run_git "$repo" commit --no-verify --allow-empty -m test 2>&1)"; then
     fail "test failed: --no-verify commit succeeded although the git-identity verdict in prepare-commit-msg failed"

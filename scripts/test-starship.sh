@@ -294,7 +294,8 @@ for module in git_ctx_personal git_ctx_other git_ctx_none; do
       [[ -z "$env_kv" ]] || env_args+=("$env_kv")
     done < <(context_env "$context")
     # Starship feeds the script to the configured shell's stdin. Keep the
-    # script itself out of any generated shell command string.
+    # script itself out of any generated shell command string. starship
+    # itself is never run, so the prompt it draws is not tested here.
     if (cd "$fixture/$context" && run_isolated env ${env_args[@]+"${env_args[@]}"} "${shell_args[@]}" < "$fixture/$module.when"); then
       actual=0
     else

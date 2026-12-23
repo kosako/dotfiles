@@ -181,9 +181,10 @@ else
   printf '%s\n' "$pf_out" >&2
   miss "preflight must exit 0 with an existing global gitignore"
 fi
-# The managed path itself and an alias of the same file must not redirect.
-# The exact path is already named by the apply-impact report; pin the entire
-# config-status line to prove that it does not disclose the setting again.
+# The managed path itself and an alias of the same file must not redirect
+# (#392). The exact path is already named by the apply-impact report; pin
+# the entire config-status line to prove that it does not disclose the
+# setting again.
 ln -s "$gi_home/.config/git/ignore" "$gi_home/canary-managed-alias-392"
 for gi_same in "$gi_home/.config/git/ignore" "$gi_home/canary-managed-alias-392"; do
   printf '[core]\n\texcludesFile = %s\n' "$gi_same" > "$gi_home/.gitconfig"
@@ -485,7 +486,8 @@ else
   printf '%s\n' "$pf_out" >&2
   miss "git hook gates: a deploy without the identity gate must not be reported as complete"
 fi
-#     A searchable directory must not count as an executable deploy script.
+#     A searchable directory must not count as an executable deploy script
+#     (#392).
 mkdir "$pf_hg_deploy/personal-git-identity-gate"
 pf_rc=0
 pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?

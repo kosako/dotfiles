@@ -280,8 +280,8 @@ else
   miss "_agent_launch_allowed judges absolute directories physically and refuses a relative one (got: $probe_out)"
 fi
 
-# 9. Claude fresh-session baseline. Assertions inspect actual stub argv and
-# exit status; the real CLI is never run.
+# 9. Claude fresh-session baseline (#539). Assertions inspect actual stub
+# argv and exit status; the real CLI is never run.
 baseline_file="$h/.config/dotfiles/claude-launch-baseline"
 printf 'opus[1m]\nxhigh\n' > "$baseline_file"
 expect_claude_args() {

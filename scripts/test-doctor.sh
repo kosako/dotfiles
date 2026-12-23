@@ -118,9 +118,10 @@ fixture_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-test.XXXXXX")"
 # into a fresh HOME's cache, npm writes logs there). A PATH-front dir of stubs
 # that record the call and exit 1 keeps every run hermetic: the tools are
 # present on PATH but fail when run (the catalog and npm hardening then only
-# warn). op is among them although doctor only looks for it on PATH (#662):
-# the 1Password section reads it as found, and the check after the last part
-# fails the suite if any run reached it. Sections that
+# warn). op and gh are among them although doctor only looks for them on
+# PATH. The 1Password section reads op as found (#662), and the check after
+# the last part fails the suite if any run reached it. The gh stub keeps the
+# host's gh, or the lack of one, from changing a report (#492). Sections that
 # need a specific answer put their own fake in front of these, as before
 # (#306, #458).
 # Kept outside the fixture HOME so no section's cleanup removes it.
@@ -275,8 +276,9 @@ fi
 # in front counts the run's yq processes: doctor's lookups read the policy
 # memo loaded after its policy gate (#695). 33 in #695, its own reads of
 # the catalogs and the CLI versions and its validate-policy child
-# included; without the memo, about 190. The bound holds on a yq the
-# batches run on (yq_batch_ready in test-lib.sh).
+# included; without the memo, about 190. The room up to the bound is for
+# branches of doctor that depend on the host's tools. The bound holds on a yq
+# the batches run on (yq_batch_ready in test-lib.sh).
 write_count_yq "$host_stub_dir/count-yq"
 : > "$host_stub_dir/yq-calls"
 if ! output="$(PATH="$host_stub_dir/count-yq:$PATH" YQ_CALLS="$host_stub_dir/yq-calls" HOME="$fixture_home" \
@@ -3492,6 +3494,8 @@ gh_secret_floor_declared='[ok] secret floor declared: managed ~/.claude/settings
 #    HOME has no agent-tools deployment, so the hook body is absent -> the
 #    body-absent warn (fail-open no-op), and doctor stays exit 0 (report-only).
 #    Check all so the section can't silently drop one (dead-capability guard).
+#    "secret floor active" is the wording before #392 and must not come back:
+#    doctor reports what the managed file declares, not the live settings.
 if gh_out="$(HOME="$fixture_home" "$gh_root/scripts/doctor.sh" personal 2>&1)"; then
   if grep -Fq "denies the github MCP server" <<< "$gh_out" \
     && grep -Fq "hook registered in managed settings.json but the body is absent" <<< "$gh_out" \
@@ -6297,8 +6301,9 @@ hg_setup 1 "${hg_all[@]}"
 chmod 644 "$hg_deploy/personal-public-safety-gate"
 hg_expect "wired + a non-executable gate -> BLOCKED warning" -- \
   "$hg_wired_incomplete" ! "$hg_complete"
-# HG-3b) a searchable directory is not a deployed script, even with -x;
-#        core.hooksPath in its absolute form is the managed directory too.
+# HG-3b) a searchable directory is not a deployed script, even with -x
+#        (before #392 doctor counted one as deployed); core.hooksPath in its
+#        absolute form is the managed directory too.
 hg_setup 1 "${hg_all[@]}"
 rm -f "$hg_deploy/personal-public-safety-gate"
 mkdir "$hg_deploy/personal-public-safety-gate"

@@ -13,7 +13,8 @@ trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/scripts"
 
 # Exercise the actual CI commands: multiple operands to shell -n parse only
-# the first file, and a valid final file must not hide an earlier failure.
+# the first file, and a valid final file must not hide an earlier failure
+# (#211).
 # The bash32 job keeps its own copy of the bash check (the only place the
 # 3.2 parser reads every script), so it is pinned the same way.
 workflow="$DOTFILES_ROOT/.github/workflows/validate.yml"

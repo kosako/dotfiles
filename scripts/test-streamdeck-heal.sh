@@ -159,6 +159,9 @@ d="$(fixture badrecord)"; tool_in "$d" "$(printf '%s' "$want" | tr 'a-f' 'A-F')"
 check_state "a record that is not one lowercase sha256 is broken" "$d" "$want" broken
 d="$(fixture shortrecord)"; tool_in "$d" "${want:0:63}"
 check_state "a record one digit short is broken" "$d" "$want" broken
+# Counting characters instead of bytes (no LC_ALL=C in
+# streamdeck_heal_tool_state) fails none of these cases: a record with a
+# multibyte character is no sha256, so it is broken either way.
 d="$(fixture tworecords)"; tool_in "$d" "$want"; printf '%s\n' "$other" >> "$d/tool.source-sha256"
 check_state "a record with a second line after the sha256 is broken, not current" "$d" "$want" broken
 d="$(fixture trailing)"; tool_in "$d" "$want"; printf '%sx' "$want" > "$d/tool.source-sha256"
@@ -475,6 +478,13 @@ else
 fi
 
 section "wrapper (fixture HOME, fake tool, osascript and sleep)"
+# Some of the wrapper's checks are backed up by another one, so dropping one
+# of these alone fails no case here (each was dropped and run for #736):
+#   - stopping when the attempt cannot be recorded: the check on the history
+#     file refuses first
+#   - the log's size against the saved offset: the head checksum differs too
+#   - the inode after the reads, in take and after the checksums (even both):
+#     the checksum of the bytes before the offset, read again, differs too
 whome="$tmp/whome"
 wfake="$tmp/wfake"
 wstate="$tmp/wstate"
