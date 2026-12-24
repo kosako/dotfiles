@@ -266,18 +266,26 @@ if [[ "$npmrc_secret_lines" -gt 0 ]]; then
 fi
 
 section "Git"
+# Set when git cannot read its own configuration: this section and the ones
+# below that ask about it then say "not checked", never "not set" (#767).
+git_config_unread=0
 if command -v git >/dev/null 2>&1; then
   ok "git: $(display_safe "$(git --version 2>/dev/null)")"
-  use_config_only="$(git config --global --get user.useConfigOnly 2>/dev/null || true)"
-  credentials_in_url="$(git config --global --get transfer.credentialsInUrl 2>/dev/null || true)"
+  if ! git_config_readable; then
+    git_config_unread=1
+    action "git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail, and user.useConfigOnly, transfer.credentialsInUrl, the credential helper and core.hooksPath are not checked" \
+      "\$ git -C / config --list > /dev/null   # names the file, and the line when it is a syntax error"
+  fi
+  use_config_only="$(git_config_outside_repo --get user.useConfigOnly 2>/dev/null || true)"
+  credentials_in_url="$(git_config_outside_repo --get transfer.credentialsInUrl 2>/dev/null || true)"
   if [[ "$use_config_only" == "true" ]]; then
     ok "user.useConfigOnly=true"
-  else
+  elif [[ "$git_config_unread" -eq 0 ]]; then
     warn "user.useConfigOnly is not true"
   fi
   if [[ "$credentials_in_url" == "die" ]]; then
     ok "transfer.credentialsInUrl=die"
-  else
+  elif [[ "$git_config_unread" -eq 0 ]]; then
     warn "transfer.credentialsInUrl is not die"
   fi
   # enableGitSigning gates the managed SSH-signing mechanism
@@ -439,13 +447,15 @@ if command -v git >/dev/null 2>&1; then
           [[ "$gh_cred_count" -gt 0 ]] || gh_cred_first="$gh_cred_value"
           gh_cred_count=$((gh_cred_count + 1))
         fi
-      done < <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C / config --includes --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null || true)
+      done < <(git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null || true)
       # The managed line is `!<gh path> auth git-credential`, rendered with the
       # gh found at apply time: a gh moved or removed since then leaves git
       # running a command that is not there.
       gh_cred_bin="${gh_cred_managed#!}"
       gh_cred_bin="${gh_cred_bin% auth git-credential}"
-      if [[ "$gh_cred_valueless" -eq 1 ]]; then
+      if [[ "$git_config_unread" -eq 1 ]]; then
+        warn "GitHub HTTPS credential helper not checked: git cannot read its configuration (see the Git action)"
+      elif [[ "$gh_cred_valueless" -eq 1 ]]; then
         warn "GitHub HTTPS credential helper broken: a global credential helper entry for github.com (or a URL under it) has no value (\`helper\` without \`=\`), and git stops its credential lookup there with an error"
       elif [[ "$gh_cred_unmatched" -eq 1 ]]; then
         warn "GitHub HTTPS credential helper not confirmed: a global credential section whose URL may cover github.com (a path, a user, the default port, no host or a wildcard) also sets a helper, which doctor does not match (value not shown)"
@@ -633,12 +643,12 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ "$hook_gates_all_shims_ok" -eq 1 ]]; then
       ok "shims present, executable and managed (each execs the dispatcher): all $hook_gates_present declared stages in $hook_gates_dir/hooks"
     fi
-    if command -v git >/dev/null 2>&1; then
-      # --includes is load-bearing: the value lives in the INCLUDED
-      # hooks.gitconfig, and `git config --global --get` skips includes by
-      # default when a scope file is given — without the flag a correctly
-      # wired machine misreports as unwired (found in the #196 live smoke).
-      hook_gates_path="$(git config --global --includes --get core.hooksPath 2>/dev/null || true)"
+    if [[ "$git_config_unread" -eq 1 ]]; then
+      warn "global core.hooksPath not checked: git cannot read its configuration (see the Git action)"
+      hook_gates_wired=0
+    elif command -v git >/dev/null 2>&1; then
+      # The value lives in the INCLUDED hooks.gitconfig (#196).
+      hook_gates_path="$(git_config_outside_repo --get core.hooksPath 2>/dev/null || true)"
       # shellcheck disable=SC2088 # the first pattern is the literal value stored in gitconfig (git expands the tilde, not the shell)
       case "$hook_gates_path" in
         "~/.config/git-hook-gates/hooks" | "$hook_gates_dir/hooks")
@@ -727,8 +737,7 @@ else
     [[ -e "$hook_gates_dir/hooks/$hook_stage" ]] && hook_gates_lingering=1
   done
   if command -v git >/dev/null 2>&1; then
-    # --includes for the same reason as the enabled branch above.
-    hook_gates_path="$(git config --global --includes --get core.hooksPath 2>/dev/null || true)"
+    hook_gates_path="$(git_config_outside_repo --get core.hooksPath 2>/dev/null || true)"
     # shellcheck disable=SC2088 # literal gitconfig value comparison, as above
     case "$hook_gates_path" in
       "~/.config/git-hook-gates/hooks" | "$hook_gates_dir/hooks") hook_gates_lingering=1 ;;
@@ -746,11 +755,13 @@ else
     if [[ -n "$hook_gates_leftovers" ]]; then
       action "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present), left by another profile — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT remove it (#201); remove it by hand" \
         "\$ rm -i$hook_gates_leftovers" \
-        "\$ git config --global --includes --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
+        "\$ git -C / config --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
     else
       action "enableGitHookGates=false but global core.hooksPath still points at the managed shim directory, set outside the managed include — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT change it (#201)" \
-        "\$ git config --global --includes --show-origin --get core.hooksPath   # find where it is set, then remove that line"
+        "\$ git -C / config --show-origin --get core.hooksPath   # find where it is set, then remove that line"
     fi
+  elif [[ "$git_config_unread" -eq 1 ]] || ! absence_confirmed "$hook_gates_dir/hooks/pre-commit"; then
+    warn "enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read its configuration (see the Git action), or $hook_gates_dir/hooks cannot be entered"
   else
     ok "git hook gates not wired (enableGitHookGates=false)"
   fi
@@ -858,7 +869,7 @@ for context in personal work client sandbox agent; do
   elif [[ -d "$project_root" ]]; then
     if [[ "$identity_reset_present" -eq 1 || "$context" == "personal" ]]; then
       action "project root exists but identity file missing: $identity_file" \
-        "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) — commits under $project_root are refused until then"
+        "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) — commits under $project_root are refused until then, except in a repo whose own config sets both"
     else
       action "project root exists but identity file missing: $identity_file (and the identity reset is missing too: a repo under $project_root whose remote matches the personal patterns inherits the personal identity instead of being refused; other repos are still refused)" \
         "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) and apply the identity reset (see above)"
@@ -932,6 +943,12 @@ else
 fi
 
 section "npm hardening"
+# Without these every npm call below writes a debug log to ~/.npm/_logs, and
+# one report pushes out the ten logs npm keeps; the last one asks the registry
+# for a newer npm now and then (#767). The directory has to go with the
+# number: at 0, npm still cleans up, and deletes every log it finds there.
+# For the whole report, the software catalog's npm included.
+export npm_config_logs_max=0 npm_config_logs_dir=/dev/null npm_config_update_notifier=false
 ok "npmHardeningMode=$npm_mode"
 if [[ "$npm_mode" == "off" ]]; then
   ok "npm hardening intentionally unmanaged"
@@ -1096,20 +1113,24 @@ corepack_mode="$(capability_value "$profile" corepackMode)"
 ok "corepackMode=$corepack_mode"
 if [[ "$corepack_mode" == "off" ]]; then
   ok "corepack intentionally unmanaged"
-elif ! command -v corepack >/dev/null 2>&1; then
+elif ! corepack_version="$(corepack --version 2>/dev/null)" || [[ -z "$corepack_version" ]]; then
+  # A mise shim on PATH that finds no corepack in the active Node is the same
+  # as none (#767), as for npm above.
+  corepack_absent="not on PATH"
+  ! command -v corepack >/dev/null 2>&1 || corepack_absent="on PATH but not runnable (shim without a runtime?)"
   # Node 25 ships without corepack (#500): there, report mode has nothing to
   # report, while enable mode still needs it for the pnpm / yarn shims.
   if corepack_node_major="$(node_without_corepack)"; then
     if [[ "$corepack_mode" == "enable" ]]; then
-      warn "corepackMode=enable but corepack not found: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually"
+      warn "corepackMode=enable but corepack $corepack_absent: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually"
     else
-      ok "corepack not on PATH: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it"
+      ok "corepack $corepack_absent: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it"
     fi
   else
-    warn "corepack not found"
+    warn "corepack $corepack_absent"
   fi
 else
-  ok "corepack: $(display_safe "$(corepack --version 2>/dev/null || true)")"
+  ok "corepack: $(display_safe "$corepack_version")"
   if [[ "$corepack_mode" == "enable" ]]; then
     for pm in pnpm yarn; do
       pm_path="$(command -v "$pm" 2>/dev/null || true)"
@@ -1121,82 +1142,6 @@ else
     done
   fi
 fi
-
-section "software catalog (report-only)"
-# Drift between packages.yaml and what is actually installed. report_catalog_drift
-# is report-only (always returns 0) and skips any missing package manager;
-# the only fail path in doctor stays the policy validation at the top.
-report_catalog_drift || true
-
-section "runtime and shell"
-# report_go_install_target — where `go install` puts binaries here. The
-# managed mise config leaves GOBIN unset (go.set_gobin = false) so the
-# software catalog's go_install tools land in ~/go/bin, the path the managed
-# statusLine and agent-tools usage reader run tacho from (#305). Anything
-# else (a GOBIN exported by a shell activated before the config was applied,
-# or GOBIN / GOPATH set elsewhere) means install-packages.sh installs where
-# those never look. Report-only.
-# fold_slashes PATH — print PATH with each run of `/` folded to one and a
-# trailing `/` dropped, so two spellings of one directory compare equal
-# without touching the filesystem. The replacement is a variable: bash 3.2
-# keeps the backslash of a literal `\/` in it.
-fold_slashes() {
-  local dir="$1" slash=/
-  while [[ "$dir" == *//* ]]; do
-    dir="${dir//\/\//$slash}"
-  done
-  printf '%s' "${dir%/}"
-}
-report_go_install_target() {
-  local target home_dir
-  home_dir="${HOME%/}"
-  # PATH first: it matters (go-installed tools by name) whether or not Go
-  # itself is here or answers.
-  case ":$PATH:" in
-    *":$home_dir/go/bin:"*) ;;
-    *) item "PATH here lacks ~/go/bin, so go-installed tools do not resolve by name (the managed ~/.zshenv appends it; open a new shell)" ;;
-  esac
-  if ! command -v go >/dev/null 2>&1; then
-    item "go not on PATH; go install target not checked"
-    return 0
-  fi
-  if ! target="$(go_bin_dir)"; then
-    warn "go install target could not be determined (go env failed or gave an unusable path); not checked against ~/go/bin"
-    return 0
-  fi
-  # go env returns GOBIN as spelled, so the same directory can come back with
-  # a trailing `/` or a doubled `//` (#329): compare the two with those
-  # folded away, or as the same directory (-ef), like the other sections.
-  if [[ "$(fold_slashes "$target")" == "$(fold_slashes "$home_dir/go/bin")" || "$target" -ef "$home_dir/go/bin" ]]; then
-    ok "go install target: ~/go/bin (catalog go_install tools land where the managed statusLine and usage reader run them)"
-  else
-    # An action, not a warn: it must reach --actions-only, and ahead of the
-    # usage reader's install-packages step (later section), because the
-    # installer judges "installed" by this same target and would skip a
-    # tool already sitting in the old one.
-    action "go install target is $(display_safe "$target"), not ~/go/bin — catalog go_install tools (e.g. tacho for the statusLine and the usage reader) land outside the managed path, and install-packages.sh judges them installed there" \
-      "$(chezmoi_apply_step "$home_dir/.config/mise/config.toml" "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
-      "\$ exec env -u GOBIN -u GOPATH zsh -l   # a new shell: an exported GOBIN / GOPATH is inherited otherwise (go.set_gobin only stops mise from setting it)" \
-      "# and do not set GOBIN / GOPATH elsewhere (e.g. ~/.zshrc.local); then re-run doctor"
-  fi
-}
-if [[ "$(capability_value "$profile" enableRuntimeManagement)" == "true" ]]; then
-  command_status mise || true
-  report_go_install_target
-else
-  ok "runtime management disabled for profile"
-fi
-# enableDirenv selects this check only (#401): the managed ~/.zshrc registers
-# the direnv hook wherever direnv is installed, whatever the capability says,
-# so the off branch must not read as "direnv is off".
-if [[ "$(capability_value "$profile" enableDirenv)" == "true" ]]; then
-  command_status direnv || true
-else
-  item "direnv check skipped for profile (enableDirenv=false selects the check only; the shell hook still loads an allowed .envrc wherever direnv is installed)"
-fi
-for command_name in zsh starship; do
-  command_status "$command_name" || true
-done
 
 # ---- bounded external-command probe ----
 # doctor asks a few external commands for an answer it wants but must not
@@ -1303,6 +1248,94 @@ bounded_probe() {
   probe_cleanup
   exec 3<&-
 }
+
+section "software catalog (report-only)"
+# Drift between packages.yaml and what is actually installed. report_catalog_drift
+# is report-only (always returns 0) and skips any missing package manager;
+# the only fail path in doctor stays the policy validation at the top.
+# brew fetches its API data when its copy is older than 7 days (41 MB, some
+# 20 seconds), and nothing else ended a brew that hangs: it gets a deadline of
+# its own here, and no answer in time is an INCOMPLETE inventory (#767).
+brew_deadline=60
+bounded_inventory() {
+  local probe_deadline="$brew_deadline"
+  bounded_probe "$@"
+  [[ -n "$probe_rc" ]] || return 124
+  printf '%s' "$probe_lines"
+  return "$probe_rc"
+}
+INVENTORY_RUNNER=bounded_inventory
+report_catalog_drift || true
+
+section "runtime and shell"
+# report_go_install_target — where `go install` puts binaries here. The
+# managed mise config leaves GOBIN unset (go.set_gobin = false) so the
+# software catalog's go_install tools land in ~/go/bin, the path the managed
+# statusLine and agent-tools usage reader run tacho from (#305). Anything
+# else (a GOBIN exported by a shell activated before the config was applied,
+# or GOBIN / GOPATH set elsewhere) means install-packages.sh installs where
+# those never look. Report-only.
+# fold_slashes PATH — print PATH with each run of `/` folded to one and a
+# trailing `/` dropped, so two spellings of one directory compare equal
+# without touching the filesystem. The replacement is a variable: bash 3.2
+# keeps the backslash of a literal `\/` in it.
+fold_slashes() {
+  local dir="$1" slash=/
+  while [[ "$dir" == *//* ]]; do
+    dir="${dir//\/\//$slash}"
+  done
+  printf '%s' "${dir%/}"
+}
+report_go_install_target() {
+  local target home_dir
+  home_dir="${HOME%/}"
+  # PATH first: it matters (go-installed tools by name) whether or not Go
+  # itself is here or answers.
+  case ":$PATH:" in
+    *":$home_dir/go/bin:"*) ;;
+    *) item "PATH here lacks ~/go/bin, so go-installed tools do not resolve by name (the managed ~/.zshenv appends it; open a new shell)" ;;
+  esac
+  if ! command -v go >/dev/null 2>&1; then
+    item "go not on PATH; go install target not checked"
+    return 0
+  fi
+  if ! target="$(go_bin_dir)"; then
+    warn "go install target could not be determined (go env failed or gave an unusable path); not checked against ~/go/bin"
+    return 0
+  fi
+  # go env returns GOBIN as spelled, so the same directory can come back with
+  # a trailing `/` or a doubled `//` (#329): compare the two with those
+  # folded away, or as the same directory (-ef), like the other sections.
+  if [[ "$(fold_slashes "$target")" == "$(fold_slashes "$home_dir/go/bin")" || "$target" -ef "$home_dir/go/bin" ]]; then
+    ok "go install target: ~/go/bin (catalog go_install tools land where the managed statusLine and usage reader run them)"
+  else
+    # An action, not a warn: it must reach --actions-only, and ahead of the
+    # usage reader's install-packages step (later section), because the
+    # installer judges "installed" by this same target and would skip a
+    # tool already sitting in the old one.
+    action "go install target is $(display_safe "$target"), not ~/go/bin — catalog go_install tools (e.g. tacho for the statusLine and the usage reader) land outside the managed path, and install-packages.sh judges them installed there" \
+      "$(chezmoi_apply_step "$home_dir/.config/mise/config.toml" "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
+      "\$ exec env -u GOBIN -u GOPATH zsh -l   # a new shell: an exported GOBIN / GOPATH is inherited otherwise (go.set_gobin only stops mise from setting it)" \
+      "# and do not set GOBIN / GOPATH elsewhere (e.g. ~/.zshrc.local); then re-run doctor"
+  fi
+}
+if [[ "$(capability_value "$profile" enableRuntimeManagement)" == "true" ]]; then
+  command_status mise || true
+  report_go_install_target
+else
+  ok "runtime management disabled for profile"
+fi
+# enableDirenv selects this check only (#401): the managed ~/.zshrc registers
+# the direnv hook wherever direnv is installed, whatever the capability says,
+# so the off branch must not read as "direnv is off".
+if [[ "$(capability_value "$profile" enableDirenv)" == "true" ]]; then
+  command_status direnv || true
+else
+  item "direnv check skipped for profile (enableDirenv=false selects the check only; the shell hook still loads an allowed .envrc wherever direnv is installed)"
+fi
+for command_name in zsh starship; do
+  command_status "$command_name" || true
+done
 
 # report_launchd_definition NAME LABEL PLIST — whether the job LABEL, whose
 # `launchctl print` output is in probe_text, was loaded from what PLIST says
@@ -1772,13 +1805,27 @@ section "managed-path orphans"
 # bootout (Codex review on PR #731). They still count as orphans. A launchd
 # module without such a section fails the LP case of test-doctor.sh (#765).
 orphan_count=0
+orphan_unread=0
 while IFS= read -r module; do
   [[ -z "$module" ]] && continue
   while IFS= read -r managed_path; do
     [[ -z "$managed_path" ]] && continue
     target="$HOME/$managed_path"
-    [[ -f "$target" ]] || continue
-    grep -q "Managed by chezmoi" "$target" 2>/dev/null || continue
+    if [[ ! -f "$target" ]]; then
+      if [[ ! -e "$target" && ! -L "$target" ]] && ! absence_confirmed "$target"; then
+        orphan_unread=$((orphan_unread + 1))
+        warn "whether $target exists cannot be told (a parent directory could not be entered), so it is not checked for the managed-by header"
+      fi
+      continue
+    fi
+    orphan_rc=0
+    grep -q "Managed by chezmoi" "$target" 2>/dev/null || orphan_rc=$?
+    if [[ "$orphan_rc" -gt 1 ]]; then
+      orphan_unread=$((orphan_unread + 1))
+      warn "could not read $target, so whether it carries the managed-by header is not checked"
+      continue
+    fi
+    [[ "$orphan_rc" -eq 0 ]] || continue
     if module_active_for_profile "$profile" "$module"; then
       item "managed and active: $target"
     elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
@@ -1791,7 +1838,7 @@ while IFS= read -r module; do
     fi
   done < <(module_paths "$module")
 done < <(known_modules)
-if [[ "$orphan_count" -eq 0 ]]; then
+if [[ "$orphan_count" -eq 0 && "$orphan_unread" -eq 0 ]]; then
   ok "no managed-path orphans"
 fi
 
@@ -1866,7 +1913,9 @@ else
 fi
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
+if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" && ! -r "$HOME/.npmrc" ]]; then
+  warn "$HOME/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked"
+elif [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
   # Credential lines are an action near the top, before every chezmoi apply.
   [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
   if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then

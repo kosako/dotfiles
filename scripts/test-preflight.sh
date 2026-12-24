@@ -685,6 +685,38 @@ else
   miss "values: a preflight warning must not show the value it is about"
 fi
 
+#     The same keys set only in ~/.config/git/config, next to a ~/.gitconfig
+#     without them: git reads both files, `git config --global --get` the
+#     first alone (#767).
+mv "$pf_cv_home/.gitconfig" "$pf_cv_home/.config/git-config.tmp"
+mkdir -p "$pf_cv_home/.config/git"
+mv "$pf_cv_home/.config/git-config.tmp" "$pf_cv_home/.config/git/config"
+printf '[alias]\n\tst = status\n' > "$pf_cv_home/.gitconfig"
+pf_rc=0
+pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && grep -Fxq "[warn] global user.name is set (value not shown)" <<< "$pf_out" \
+  && grep -Fxq "[warn] global user.email is set (value not shown)" <<< "$pf_out" \
+  && grep -Fq "[warn] global core.hooksPath is set to something else (value not shown)" <<< "$pf_out" \
+  && grep -Fq "[warn] core.excludesFile is set (value not shown; global or system config)" <<< "$pf_out"; then
+  pass "values: keys set only in ~/.config/git/config, next to a ~/.gitconfig, are reported"
+else
+  printf '%s\n' "$pf_out" >&2
+  miss "values: keys set only in ~/.config/git/config must be reported"
+fi
+#     A syntax error in either file fails every question, so nothing is
+#     "not set", and git's own message, which names the file, is not shown.
+printf '[core\n' > "$pf_cv_home/.gitconfig"
+pf_rc=0
+pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] \
+  && grep -Fxq "[warn] git cannot read its global or system configuration, so whether global user.name, user.email and core.hooksPath are set is not checked — git -C / config --list > /dev/null names the file" <<< "$pf_out" \
+  && ! grep -Eq "global user\.(name|email) (is|not) set|bad config" <<< "$pf_out"; then
+  pass "values: a configuration git cannot read is not checked, never not set"
+else
+  printf '%s\n' "$pf_out" >&2
+  miss "values: a configuration git cannot read must be reported as not checked"
+fi
+
 # 6. The only non-zero path: a failing policy validation aborts (a broken
 #    profiles.yaml in a repo copy — the mutation is fail-closed because the
 #    exit-1 assertion itself would fail on a no-op).

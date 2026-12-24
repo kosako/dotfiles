@@ -320,13 +320,15 @@ if module_active_for_profile "$profile" git-ignore; then
 elif [[ -e "$global_ignore" ]]; then
   item "exists: $global_ignore — not managed for profile $profile (left as-is)"
 fi
-if command -v git >/dev/null 2>&1; then
-  if git config --global --get user.name >/dev/null 2>&1; then
+if command -v git >/dev/null 2>&1 && ! git_config_readable; then
+  warn "git cannot read its global or system configuration, so whether global user.name, user.email and core.hooksPath are set is not checked — git -C / config --list > /dev/null names the file"
+elif command -v git >/dev/null 2>&1; then
+  if git_config_outside_repo --get user.name >/dev/null 2>&1; then
     warn "global user.name is set (value not shown)"
   else
     ok "global user.name not set"
   fi
-  if git config --global --get user.email >/dev/null 2>&1; then
+  if git_config_outside_repo --get user.email >/dev/null 2>&1; then
     warn "global user.email is set (value not shown)"
   else
     ok "global user.email not set"
@@ -397,11 +399,9 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     ok "agent-tools deploy complete: apply arms the commit gates (fail-closed on the normal git commit path)"
   fi
   if command -v git >/dev/null 2>&1; then
-    # --includes is load-bearing: the managed value lives in the INCLUDED
-    # hooks.gitconfig, and `git config --global --get` skips includes by
-    # default when a scope file is given — without the flag a correctly
-    # wired machine misreports (found in the #196 live smoke).
-    hook_gates_path="$(git config --global --includes --get core.hooksPath || true)"
+    # The managed value lives in the INCLUDED hooks.gitconfig (#196).
+    # A configuration git cannot read is warned about above (#767).
+    hook_gates_path="$(git_config_outside_repo --get core.hooksPath 2>/dev/null || true)"
     # shellcheck disable=SC2088 # literal gitconfig value comparison (git expands the tilde, not the shell)
     case "$hook_gates_path" in
       "")

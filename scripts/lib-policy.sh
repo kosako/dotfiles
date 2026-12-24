@@ -2666,12 +2666,14 @@ go_bin_dir() {
 # continue; the installer must not turn an unknown inventory into installs.
 # Capture the WHOLE list before matching: `probe | grep -q` can lose an
 # installed entry to SIGPIPE under pipefail (#143).
+# INVENTORY_RUNNER, when the caller sets it, is the function brew runs
+# through: doctor's puts a deadline on it (#767). The installer sets none.
 installed_inventory() {
   local source="$1" inventory dir query_status names name
   case "$source" in
-    brew_formula) brew list --formula -1 2>/dev/null ;;
-    brew_leaves) brew leaves 2>/dev/null ;;
-    brew_cask) brew list --cask -1 2>/dev/null ;;
+    brew_formula) ${INVENTORY_RUNNER:-} brew list --formula -1 2>/dev/null ;;
+    brew_leaves) ${INVENTORY_RUNNER:-} brew leaves 2>/dev/null ;;
+    brew_cask) ${INVENTORY_RUNNER:-} brew list --cask -1 2>/dev/null ;;
     npm_global)
       inventory="$(npm ls -g --depth=0 --json 2>/dev/null)" || {
         query_status=$?
@@ -3129,49 +3131,51 @@ git_default_excludes_file() {
   printf '%s/git/ignore\n' "$xdg"
 }
 
+# git_config_outside_repo ARG... — `git config ARG...` as git resolves the key
+# outside any repository (#767): the system file, $XDG_CONFIG_HOME/git/config
+# and ~/.gitconfig, with their includes. `--global --get` is not that: with a
+# ~/.gitconfig there it reads that file alone, so a key set only in
+# ~/.config/git/config would look unset. / is no repository, and the
+# variables that name one are dropped; so is GIT_CONFIG, which makes
+# `git config`, and no other git command, read the file it names instead.
+git_config_outside_repo() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes "$@"
+}
+
+# git_config_readable — whether git can read the files git_config_outside_repo
+# asks about. With a syntax error in one of them, or no permission to read
+# it, every question fails, also one about a key another file sets. Such a
+# failure is not "unset" (git config's exit 1): callers ask this first.
+git_config_readable() {
+  git_config_outside_repo --list >/dev/null 2>&1
+}
+
 # git_excludes_file_setting — classify core.excludesFile the way git resolves
-# it outside any repository (#248): the global scope (~/.gitconfig and
-# $XDG_CONFIG_HOME/git/config) wins over the system scope, and the system
-# scope is skipped when GIT_CONFIG_NOSYSTEM is true — git skips it then, but
-# `git config --system` itself still reads GIT_CONFIG_SYSTEM (measured on git
-# 2.50.1), so the skip is applied here. Prints exactly one line:
-#   unset         neither scope sets the key: git reads its default file
+# it outside any repository (#248). Prints exactly one line:
+#   unset         no file sets the key: git reads its default file
 #                 (git_default_excludes_file)
-#   empty         the winning scope sets it to "": git reads NO global
-#                 excludes file at all — the default is not used either
-#   path <PATH>   the winning scope sets it (~ expanded by --type=path)
-#   error         git could not read a scope's config (syntax error, a
-#                 value-less key, ...)
+#   empty         it is set to "": git reads NO global excludes file at all —
+#                 the default is not used either
+#   path <PATH>   it is set (~ expanded by --type=path)
+#   error         git could not read its config (syntax error, a value-less
+#                 key, ...)
 # Repository-local config is deliberately not consulted: it would make the
 # answer depend on the cwd, and a repo-local core.excludesFile is that repo's
 # own business, not the global state these checks report on.
 git_excludes_file_setting() {
-  local scope value rc
-  for scope in global system; do
-    if [[ "$scope" == system ]]; then
-      case "$(printf '%s' "${GIT_CONFIG_NOSYSTEM:-}" | tr '[:upper:]' '[:lower:]')" in
-        1|true|yes|on) continue ;;
-      esac
-    fi
-    rc=0
-    value="$(git config "--$scope" --includes --type=path --get core.excludesFile 2>/dev/null)" || rc=$?
-    case "$rc" in
-      0)
-        if [[ -z "$value" ]]; then
-          printf 'empty\n'
-        else
-          printf 'path %s\n' "$value"
-        fi
-        return 0
-        ;;
-      1) ;;  # not set in this scope: fall through to the next one
-      *)
-        printf 'error\n'
-        return 0
-        ;;
-    esac
-  done
-  printf 'unset\n'
+  local value rc=0
+  value="$(git_config_outside_repo --type=path --get core.excludesFile 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0)
+      if [[ -z "$value" ]]; then
+        printf 'empty\n'
+      else
+        printf 'path %s\n' "$value"
+      fi
+      ;;
+    1) printf 'unset\n' ;;
+    *) printf 'error\n' ;;
+  esac
 }
 
 # git_hook_gate_script_armable PATH — whether one agent-tools script meets

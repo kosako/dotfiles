@@ -108,6 +108,8 @@ node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
 ## doctor の検査
 
 - `npmHardeningMode` と npm version、主要 config 値を表示する。
+- `enforce` では、`~/.npmrc` に認証情報の行(`_auth`・`_authToken`・`_password`)があれば行数だけを出し、消す手順を示す。読めなければ、確かめていないと warn する(#767)。
+- npm は呼ぶたびに `~/.npm/_logs` に log を書くので、doctor の中では log と更新の確認を止める。`logs-max=0` だけだと、npm は log を書かずに既にある log をすべて消す。このため `logs-dir` も `/dev/null` にする(npm 11.20.0 で確認。#767)。
 - `enforce` の場合は、期待値(上記)と現在の `npm config get` の値を比較し、不一致を `[warn]` で報告する。
   apply 前は不一致になるのが正常。report-only で exit code は変えない。
 - 7 日の待ちは、上の 2 つの形のどちらかなら ok とする(#443)。今の形は `min-release-age` が `7` で `before` が未設定、かつ npm が 11.10 以上のとき(それより古い npm は知らない key をそのまま返すだけで、待ちは効かない)。`npm config get before` は、未設定のときも、npmrc の `before=null` や環境変数 `npm_config_before=null` で明示的に `null` にしたときも `null` を返す。このため doctor は `npm config list --long=false --json=false` も読む(どこかの source に `long=true` があると、npm は `before = null` を含む既定値まで並べ、`json=true` があると source ごとの行ではなく合成した config の JSON を出すので、両方を打ち消す)。これは source が設定した key だけを source ごとに `key = value` の行で出し、上の source に上書きされた値は `;` を付けて comment にする。`;` の無い `before = ` の行がどの source にも無いときだけ、`before` を未設定とみなす。この listing を読めないときは未設定と確かめられないので warn にする。古い形は `before` が現在から約 7 日前(±12h)の cutoff で、`min-release-age` が `null`(古い npm が key を削除した形)か `7` のとき(今の npm では、約 7 日前の `before` より上の source にある別の日数が待ちを決めるため)。それ以外は warn にする。日数が 7 でない、`before` を読めない、待ちを上書きし得る `before` がある(明示的な `null` を含む)、`before` が手書きの遠い未来の日付、などが当たる(`before` の有無だけを見ると、短い日数や遠い未来の日付も通ってしまう)。source の上下は比べないので、下の source の `before`(`null` を含む)が上の source の `min-release-age=7` に負けて待ちが効いている場合も warn になる。
