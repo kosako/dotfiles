@@ -2661,17 +2661,19 @@ backup_path_is_safe() {
 
 # chezmoi_data_profile JSON — the profile that `chezmoi data --format=json`
 # names, or nothing when it has no such key (or a null one). Non-zero when
-# JSON is not exactly one object, or the value is not a name: an empty string
-# or another type. yq writes the value as JSON and it is printed with its
-# escapes, so a name with a line break or a NUL is never the same as the name
-# without it, which a command substitution would make of it.
+# JSON is not exactly one object, names it twice, or the value is not a name:
+# an empty string, another type, or a string that JSON writes with an escape
+# (a line break, a NUL, a quote, a backslash). yq writes the value as JSON, so
+# the escapes are seen here; a command substitution would drop a trailing line
+# break and a NUL, and make another name of it.
 chezmoi_data_profile() {
   local answer
   [[ -n "$1" ]] || return 1
   answer="$(printf '%s\n' "$1" | yq eval-all -p json -o json -I 0 \
-    '[.] | select(length == 1) | .[0] | select(tag == "!!map") | .profile' 2>/dev/null)" || return 1
+    '[.] | select(length == 1) | .[0] | select(tag == "!!map") | select([keys | .[] | select(. == "profile")] | length < 2) | .profile' 2>/dev/null)" || return 1
   case "$answer" in
     null) ;;
+    *\\*) return 1 ;;
     \"?*\")
       answer="${answer#\"}"
       printf '%s\n' "${answer%\"}"

@@ -114,11 +114,13 @@ fi
 
 # 4d2. An answer that is not exactly one JSON object, or whose profile is no
 #      name -> fail closed, although one of its documents names a profile the
-#      gate allows (#764).
+#      gate allows, or it is that name with an escape in it (#764).
 for payload in $'{"profile":"personal"}\n[]' $'[]\n{"profile":"personal"}' $'{"profile":"personal"}\n{"profile":"personal"}' \
-  '[{"profile":"personal"}]' '"personal"' null '{"profile":["personal"]}' '{"profile":"personal\n"}' '{"profile":"null"}'; do
+  '{"profile":"personal","profile":null}' '{"profile":null,"profile":"personal"}' '[{"profile":"personal"}]' '"personal"' null \
+  '{"profile":["personal"]}' '{"profile":"personal\n"}' '{"profile":"personal\u0000"}' '{"profile":"\n"}' '{"profile":"a\nb"}' '{"profile":"a\\nb"}' \
+  '{"profile":"null"}'; do
   fake_chezmoi "$payload" 0
-  if with_fixture require_secrets_access; then
+  if with_fixture require_secrets_access || { [[ "$payload" != *'"null"'* ]] && with_fixture resolve_runtime_profile; }; then
     miss "gate must refuse an answer that is not one object with a name: $payload"
   else
     pass "gate refuses an answer that is not one object with a name: ${payload//$'\n'/ }"

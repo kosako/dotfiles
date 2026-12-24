@@ -9624,19 +9624,20 @@ for as_data in '{}' '{"profile":null}'; do
     ! "is not judged for profile" "the report ends here"
 done
 #     AS-d) a profile that could not be read is not "none", and ends the
-#           report too. So does an answer that names no profile or is not one
-#           object, a name policy does not have (it is not shown; a name with
-#           a line break or a NUL is not the name without it), and a home
-#           where chezmoi is not on PATH and whose config is there, or may be
-#           behind a directory nobody can search.
+#           report too. So does an answer that names no profile, names two,
+#           or is not one object (a name with a line break or a NUL is no
+#           name, not the name without it), a name policy does not have (it
+#           is not shown), and a home where chezmoi is not on PATH and whose
+#           config is there, or may be behind a directory nobody can search.
 as_ended "AS-d: a profile chezmoi data does not give is unread" work FAKE_DATA_RC=1 -- \
   "$(as_unread "chezmoi data failed")" "        \$ chezmoi status   # read the error, fix the config, then run doctor again"
 for as_data in '' null '[]' '"work"' '{"profile":""}' '{"profile":false}' '{"profile":["work"]}' \
-  $'{"profile":"work"}\n[]' $'{}\n[]' $'{"profile":"work"}\n{"profile":"work"}'; do
+  $'{"profile":"work"}\n[]' $'{}\n[]' $'{"profile":"work"}\n{"profile":"work"}' '{"profile":"work","profile":null}' \
+  '{"profile":null,"profile":"work"}' '{"profile":"work\n"}' '{"profile":"wo\u0000rk"}' '{"profile":"wo\\rk"}'; do
   as_ended "AS-d: an answer without a name (${as_data:-no output}) is unread" work "FAKE_DATA=$as_data" -- \
     "$(as_unread "chezmoi data gives no name for it")" "        set profile in the chezmoi config to the name of one, then run doctor again"
 done
-for as_data in '{"profile":"null"}' '{"profile":"no-such-profile"}' '{"profile":"work\n"}' '{"profile":"wo\u0000rk"}'; do
+for as_data in '{"profile":"null"}' '{"profile":"no-such-profile"}'; do
   as_ended "AS-d: a name policy does not have ($as_data) is unread and not shown" work "FAKE_DATA=$as_data" -- \
     "$(as_unread "the chezmoi config names one that .chezmoidata/profiles.yaml does not have")" ! "no-such-profile"
 done

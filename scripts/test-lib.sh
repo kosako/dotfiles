@@ -17,6 +17,11 @@
 # helpers edit the YAML structurally via yq and fail closed when the target
 # does not exist.
 
+# A test gives doctor a HOME of its own. chezmoi and doctor look for the config
+# in XDG_CONFIG_HOME first, so an exported one would lead them to this Mac's
+# (#764). A case about XDG_CONFIG_HOME sets it for its own command.
+unset XDG_CONFIG_HOME
+
 # set_capability_all ROOT CAP VALUE
 # Set CAP to VALUE for every profile in ROOT/.chezmoidata/profiles.yaml.
 # All-profiles on purpose: the flip sites want fixtures independent of any
