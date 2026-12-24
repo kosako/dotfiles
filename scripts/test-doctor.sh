@@ -2290,7 +2290,7 @@ cv_running="[ok] CI runner VM: profile ci is running"
 cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
 cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
 cv_dns_ok="[ok] CI runner VM: the VM resolves github.com"
-cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply -P $(printf '%q' "$cv_managed") $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
+cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed") && chezmoi apply -P $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
 cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
 # cv_calls_are LINE... — the call log holds exactly these lines, in order.
 cv_calls_are() {
@@ -5903,7 +5903,7 @@ if oc_out="$(HOME="$fixture_home" PATH="$oc_fakebin:$PATH" "$SCRIPT_DIR/doctor.s
     && grep -Fxq -- "        \$ chezmoi apply -P $(printf '%q' "$oc_floor")" <<< "$oc_out" \
     && grep -Fxq "[info] - opencode credential store present: $oc_auth (existence only; contents never read)" <<< "$oc_out" \
     && ! grep -Fq "$oc_canary_provider" <<< "$oc_out" && ! grep -Fq "$oc_canary_key" <<< "$oc_out"; then
-    ok "test passed: OpenCode floor missing on personal is an action with the apply step for the directory and the file; credential store reported by existence only (canaries absent)"
+    ok "test passed: OpenCode floor missing on personal is an action with the apply step; credential store reported by existence only (canaries absent)"
   else
     printf '%s\n' "$oc_out" >&2
     fail "test failed: OpenCode section (personal, floor missing) did not report as expected or leaked a canary"
@@ -5991,8 +5991,9 @@ cx_unflagged() {
   fi
 }
 #     CX-a) committed personal (review=xhigh, worker=high), files missing ->
-#           one action per file naming the apply target.
-rm -f "$cx_review" "$cx_worker"
+#           one action per file naming the apply target. The directory goes
+#           too: the parts before this one leave it in a run of the whole.
+rm -rf "${cx_review%/*}"
 if cx_out="$(cx_run "$cx_root/scripts/doctor.sh" personal)"; then
   cx_expect "profile files missing on personal are actions" "$cx_out" \
     "[warn] codexReviewEffort=xhigh but $cx_review is missing — personal-codex-review falls back to the config.toml defaults" \
@@ -8930,7 +8931,7 @@ for go_case in default-gopath elsewhere no-path query-fails query-fails-no-path 
         grep -Fq "[warn] go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_out" \
           && ! grep -Fq "[ok] go install target" <<< "$go_out" \
           && grep -Fq "go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_only" \
-          && grep -Fq "chezmoi apply -P $fixture_home/.config/mise/config.toml $fixture_home/.zshenv" <<< "$go_only" \
+          && grep -Fq "chezmoi apply $fixture_home/.zshenv && chezmoi apply -P $fixture_home/.config/mise/config.toml" <<< "$go_only" \
           && grep -Fq "\$ exec env -u GOBIN -u GOPATH zsh -l" <<< "$go_only" && go_ok=1
         ;;
       no-path)

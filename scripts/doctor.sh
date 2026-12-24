@@ -2676,7 +2676,7 @@ if module_active_for_profile "$profile" opencode-settings; then
   if [[ -f "$opencode_floor" ]]; then
     ok "managed permission floor present: $opencode_floor (secret-floor deny, outward/escalation ask, autoupdate off, share disabled; drift shows in the managed drift section)"
   else
-    action "opencode-settings module active but the managed floor is missing: $opencode_floor — OpenCode defaults to allow-all without it; run chezmoi apply for the directory and the file" \
+    action "opencode-settings module active but the managed floor is missing: $opencode_floor — OpenCode defaults to allow-all without it" \
       "$(chezmoi_apply_step "$opencode_floor")"
   fi
 else

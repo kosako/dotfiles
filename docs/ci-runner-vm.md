@@ -35,10 +35,10 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
 
 ## 初回の手順
 
-1. file を置く(全体の `chezmoi apply` でもよい)。
+1. file を置く(全体の `chezmoi apply` でもよい)。`~/.colima/ci` がまだ無ければ、[target を絞って反映する](../README.md#target-を絞って反映する)のとおりにする。
 
    ```sh
-   chezmoi apply -P ~/.colima/ci/colima.yaml
+   chezmoi apply ~/.colima/ci/colima.yaml
    ```
 
 2. VM を作る。**flag は `--save-config=false` だけを付ける**(下の「Colima の動き」)。
@@ -132,13 +132,16 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 
 ## VM を起動し直す
 
+下の手順は、2 つの file の directory (`~/.colima/ci` と `~/.config/dotfiles`) がある前提で書いている。無いと、VM を止めた後の
+`apply` が失敗する。無いほうの file は、VM を止める前に、[target を絞って反映する](../README.md#target-を絞って反映する)のとおりに置く。
+
 自動起動([ci-runner-autostart](ci-runner-autostart.md))を使っているときは、runner が job を流していない間に、自動起動の job を先に
 止める。止めずに VM だけを止めると、launchd が 60 秒以内に wrapper を起こし直し、apply する前に、古い file のまま VM が起動しうる。
 
 ```sh
 launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner
 colima stop --profile ci
-chezmoi apply -P ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
 ```
 
@@ -148,7 +151,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner
 
 ```sh
 colima stop --profile ci
-chezmoi apply -P ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
 colima start --profile ci --save-config=false
 ```
 

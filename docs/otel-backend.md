@@ -91,9 +91,10 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
 
 2. 定義と Lima の override を置き、保管の directory を作る。VM が mount する 2 つの directory は、VM を起動する前に
    在る必要がある。override (VM の 53 番を host に転送しない規則。下の「Colima の動き」) も、VM を起動する前に置く。
+   `~/.colima/_lima/_config` がまだ無ければ、override は[target を絞って反映する](../README.md#target-を絞って反映する)のとおりに置く。
 
    ```sh
-   chezmoi apply -P ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
+   chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
    mkdir -p ~/.local/share/otel-lgtm/archive
    chmod 700 ~/.local/share/otel-lgtm ~/.local/share/otel-lgtm/archive
    ```
@@ -150,7 +151,8 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
 ### `--mount none` で作った VM を移す(#517 の前の手順で作ったとき)
 
 mount は、VM を止めて引数を付けて起動し直せば変わる(実測。新しい mount は設定 file に保存され、引数なしの再起動でも
-保たれる)。VM の disk はそのままなので、backend の data も残る。
+保たれる)。VM の disk はそのままなので、backend の data も残る。`~/.colima/_lima/_config` がまだ無ければ、override は
+[target を絞って反映する](../README.md#target-を絞って反映する)のとおりに置く。
 
 ```sh
 chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml

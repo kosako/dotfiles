@@ -328,16 +328,22 @@ ACTION_STEPS=()
 # chezmoi_apply_step PATH... — the step that applies these targets only.
 # chezmoi fails where a target's parent directory is not there, unless -P
 # tells it to apply the parents too. -P also gives the parents that are there
-# the mode of the source, which a diff of PATH does not show, so it is in the
-# step only where one is missing (#764). A PATH that is a directory brings
-# every file below it.
+# the mode of the source, which a diff of PATH does not show, so it is only
+# for the targets whose parent is missing; the others get a command of their
+# own, ahead of it (#764). A PATH that is a directory brings every file below
+# it.
 chezmoi_apply_step() {
-  local path parents="" step=""
+  local path there="" missing="" step=""
   for path in "$@"; do
-    [[ -d "${path%/*}" ]] || parents=" -P"
-    step+=" $(shell_quote_safe "$path")"
+    if [[ -d "${path%/*}" ]]; then
+      there+=" $(shell_quote_safe "$path")"
+    else
+      missing+=" $(shell_quote_safe "$path")"
+    fi
   done
-  printf '$ chezmoi apply%s%s\n' "$parents" "$step"
+  [[ -n "$there" ]] && step="chezmoi apply$there"
+  [[ -n "$missing" ]] && step+="${step:+ && }chezmoi apply -P$missing"
+  printf '$ %s\n' "$step"
 }
 
 # action REASON STEP...
