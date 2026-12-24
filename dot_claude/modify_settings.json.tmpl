@@ -303,9 +303,9 @@
        such as U+3000 is a line of another shape; Codex review, PR #540).
        Only WebFetch(domain:<host>) is accepted, with the host spelled
        out: a DNS name or IPv4 host of two or more labels, no * (a * widens
-       the rule to subdomains or to every host). docs/ai-policy.md keeps
-       every other outbound action out of allow, so one local file cannot turn
-       git push or Bash(*) into no-prompt. The deny and ask lists above
+       the rule to subdomains or to every host). The file cannot add any
+       other outbound allow (docs/ai-policy.md), so it cannot turn git push
+       or Bash(*) into no-prompt. The deny and ask lists above
        still win: Claude Code evaluates deny, then ask, then allow, and an
        allow never carves an exception out of them. Any other line, or a file
        that is not a regular file of at most 4096 bytes, fails the render

@@ -5,8 +5,9 @@
        operations. Nothing here may auto-allow an outward action (push, PR/issue
        create, comment, release, external send) or an escalation (sudo, auth
        login): Codex runs a command inside the sandbox, whose network is
-       closed, and a request to relax the sandbox is asked, but an allow
-       skips that question (docs/ai-policy.md has the table). A
+       closed. Under approval_policy on-request, a request to relax the
+       sandbox is asked, and an allow alone skips that question
+       (docs/ai-policy.md has the table). A
        context-gated write hook is not built (#131 closed without it; no
        tracking issue).
        `git clone` is deliberately NOT allowed (Codex review #187): a clone

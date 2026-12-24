@@ -157,13 +157,13 @@ sandbox)。「rules を読む無人」は、approval_policy が `never` の `cod
 | `~/.ssh` と `~/.aws` の file の読み取り | sandbox が止める | sandbox が止める | sandbox が止める |
 | rule の無い外向き(`git push`、PR の作成) | 聞かずに走るが、sandbox が network を止める | 対話と同じ | 対話と同じ |
 | 確認の対象に入れていない、消す・付け替える操作(rule の無い `rm`、`git checkout` の allow に当たる `git checkout -B`) | **限界**: 聞かずに走る。書ける先は sandbox が決める | 対話と同じ | 対話と同じ |
-| sandbox の制限を緩める要求(`require_escalated`) | 人に聞く。allow に当たる command は、聞かずに走る | 拒否 | 拒否 |
+| sandbox の制限を緩める要求(`require_escalated`) | 人に聞く。allow だけに当たる command は、聞かずに走る | 拒否 | 拒否 |
 
 - 書き込みは、作業 directory・`/tmp`・`$TMPDIR` の 3 か所で試した。`workspace-write`(worker と普段の設定)ではどれにも書け、
   `read-only`(review)ではどれにも書けなかった。
 - allow に当たる command(`git checkout -B`、`gh pr view`)も、緩める要求を付けなければ sandbox の中で走り、network は閉じて
   いた。緩める要求を認めた後に何ができるかは、この表では扱わない。
-- 3 列目は、agent-tools の起動と同じく `--ignore-user-config` も付けて測った。
+- 「`--ignore-rules` の無人」の列は、agent-tools の起動と同じく `--ignore-user-config` も付けて測った。
 - 測り方は Claude Code と同じで、対話は app-server に client をつないで承認の要求を見た。network は、loopback への `curl` が
   つながらないことで確かめた。
 - requirements.toml の無い Mac では、`~/.ssh` と `~/.aws` の行は成り立たない(rules では file の読み取りを止められない)。
