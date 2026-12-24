@@ -856,9 +856,8 @@ compose file があるときは、実行時の状態と保管の directory を**
 - `docker-compose up` を手順に持つ action(container が無い・止まっている、image や環境変数の違い、広い port)は、section の最後に
   まとめて出す。次の手順の一覧は action が出た順に並ぶので、mount と保管の権限を直す手順が先に来る(container の bind は、
   VM の 2 つの mount と 0700 の保管の directory を前提にするため)。
-- port の JSON は、Bridge One の確認が `~/.claude/settings.json` を読むのと同じ方法で strict に読む: jq に raw の文字列で
-  渡し、文字列の外の token が `true`・`false`・`null`・JSON の数値だけかを確かめてから `fromjson` する(2 つ目の値も
-  拒む)。yq の JSON の reader は comma の欠けを受け付け、jq の parser は `NaN`・`01`・`+1` を数値として受け付けるため。
+- port の JSON は、`scripts/lib-policy.sh` の `strict_json_def` で strict に読む。yq の JSON の reader は comma の欠けを
+  受け付け、jq の parser は `NaN`・`01`・`+1` を数値として受け付けるので、そのままでは使わない。
 - 答えが取れない・読めないとき(command の失敗、期限切れ、1 つの JSON の object と読めない出力、形の読めない share の
   行、一覧できない directory)は「未確認」と書き、ok にはしない。
 - VM の mount は、Colima の設定 file ではなく VM の mount の一覧(`virtiofs`・`9p`・`fuse.sshfs` の行)で見る。

@@ -1095,6 +1095,89 @@ absence_confirmed() {
   return 1
 }
 
+# strict_json_def — a jq definition: with jq -R -s, `strict_json` is the value
+# of the input when that is one strict JSON text, else an error (Codex review,
+# PR #513 / #521). yq -p json takes a missing comma, several documents and an
+# empty file, and jq's own parser takes number literals JSON does not have
+# (NaN, Infinity, 01, .5 and +1 in jq 1.7.1). So every bare token outside the
+# strings must be true / false / null or a JSON number: the strings go first,
+# and the split is on JSON's four whitespace characters and the six
+# structural ones, so a BOM or a form feed is left as a bad token. Then
+# fromjson parses the text, refusing a structural error and a second value.
+# macOS ships /usr/bin/jq.
+# shellcheck disable=SC2016 # $raw is jq's
+strict_json_def='def strict_json:
+  . as $raw
+  | if ($raw
+      | gsub("\"(?:[^\"\\\\]|\\\\.)*\""; " ")
+      | [splits("[ \t\n\r{}\\[\\]:,]+")]
+      | map(select(. != ""))
+      | all(test("^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$")))
+    then $raw | fromjson
+    else error("not strict JSON")
+    end;
+'
+
+# claude_hooks_switch_state FILE — whether FILE, a Claude Code settings.json,
+# turns every hook off with a top-level disableAllHooks (#766): `off` for true,
+# `on` for false, null and without it, `absent` when there is no such file,
+# `unreadable` when that cannot be told, it is not one strict JSON object, or
+# the key has any other value.
+claude_hooks_switch_state() {
+  local value
+  if [[ ! -e "$1" && ! -L "$1" ]]; then
+    if absence_confirmed "$1"; then
+      printf 'absent\n'
+    else
+      printf 'unreadable\n'
+    fi
+  elif [[ -f "$1" ]] && value="$(jq -R -s -r "$strict_json_def"'
+      strict_json
+      | if type != "object" then error("no object") else .disableAllHooks end
+      | if . == true then "off"
+        elif . == false or . == null then "on"
+        else error("no boolean")
+        end' 2>/dev/null < "$1")"; then
+    printf '%s\n' "$value"
+  else
+    printf 'unreadable\n'
+  fi
+}
+
+# hook_registration_state FILE BODY... — whether FILE, a Claude Code
+# settings.json or a Codex hooks.json, registers a hook that runs one of the
+# BODYs, each the end of a body's path (#766): `registered` when a string
+# under its top-level "hooks" holds one, `none` when none does (a permission
+# rule naming the same path is no registration). A file that is not one
+# strict JSON object, or no jq to read it: `registered` when a BODY stands
+# anywhere in the text, else `unreadable`. So is anything but a regular file,
+# which is never opened (a FIFO would block for good).
+hook_registration_state() {
+  local file="$1" state body body_args=()
+  shift
+  if [[ -f "$file" ]]; then
+    if state="$(jq -R -s -r "$strict_json_def"'
+        strict_json
+        | if type != "object" then error("no object") else [.hooks | .. | strings] end
+        | . as $strings
+        | if any($ARGS.positional[]; . as $body | any($strings[]; contains($body)))
+          then "registered"
+          else "none"
+          end' --args "$@" 2>/dev/null < "$file")"; then
+      printf '%s\n' "$state"
+      return 0
+    fi
+    for body in "$@"; do
+      body_args+=(-e "$body")
+    done
+    if grep -Fq "${body_args[@]}" "$file" 2>/dev/null; then
+      printf 'registered\n'
+      return 0
+    fi
+  fi
+  printf 'unreadable\n'
+}
+
 # The streamdeck-heal module's tool (#653): scripts/streamdeck-heal-build.sh
 # builds the repo's system/streamdeck-heal/reenum.c into
 # ~/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME, next to a record of

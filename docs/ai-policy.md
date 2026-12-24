@@ -64,7 +64,7 @@ AI tool の導入は software catalog の capability(`installPackages` / `instal
   表示が棚卸しのトリガー)。projects trust はリセット手段がない(codex 所有)ため
   doctor の warn を見て codex 側で手動除去する。Claude の project 級の allow(承認の「次から聞かない」で
   `.claude/settings.local.json` に溜まる)も管理外でリセット手段がないので、doctor が外向きの probe を Claude Code の
-  rule の分類どおりに当てて warn し、人がその file から rule を外す(#334。rule の中身は出さない)。堆積は実際に再発する(2026-07-02 に
+  rule の分類どおりに当てて warn し、人がその file から rule を外す(#334。rule の中身は出さない)。probe は 30 本の見本で、すべての形は見ない。堆積は実際に再発する(2026-07-02 に
   是正した home-root trust が 2026-07-10 の監査で復活していた)ので、「一度直したから
   大丈夫」とみなさない。rules の監視は行 grep ではなく **codex 自身の engine への probe**
   (`codex execpolicy check`)で行う — blanket prefix(`["gh","pr"]` が `gh pr create` を

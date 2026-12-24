@@ -321,7 +321,7 @@ Claude Code の tool 呼び出しを 1 件 1 行の JSON で記録する agent-t
 - **強度ラベル**: 記録 / fail-open。主体は client の自己申告まで、JSONL は同じ OS user が書き換えられる。guardrail であって enforcement boundary ではない。
 - **Claude だけ**。Codex の `hooks.json` には出さない(agent-tools#454 の scope 外。必要になったら別 Issue)。`.chezmoitemplates/agent-hooks-json` が `agentDir == ".claude"` のときだけ出す。
 - **極性は `enableQualityLoopHooks` と同じ**(権限を付与しない)。`environment_kind_forbidden_capabilities` には**入れない**(`test-policy.sh` が pin)。
-- **状態**: personal=true、work=false(会社の Mac での記録の扱いは別に決める)。body が未配備(agent-tools の `sync --apply` 前)でも hook の欠落は non-blocking なので、先に登録しても安全。dangling は doctor が report。
+- **状態**: personal=true、work=false(会社の Mac での記録の扱いは別に決める)。body が未配備(agent-tools の `sync --apply` 前)でも hook の欠落は non-blocking なので、先に登録しても安全。body の有無と dangling は doctor が report。
 
 ## 日本語の答えの guard(`enableJaReplyGuardHook`、#497)
 
@@ -336,7 +336,7 @@ turn の最後の答えが英語に逸れたとき、1 回だけ止めて日本�
 
 ## Bridge One の hook(`enableBridgeOneHook`、#508)
 
-Bridge One(個人用の Control Center。repo は kosako/BridgeOne)の PermissionRequest hook を、managed `~/.claude/settings.json` に登録する capability。hook の本体と配備は Bridge One の repo(`tools/hook-deploy/deploy.mjs`)が持ち、dotfiles は登録だけを行う。work では登録も dotfiles の外で行い、dotfiles は方針の表と docs と doctor の report だけを持つ(#512。下記)。
+Bridge One(個人用の Control Center。repo は kosako/BridgeOne)の PermissionRequest hook を、managed `~/.claude/settings.json` に登録する capability。hook の本体と配備は Bridge One の repo(`tools/hook-deploy/deploy.mjs`)が持ち、dotfiles は登録だけを行う。work では登録も dotfiles の外で行い、dotfiles は方針の表と docs と doctor の report だけを持つ(#512。下記)。off なのに登録が残っていれば、管理外の file でも doctor が警告する(#766)。
 
 - `enableBridgeOneHook`(boolean): on のとき `PermissionRequest` / matcher `*` に、起動用の script `~/.local/share/bridge-one/hook/current/bin/permission-request` を `timeout: 600` で登録する。`async` と `onFailure` は付けない。command は path を single quote で囲み(`'` は `'\''`)、` 2>/dev/null` を付けた文字列で、Bridge One の配備の script が表示するものと同じ。HOME に空白や quote があっても 1 語の path になり、起動の失敗の error も stderr に出ない。記録 hook(`enableToolCallRecordHook`)の entry の後ろに 2 つ目の entry として足し、既存の entry は変えない。off のときの出力が従来と byte 単位で同じことは `test-claude-settings.sh` が pin する。
 - **ほかの hook と違い、決定 (allow / deny) を返しうる**。Bridge One の host が答えたときだけ返す。host が動いていない間・起動用の script が無いときは何も出力せず、承認は端末の dialog に戻る。Bridge One の設計は、決定を返す別の PermissionRequest hook と併存させない。dotfiles が出す PermissionRequest の hook で決定を返しうるのはこれだけで(記録 hook は async で決定を返さない。`test-claude-settings.sh` が pin)、利用者が手で足した hook との併存は dotfiles の範囲の外。

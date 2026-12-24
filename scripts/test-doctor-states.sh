@@ -78,6 +78,65 @@ check_state "an unreadable count comes before a held-back entry" uncounted agent
 check_state "an empty count is unreadable" unreadable agent_tools_missing_state "" 0 0
 check_state "a null count is unreadable" unreadable agent_tools_missing_state null 0 0
 
+section "unit: whether settings.json turns every hook off (#766)"
+hooks_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-states.XXXXXX")"
+trap 'rm -rf "$hooks_dir"' EXIT
+# hooks_switch TEXT — claude_hooks_switch_state of a file holding TEXT.
+hooks_switch() {
+  printf '%s\n' "$1" > "$hooks_dir/settings.json"
+  claude_hooks_switch_state "$hooks_dir/settings.json"
+}
+check_state "no such key" on hooks_switch '{"hooks": {"Stop": [{"command": "disableAllHooks"}]}}'
+check_state "false keeps the hooks" on hooks_switch '{"disableAllHooks": false}'
+check_state "null keeps the hooks" on hooks_switch '{"disableAllHooks": null}'
+check_state "true turns them off" off hooks_switch '{"model": "x", "disableAllHooks": true}'
+check_state "a string is neither on nor off" unreadable hooks_switch '{"disableAllHooks": "true"}'
+check_state "nor is the string false" unreadable hooks_switch '{"disableAllHooks": "false"}'
+check_state "broken JSON is unreadable, never on" unreadable hooks_switch '{"disableAllHooks": true'
+check_state "an empty file is unreadable" unreadable hooks_switch ''
+check_state "a value that is no object is unreadable" unreadable hooks_switch '["disableAllHooks"]'
+# What jq's own parser takes and Claude Code's does not.
+check_state "NaN beside the key is no JSON" unreadable hooks_switch '{"disableAllHooks": false, "n": NaN}'
+check_state "nor is a number with a leading zero" unreadable hooks_switch '{"n": 01}'
+check_state "nor are two objects" unreadable hooks_switch '{} {"disableAllHooks": true}'
+check_state "nor a byte order mark" unreadable hooks_switch "$(printf '\357\273\277{}')"
+check_state "a string that says NaN, and valid numbers, are JSON" on hooks_switch '{"a": "NaN \" 01", "b": -0.5E+3}'
+check_state "a directory is unreadable" unreadable claude_hooks_switch_state "$hooks_dir"
+check_state "no file" absent claude_hooks_switch_state "$hooks_dir/none.json"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  mkdir "$hooks_dir/shut"
+  chmod 000 "$hooks_dir/shut"
+  check_state "under a directory that cannot be entered, not absent" unreadable claude_hooks_switch_state "$hooks_dir/shut/settings.json"
+  chmod 700 "$hooks_dir/shut"
+fi
+
+section "unit: whether a file registers a hook (#766)"
+# hook_left TEXT [PATH_DIR] — hook_registration_state of a file holding TEXT
+# for two bodies, with PATH set to PATH_DIR when given.
+hook_left() (
+  printf '%s\n' "$1" > "$hooks_dir/settings.json"
+  [[ $# -lt 2 ]] || PATH="$2"
+  hook_registration_state "$hooks_dir/settings.json" scripts/personal-a-hook scripts/personal-b-hook
+)
+hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}"; }
+check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
+check_state "the second body, quoted and with more after it" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
+check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
+check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
+check_state "a permission rule naming the body is no registration" none hook_left \
+  '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}, "hooks": {}}'
+check_state "no hooks at all" none hook_left '{}'
+check_state "text that is no JSON but names the body" registered hook_left '{"hooks": /x/scripts/personal-a-hook'
+check_state "text that is no JSON and does not" unreadable hook_left '{"hooks": '
+check_state "a value that is no object" unreadable hook_left '[]'
+check_state "an empty file" unreadable hook_left ''
+mkdir "$hooks_dir/no-jq"
+ln -s "$(command -v grep)" "$hooks_dir/no-jq/grep"
+check_state "without jq a body in the text is still found" registered hook_left '{"hooks": "/x/scripts/personal-a-hook"}' "$hooks_dir/no-jq"
+check_state "without jq a file that names none is not judged" unreadable hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
+check_state "a directory" unreadable hook_registration_state "$hooks_dir" scripts/personal-a-hook
+check_state "no file" unreadable hook_registration_state "$hooks_dir/none.json" scripts/personal-a-hook
+
 section "unit: how old a recorded UTC time is (#765)"
 check_state "three days and a bit" ", 3 days ago" utc_time_age 2026-06-19T00:00:00Z 1782090000
 check_state "under a day" ", 0 days ago" utc_time_age 2026-06-19T00:00:00Z 1781827200
