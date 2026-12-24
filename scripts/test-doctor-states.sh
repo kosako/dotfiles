@@ -64,6 +64,8 @@ check_state "another branch" other apply_source_state fix/x 0a1b2c3 0
 check_state "another branch comes before its changes" other apply_source_state fix/x 0a1b2c3 2
 check_state "a branch whose name starts with main is another" other apply_source_state main-2 0a1b2c3 0
 check_state "no branch (detached HEAD)" detached apply_source_state "" 0a1b2c3 0
+check_state "changes nobody counted are not 0" uncounted apply_source_state main 0a1b2c3 uncounted
+check_state "another branch comes before changes nobody counted" other apply_source_state fix/x 0a1b2c3 uncounted
 check_state "no commit is unreadable, never main" unreadable apply_source_state main "" 0
 check_state "an unreadable number of changes is not 0" unreadable apply_source_state main 0a1b2c3 ""
 

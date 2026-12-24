@@ -9586,7 +9586,10 @@ printf '{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1"},"hooks":{"PreToolUse":[{"hoo
   > "$as_home/.claude/settings.json"
 as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" -c user.name=t -c user.email=t@example.invalid "$@"; }
 as_git init -q --template= -b main
-as_git commit -q --allow-empty -m init
+printf 'plain -filter\n' > "$as_src/.gitattributes" # one file unset, one unspecified: neither has a filter
+printf 'x\n' > "$as_src/plain"
+as_git add .
+as_git commit -q -m init
 as_commit="$(as_git rev-parse --short HEAD)"
 # FAKE_LOCK names the subcommands that fail on the lock (" status " etc.),
 # FAKE_DATA is the whole answer of `chezmoi data`.
@@ -9621,7 +9624,7 @@ as_expect() {
 }
 as_locked="another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal"
 as_step_rm="~        \$ rm -i $(shell_quote_safe "$as_home/.npmrc")"
-as_see="git -C $(shell_quote_safe "$as_src") status --untracked-files=normal --ignore-submodules=none"
+as_see="git -C $(shell_quote_safe "$as_src") status --untracked-files=normal"
 as_first_work="[info] 1. this report is for profile work, but this Mac's chezmoi config says personal — every ok, missing and left over below is judged for work, so nothing below is a step for this Mac"
 as_unread=" — whether profile work is this Mac's is not known, so nothing below is a step for this Mac"
 # While the profile is another's or unread, the list has the one action and
@@ -9711,10 +9714,11 @@ for as_data in '' '{"profile":""}' '{"profile":false}' '{"profile":["work"]}'; d
     "        set profile in the chezmoi config to the name of one, then run doctor again" \
     "$(as_kept "$as_unread_why" "$as_home/.npmrc")" ! "${as_held[@]}"
 done
-for as_data in '{"profile":"null"}' '{"profile":"no-such-profile"}'; do
+#           A name with a line break or a NUL is not the name without it.
+for as_data in '{"profile":"null"}' '{"profile":"no-such-profile"}' '{"profile":"work\n"}' '{"profile":"wo\u0000rk"}'; do
   as_expect "AS-f: a name policy does not have ($as_data) is unread and not shown" work "FAKE_DATA=$as_data" -- \
     "[info] 1. $as_unread_why (the chezmoi config names one that .chezmoidata/profiles.yaml does not have)$as_unread" \
-    "$(as_kept "$as_unread_why" "$as_home/.npmrc")" ! "${as_held[@]}" "no-such-profile"
+    "$(as_kept "$as_unread_why" "$as_home/.npmrc")" ! "${as_held[@]}" "no-such-profile" "[ok] profile work"
 done
 as_nocz="$fixture_home/as-nocz"
 mkdir -p "$as_nocz"
@@ -9746,53 +9750,110 @@ as_expect "AS-g: a source-path that fails for another reason is not the lock" pe
 as_expect "AS-g: a source that is no git repository is not checked, never ok" personal FAKE_SOURCE="$as_home" -- \
   "[warn] chezmoi apply writes from $as_home; its branch is not checked (not a git repository this user can read)" \
   ! "[ok] chezmoi apply writes from"
+as_expect "AS-g: a source that is not there yet is not a warning" personal FAKE_SOURCE="$as_home/none" -- \
+  "[info] - chezmoi has no source directory for this home yet" ! "chezmoi apply writes from"
+if [[ "$(id -u)" != "0" ]]; then
+  mkdir -p "$as_home/shut/src"
+  chmod 600 "$as_home/shut"
+  as_expect "AS-g: a source behind a directory that cannot be searched is not one that is not there" personal FAKE_SOURCE="$as_home/shut/src" -- \
+    "[warn] chezmoi apply writes from $as_home/shut/src; its branch is not checked (not a git repository this user can read)" \
+    ! "no source directory for this home yet"
+  chmod 700 "$as_home/shut"
+fi
 #     AS-h) what the caller or git's config selects does not change what is
-#           read: an exported GIT_DIR of a clean main elsewhere, untracked
-#           files and submodule changes configured away. The submodule has a
-#           commit the source does not name, so the changes are two. git
-#           starts neither the fsmonitor nor the filter configured there (the
-#           file it is for has a new time, so git compares its content). The
-#           step shows the same two in the caller's own environment.
+#           read: an exported GIT_DIR of a clean main elsewhere, and untracked
+#           files configured away. The step shows the same change in the
+#           caller's own environment.
 as_git switch -q main
-as_git init -q --template= -b main sub
-as_git -C sub commit -q --allow-empty -m one
-printf 'f filter=probe\n' > "$as_src/.gitattributes"
-printf 'x\n' > "$as_src/f"
-as_git -c advice.addEmbeddedRepo=false add sub .gitattributes f
-as_git commit -q -m sub
-as_commit="$(as_git rev-parse --short HEAD)"
-as_git -C sub commit -q --allow-empty -m two
 printf 'x\n' > "$as_src/new"
-touch -t 202001010000 "$as_src/f"
 printf '#!/bin/sh\n: > %s\nexit 1\n' "$(shell_quote_safe "$as_fakebin/fsmonitor-ran")" > "$as_fakebin/fsmonitor"
 printf '#!/bin/sh\n: > %s\ncat\n' "$(shell_quote_safe "$as_fakebin/filter-ran")" > "$as_fakebin/filter"
 chmod +x "$as_fakebin/fsmonitor" "$as_fakebin/filter"
 as_git config status.showUntrackedFiles no
-as_git config diff.ignoreSubmodules all
 as_git config core.fsmonitor "$as_fakebin/fsmonitor"
-as_git config filter.probe.clean "$as_fakebin/filter"
-as_git config filter.probe.required true
 as_clean="$fixture_home/as-clean"
 env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git init -q --template= -b main "$as_clean"
 env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_clean" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m other
 as_elsewhere=(GIT_DIR="$as_clean/.git" GIT_WORK_TREE="$as_clean" GIT_INDEX_FILE="$as_clean/.git/index")
 as_step="env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE $as_see"
-as_expect "AS-h: neither exported git variables nor git's config hide a change" personal "${as_elsewhere[@]}" -- \
-  "[warn] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 2) — the changes would be applied too" \
+# as_expect for personal, with a look at whether doctor started one of the
+# two programs above (the git of this fixture may start them too).
+as_started=""
+as_quiet_expect() {
+  rm -f "$as_fakebin/fsmonitor-ran" "$as_fakebin/filter-ran"
+  as_expect "$1" personal "${@:2}"
+  [[ ! -e "$as_fakebin/fsmonitor-ran" ]] || as_started+=" fsmonitor ($1)"
+  [[ ! -e "$as_fakebin/filter-ran" ]] || as_started+=" filter ($1)"
+}
+as_quiet_expect "AS-h: neither exported git variables nor git's config hide a change" "${as_elsewhere[@]}" -- \
+  "[warn] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 1) — the changes would be applied too" \
   "        \$ $as_step   # commit them on a branch or put them aside before any chezmoi apply" \
   ! "[ok] chezmoi apply writes from"
-if [[ ! -e "$as_fakebin/fsmonitor-ran" && ! -e "$as_fakebin/filter-ran" ]]; then
-  ok "test passed: AS-h: neither the source's fsmonitor nor its filter is started"
-else
-  fail "test failed: AS-h: doctor started the source's fsmonitor or filter"
-  status=1
-fi
-as_out="$(env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 "${as_elsewhere[@]}" /bin/sh -c "$as_step --porcelain" 2>/dev/null </dev/null)" || as_out=""
-if [[ "$as_out" == " M sub"$'\n'"?? new" ]]; then
-  ok "test passed: AS-h: the step shows the changes that were counted"
+as_out="$(env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+  "${as_elsewhere[@]}" /bin/sh -c "$as_step --porcelain" 2>/dev/null </dev/null)" || as_out=""
+if [[ "$as_out" == "?? new" ]]; then
+  ok "test passed: AS-h: the step shows the change that was counted"
 else
   printf '%s\n' "${as_out:-<no output>}" >&2
-  fail "test failed: AS-h: the step does not show the changes that were counted"
+  fail "test failed: AS-h: the step does not show the change that was counted"
+  status=1
+fi
+#     AS-i) a count that could start a program is not made: a file with a
+#           filter whose time changed (git would compare its content), and a
+#           submodule with such a file and a filter of its own, which the
+#           repository above it does not name. The branch is still read, from
+#           a directory below the top too.
+as_filtered() { # as_filtered GIT... — commit there a file a filter is for, then give it a new time
+  local as_dir
+  "$@" config filter.probe.clean "$as_fakebin/filter"
+  as_dir="$("$@" rev-parse --show-toplevel)"
+  printf 'x\n' > "$as_dir/f"
+  "$@" add f
+  printf 'f filter=probe\n' > "$as_dir/.gitattributes"
+  "$@" add .gitattributes
+  "$@" commit -q -m filter
+  touch -t 202001010000 "$as_dir/f"
+}
+as_uncounted() { # as_uncounted LABEL [NAME=VALUE...]
+  local as_label="$1"
+  shift
+  as_quiet_expect "AS-i: $as_label: the changes are not counted, and it is never ok" "$@" -- \
+    "[warn] chezmoi apply writes from $as_from (main at $as_commit, uncommitted changes: uncounted) — it has a submodule or a file with a git filter, and counting them could start another program" \
+    ! "[ok] chezmoi apply writes from"
+}
+rm -f "$as_src/new"
+as_git init -q --template= -b main sub
+as_filtered as_git -C sub
+as_git -c advice.addEmbeddedRepo=false add sub
+as_git commit -q -m sub
+as_commit="$(as_git rev-parse --short HEAD)"
+as_from="$as_src"
+as_uncounted "a submodule"
+as_git rm -q --cached sub
+as_git commit -q -m unsub
+rm -rf "$as_src/sub"
+as_filtered as_git
+mkdir "$as_src/below"
+as_commit="$(as_git rev-parse --short HEAD)"
+as_uncounted "a file with a filter"
+as_from="$as_src/below"
+as_uncounted "the same from a directory below" FAKE_SOURCE="$as_from"
+as_git switch -q -c fix/y
+touch -t 202001010000 "$as_src/f"
+as_quiet_expect "AS-i: another branch is an action whether or not its changes are counted" -- \
+  "[warn] chezmoi apply writes from $as_src (fix/y at $as_commit, uncommitted changes: uncounted), not from main — an apply now writes what is checked out there, merged or not"
+if [[ -z "$as_started" ]]; then
+  ok "test passed: AS-i: neither a filter nor the fsmonitor is started"
+else
+  fail "test failed: AS-i: doctor started:$as_started"
+  status=1
+fi
+rm -f "$as_fakebin/filter-ran"
+as_git -c core.fsmonitor=false status --porcelain >/dev/null
+if [[ -e "$as_fakebin/filter-ran" ]]; then
+  ok "test passed: AS-i: a count would have started the filter"
+else
+  fail "test failed: AS-i: this fixture's filter never runs, so the case above shows nothing"
   status=1
 fi
 rm -rf "$as_home" "$as_src" "$as_fakebin" "$as_nocz" "$as_clean"

@@ -168,46 +168,49 @@ report_runtime_profile() {
 # the variables that select another repository are dropped, git writes no
 # index, starts no fsmonitor, and fetches no object a partial clone lacks.
 apply_source_env=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE)
-apply_source_changes=(status --untracked-files=normal --ignore-submodules=none)
 apply_source_git() {
   local dir="$1"
   shift
   env "${apply_source_env[@]/#/-u}" GIT_NO_LAZY_FETCH=1 \
     git --no-optional-locks -c core.fsmonitor=false -C "$dir" "$@" 2>/dev/null
 }
-# apply_source_status DIR — the changes there, every kind of them, whatever
-# git is configured to leave out. git runs a configured filter (git-lfs, say)
-# on a file whose time changed: each is switched off by name, so nothing but
-# git runs, and such a file then counts as changed.
-apply_source_status() {
-  local dir="$1" key keys filters=()
-  keys="$(apply_source_git "$dir" config --name-only --get-regexp '^filter\..*\.(clean|process)$')" || keys=""
-  while IFS= read -r key; do
-    [[ -n "$key" ]] || continue
-    [[ "$key" != *=* ]] || return 1
-    filters+=(-c "$key=" -c "${key%.*}.required=false")
-  done <<< "$keys"
-  apply_source_git "$dir" ${filters[@]+"${filters[@]}"} "${apply_source_changes[@]}" --porcelain
+# apply_source_count DIR — the number of changes `git status` shows there,
+# or "uncounted" when a count could start a program that is not git: the
+# repository has a file with a filter (git-lfs, say), or a submodule, which
+# git enters with that one's own configuration. Non-zero when git fails.
+apply_source_count() {
+  local dir="$1" top entries filters changes
+  top="$(apply_source_git "$dir" rev-parse --show-toplevel)" || return 1
+  entries="$(apply_source_git "$top" ls-files --stage)" || return 1
+  # check-attr -z answers path, attribute, value; a path can hold a newline.
+  filters="$(apply_source_git "$top" ls-files -z | apply_source_git "$top" check-attr --stdin -z filter \
+    | LC_ALL=C tr '\0\n' '\n ' | LC_ALL=C awk 'NR % 3 == 0 && $0 != "unspecified" && $0 != "unset"')" || return 1
+  if [[ $'\n'"$entries" == *$'\n160000 '* || -n "$filters" ]]; then
+    printf 'uncounted\n'
+    return 0
+  fi
+  changes="$(apply_source_git "$dir" status --untracked-files=normal --porcelain)" || return 1
+  grep -c . <<< "$changes" || true
 }
 report_apply_source() {
   local dir="$1" branch commit changes at see="" name
   commit="$(apply_source_git "$dir" rev-parse --short HEAD)" || commit=""
   branch="$(apply_source_git "$dir" symbolic-ref --quiet HEAD)" || branch=""
   branch="${branch#refs/heads/}"
-  changes="$(apply_source_status "$dir")" || commit=""
-  changes="$(grep -c . <<< "$changes" || true)"
+  changes="$(apply_source_count "$dir")" || changes=""
   at="$dir (${branch:-no branch} at $commit, uncommitted changes: $changes)"
   # The step shows what was counted, in this shell too.
   for name in "${apply_source_env[@]}"; do
     [[ -z "${!name+x}" ]] || see+=" -u $name"
   done
-  see="\$ ${see:+env$see }git -C $(shell_quote_safe "$dir") ${apply_source_changes[*]}"
+  see="\$ ${see:+env$see }git -C $(shell_quote_safe "$dir") status --untracked-files=normal"
   case "$(apply_source_state "$branch" "$commit" "$changes")" in
     main) ok "chezmoi apply writes from $at" ;;
     dirty)
       action "chezmoi apply writes from $at — the changes would be applied too" \
         "$see   # commit them on a branch or put them aside before any chezmoi apply"
       ;;
+    uncounted) warn "chezmoi apply writes from $at — it has a submodule or a file with a git filter, and counting them could start another program" ;;
     other | detached)
       action "chezmoi apply writes from $at, not from main — an apply now writes what is checked out there, merged or not" \
         "$see   # go back to main before any chezmoi apply, unless you mean to try this branch"
@@ -221,10 +224,10 @@ report_runtime_profile
 if command -v chezmoi >/dev/null 2>&1; then
   ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
   if chezmoi_ask source-path; then
-    if [[ -d "$chezmoi_out" ]]; then
-      report_apply_source "$chezmoi_out"
-    else
+    if [[ ! -e "$chezmoi_out" && ! -L "$chezmoi_out" ]] && absence_confirmed "$chezmoi_out"; then
       item "chezmoi has no source directory for this home yet"
+    else
+      report_apply_source "$chezmoi_out"
     fi
   elif [[ "$chezmoi_rc" != locked ]]; then
     warn "apply source not checked: chezmoi source-path failed"

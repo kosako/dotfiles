@@ -2684,14 +2684,19 @@ backup_path_is_safe() {
 # chezmoi_data_profile JSON — the profile that `chezmoi data --format=json`
 # names, or nothing when it has no such key (or a null one). Non-zero when
 # JSON is empty or unreadable, or the value is not a name: an empty string
-# or another type.
+# or another type. yq writes the value as JSON and it is printed with its
+# escapes, so a name with a line break or a NUL is never the same as the name
+# without it, which a command substitution would make of it.
 chezmoi_data_profile() {
-  local answer nl=$'\n'
+  local answer
   [[ -n "$1" ]] || return 1
-  answer="$(printf '%s\n' "$1" | yq -p json '(.profile | tag), (.profile // "")' 2>/dev/null)" || return 1
+  answer="$(printf '%s\n' "$1" | yq -p json -o json -I 0 '.profile' 2>/dev/null)" || return 1
   case "$answer" in
-    '!!null' | "!!null$nl"*) ;;
-    "!!str$nl"?*) printf '%s\n' "${answer#*"$nl"}" ;;
+    null) ;;
+    \"?*\")
+      answer="${answer#\"}"
+      printf '%s\n' "${answer%\"}"
+      ;;
     *) return 1 ;;
   esac
 }
@@ -2722,19 +2727,23 @@ resolve_runtime_profile() {
 
 # apply_source_state BRANCH COMMIT CHANGES — whether what a chezmoi apply
 # writes is main as committed (#764). BRANCH is empty on a detached HEAD;
-# CHANGES is the number of `git status --porcelain` lines. Prints one state:
+# CHANGES is the number of `git status --porcelain` lines, or "uncounted".
+# Prints one state:
 #   main         on main, nothing uncommitted
 #   dirty        on main, with uncommitted changes
+#   uncounted    on main, whose changes were not counted
 #   other        on another branch
 #   detached     on no branch
-#   unreadable   git could not say (no commit, or CHANGES is not a number)
+#   unreadable   git could not say (no commit, or CHANGES is anything else)
 apply_source_state() {
-  if [[ -z "$2" || ! "$3" =~ ^[0-9]+$ ]]; then
+  if [[ -z "$2" || ! "$3" =~ ^([0-9]+|uncounted)$ ]]; then
     printf 'unreadable\n'
   elif [[ -z "$1" ]]; then
     printf 'detached\n'
   elif [[ "$1" != main ]]; then
     printf 'other\n'
+  elif [[ "$3" == uncounted ]]; then
+    printf 'uncounted\n'
   elif [[ "$3" != 0 ]]; then
     printf 'dirty\n'
   else
