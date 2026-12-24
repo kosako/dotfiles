@@ -20,7 +20,7 @@ modules は装飾ラベルではなく、管理対象 path を宣言する単位
 - ある path が chezmoi の管理対象になるのは、profile がその module を列挙し、かつ module の `requires:` にある capability 条件をすべて満たすときだけ。
 - `.chezmoiignore` は **allowlist**(#207): 先頭の `**` で source の全 target を ignore し、活性 module の宣言 path だけを `!<path>` で戻す。宣言されていない source entry(repo 管理 file、`~/.claude/settings.local.json` のような managed file の隣の local file、commit 済み・untracked を問わず宣言し忘れた file)は、どの profile にも apply されない(fail closed)。
 - 宣言 path の祖先 directory(`.config` など)は template が自動で `!` に展開する。これは **通過用**であって所有ではない: 祖先行は directory entry 自身だけを通し、その下の他の file は個別の宣言がなければ落ちる(directory を宣言しても subtree は入らない。exact のみ)。
-- `paths:` を持たない module は現時点では情報ラベル(実装が入る時点で `paths:` を宣言する)。
+- `paths:` を持たない module には、chezmoi が配る file が無い。情報ラベルか、file を人が置く module(`codex-requirements`)のどちらかで、chezmoi が配る file を持つ時点で `paths:` を宣言する。
 - `requires:` は map で、省略・null・空の map は条件なし。それ以外の型は `validate-policy.sh` が fail にし、capability 名・値も schema と突き合わせて検証する。key と文字列の値に制御文字(改行など)があっても fail にする(条件は 1 行に 1 つで列挙するので、改行を含む値は 2 つの条件に分かれ、値そのものを比べる `.chezmoiignore` とずれるため。#428)。同じ理由で、key が空か空白を含むか、文字列の値の前後に空白があっても fail にする(各条件は最初の空白で key と値に分かれ、前後の空白は読み取りで落ちるため。#430)。条件の列挙失敗も fail とし、runtime の active 判定は不正な型・列挙失敗のどちらも非 active にする。複数 module による同一 path の宣言は fail。
 - 宣言し忘れは `scripts/test-render.sh` が CI で止める: source の全 entry を `chezmoi target-path` で target に変換し、全 module の宣言 path ∪ その祖先に含まれなければ fail。chezmoi の未使用の source 種別(`run_` script、`symlink_` / `modify_` / `exact_` などの属性、`.chezmoiscripts` / `.chezmoiexternal*`)も `**` に黙って落ちないよう fail にする(使うときは契約を広げてから)。例外は path で名指しした source だけで、今は `dot_claude/modify_settings.json.tmpl`(`~/.claude/settings.json` の modify script。手元の key を apply で残す。#360)の 1 つ。ほかの `modify_` は従来どおり fail。
 - #138(禁止 file の pattern を `.chezmoiignore` に先置きしない)とは別の層: allowlist は特定の禁止 file を列挙するのではなく「宣言した file だけを通す」一般契約で、個別の ignore 行を持たない([config-ownership](config-ownership.md))。
@@ -603,8 +603,40 @@ capability を 1 つ追加するときに触る場所(fail-closed の意図的�
 5. テスト — render 影響があれば `test-render.sh` の期待 managed set、settings 影響が
    あれば `test-claude-settings.sh` / `test-codex-settings.sh`(hook 登録なら両方)、極性は
    `test-policy.sh`(forbidden 表に入れない capability は「全 kind で true を許容」を pin し、
-   最終行 anchor の `insert_once` も新 capability に更新)、doctor section は `test-doctor.sh`。
-6. docs — 対応する docs の節(このファイル・関連 doc)。
+   最終行 anchor の `insert_once` も新 capability に更新)。doctor の判定は関数だけの test に、
+   配線は `test-doctor.sh` に書く(`scripts/README.md` の「新しい判定の書き方」)。
+6. docs — capability の意味と制約はこの file に、機能の挙動は機能の docs に書く
+   (`AGENTS.md` の「説明を書く場所」)。
+
+### module 追加チェックリスト
+
+module を 1 つ追加するときに直す場所。先に、入れてよいかを下の「Core に入れてよいもの」で決める。
+
+CI が止めるもの:
+
+1. どの module の `paths:` にも宣言していない source の file(`scripts/test-render.sh`)。
+2. profile ごとの実際の管理対象と、`scripts/test-render.sh` の期待 managed 一覧の違い。ただし、新しい file を `paths:` に
+   宣言しても、profile への module の列挙と、期待一覧への file の追加を両方忘れると、違いが出ないので止まらない。
+3. 足した test の file が、`.github/workflows/validate.yml`(job と bash32 の matrix)か、`docs/github-workflow.md` の
+   validation の一覧に無いこと。
+
+CI が止めないもの(漏れたまま merge できるので、PR の前に 1 つずつ見る):
+
+1. `.chezmoidata/profiles.yaml` の、使う profile の `modules:` への列挙。列挙しない限り、どの profile でも有効にならない。
+2. 要る `requires:` の条件と、`description`(書き方は `AGENTS.md` の「説明を書く場所」)。`validate-policy.sh` は書いてある
+   条件を検査するが、必要な条件が全部書かれているかは見ない。
+3. 配る file の managed-by の見出し(`Managed by chezmoi`)。profile を切り替えた後に残った file を、doctor の managed-path
+   orphans の節がこれで見つける。見出しを置けない形式なら、機能の節で別に見つけるか、見つけられないことを機能の docs に書く。
+4. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
+   判定の書き方は `scripts/README.md` の「doctor と preflight の行の意味」。
+5. `scripts/preflight.sh` の警告。apply が、前からある file を置き換えるときに要る。
+6. `.chezmoidata/backup-paths.yaml`。人が手で書く home の file を使うときに、載せるかを
+   [config-ownership](config-ownership.md) の「管理に乗せてはいけないファイル」の決まりで決める。
+7. 機能の docs、`README.md` の表と docs の一覧、[config-ownership](config-ownership.md) の表、`scripts/README.md` の節
+   (`doctor` に足した節と、足した test)。この file に module ごとの節は作らない。
+8. capability も足すなら、上の「capability 追加チェックリスト」。
+
+実機に入れる手順は [github-workflow](github-workflow.md) の「新しい file 種別を managed にするときの標準手順」。
 
 ## capability → 実装の gating 方式(規範)
 
@@ -654,13 +686,25 @@ codexReviewEffort / codexWorkerEffort:
 
 ## Core に入れてよいもの
 
-- 汎用 shell 設定
-- 汎用 Git 設定
-- 汎用 editor 設定
-- doctor / preflight framework
-- project template
-- policy document
-- secret reference の形式
+新しい module や script をこの repo に入れるかは、次の基準で決める(#755)。今ある module は、この基準を理由に動かさない。
+
+まず、下の「Core に入れないもの」に当たらないこと。そのうえで、次のどれかに当たれば入れてよい。
+
+- 環境を分ける仕組みと、その検査。Git identity、secret、install、supply-chain、AI agent の権限の設定と、doctor / preflight /
+  validate。
+- この Mac に置く設定と登録。shell、Git、editor、開発の道具の設定、launchd や hook の登録、人が `/etc` に置く設定の中身。
+  道具の本体が別の repo や配布元にあるなら、ここに置くのは設定と登録と版の宣言だけにする。
+- 設定を新しい Mac に入れる・戻す仕組み。software catalog からの install と、暗号化 backup。
+- policy の文書、project の template、secret の参照の形式。
+- 独立した小さい道具。次をすべて満たすものに限る。
+  - 使うのは自分の Mac だけで、ほかの人や project に配らない。配るものは自分の repo に分け、catalog や installer から入れる。
+    AI agent の共通の道具は agent-tools に置く。
+  - 動かすのに、新しい常駐の app や runtime が要らない。組み立てた binary は repo に入れない。元の code を置くなら、人が
+    組み立てる。
+  - apply、shell の起動、doctor だけでは働き始めない。人が command を実行するか、設定の file や道具を用意したときに働く。
+  - 専用の test と doctor の行がある。ほかの module から頼られず、module ごと外せる。
+
+どれにも当たらないもの、当てはまるか迷うものは、入れる前に人が決める。置き場所を決めた理由は Issue に残す。
 
 ## Core に入れないもの
 

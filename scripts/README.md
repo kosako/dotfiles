@@ -23,9 +23,36 @@ script/runtime failure: exit 1
 CLI usage error: exit 2
 ```
 
-`[warn]` は現状報告または注意喚起であり、それだけでは失敗扱いにしない。
+`[warn]` は現状報告または注意喚起であり、それだけでは失敗扱いにしない(`doctor` と `preflight` の行の意味は、次の節)。
 unknown profile / module / capability や capability enum の不正値は policy violation として fail closed する。
 `doctor.sh` / `preflight.sh` は冒頭の policy validation が失敗した場合のみ exit 1 で、それ以外は warning があっても常に exit 0(report-only)。`doctor.sh` の未知 option(`--actions-only` 以外の `-` 始まり)と 2 つ目の profile(`--actions-only` の位置によらない)、`preflight.sh` の `-` 始まりの引数・2 つ目の引数だけは usage error として exit 2 で report を走らせない(#227 / #309。validate-policy の `-h` / `--all` などに素通しすると、その文字列を profile 名にした report が誤った clean で終わるため)。
+
+## doctor と preflight の行の意味
+
+新しい行と、変える行は、次の意味で出す(#755)。
+
+| 行 | 意味 |
+| --- | --- |
+| `[ok]` | この Mac の対象を今の実行で見て、期待どおりだった |
+| `[warn]` | 期待と違った。または、見るはずのものを確かめられなかった |
+| `[info]` | 判定していない。対象外、opt-in していない、宣言の値、参考の値 |
+
+- 読めない、期限内に答えない、答えの形が分からないときは `[ok]` にしない。`[warn]` にして、確かめられなかったと書く。
+- 「無い」と書く行には、どこを見たかを書く。権限が無くて見えないことと、無いことを区別する(`absence_confirmed`)。
+- capability の値のように宣言だけを見た行は、宣言を見たと書く。実物が宣言どおりだとは書かない。
+- この決まりより前からある行には、合わないものが残っている。その節を変えるときに直す。
+
+### 新しい判定の書き方
+
+`doctor` に判定を足すときは、値を集める部分と、値から状態を決める部分を分ける(#565)。
+
+- 状態を決める部分は、集めた値を引数で受け、状態を stdout に返す関数にする。`lib-policy.sh` に置く。
+  例は `cli_checked_version_state`、`codex_requirements_state`、`lima_dns_forward_state`。
+- 状態ごとの case は、固定の入力でこの関数だけを呼ぶ test に書く(`test-cli-checked-versions.sh` の形)。`doctor` 全体を
+  起動しないので、数秒で終わる。
+- `test-doctor.sh` には、集めた値が関数に届き、行が出ることを見る配線の case を、節ごとに 1 つ以上置く。
+- file の有無だけを見る行は、関数に分けなくてよい。
+- 前からある判定は、その節を変えるときに移す。まとめて移すことはしない。
 
 ## 実行環境の契約(bash 3.2)
 
@@ -141,6 +168,8 @@ policy validation が失敗した場合は exit 1。
 ## doctor.sh
 
 導入後または現状環境の健康診断を行う。section は出力順に次のとおり(最後に next actions の一覧。下記)。
+section の説明には、何を見るかを 1〜2 行で書く。細かい条件と理由は機能の docs に置く。前からある長い説明は、その section を
+変えるときに短くする(#755)。
 
 report の行は端末に安全な形で出す(#335)。`lib-policy.sh` の report の helper(`ok` / `info` / `section` / `item` / `warn` /
 `fail`)と next actions の一覧が、行全体を共通の `display_safe` に通すので、どこで組み立てた行でも、他の tool や repo の

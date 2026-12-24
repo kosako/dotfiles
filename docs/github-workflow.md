@@ -285,8 +285,8 @@ VM 検証は行わない(2026-06-12 決定: throwaway destination + CI render �
 
 ## 新しい file 種別を managed にするときの標準手順
 
-1. module の `paths:` / `requires:` を `.chezmoidata/modules.yaml` に宣言する(`docs/policy-model.md`)。新しい module なら、使う profile の `modules:`(`.chezmoidata/profiles.yaml`)にも列挙する(列挙しない限りどの profile にも apply されない)。
-2. throwaway destination で apply し、`scripts/test-render.sh` の期待 managed 一覧を更新する。
+1. `docs/policy-model.md` の「module 追加チェックリスト」に沿って、宣言・test・docs をそろえる。今ある module に file を足すときも、当てはまる項目を見る。
+2. throwaway destination で apply し、`scripts/test-render.sh` の期待 managed 一覧と合うかを見る。
 3. 実 host では `chezmoi diff` の全出力を確認してから、target を絞って apply する。
 4. 適用後に `./scripts/doctor.sh <profile>` を確認する。
 
