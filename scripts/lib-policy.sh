@@ -197,8 +197,7 @@ warn() {
 # already gives.
 warn_listed() {
   warn "$@"
-  # While the steps are held (ACTIONS_HELD below), no entry has its step.
-  [[ -n "$ACTIONS_HELD" ]] || POLICY_WARNINGS_UNLISTED=$((POLICY_WARNINGS_UNLISTED - 1))
+  POLICY_WARNINGS_UNLISTED=$((POLICY_WARNINGS_UNLISTED - 1))
 }
 
 fail() {
@@ -329,21 +328,9 @@ ACTION_STEPS=()
 # action REASON STEP...
 # action_first REASON STEP... — the same, ahead of every action so far: for
 # what must be done before the chezmoi apply that other actions name.
-# action_pinned REASON STEP... — ahead of those too, in the order they come:
-# for what every other action rests on (#764).
-# While ACTIONS_HELD says why the steps do not hold here, only action_pinned
-# has steps: every other action is a plain warning with that reason, whatever
-# it would have named. One place decides it, so that no single action can be
-# forgotten (Codex review on PR #770).
-ACTIONS_PINNED=0
-ACTIONS_HELD=""
 action() {
   local reason="$1" step steps=""
   shift
-  if [[ -n "$ACTIONS_HELD" ]]; then
-    warn "$reason [no step for this Mac: $ACTIONS_HELD]"
-    return 0
-  fi
   warn_listed "$reason"
   for step in "$@"; do
     if [[ -n "$steps" ]]; then
@@ -356,23 +343,14 @@ action() {
 }
 
 action_first() {
-  local i="${#ACTION_REASONS[@]}" reason steps
+  local -a reasons steps
+  reasons=(${ACTION_REASONS[@]+"${ACTION_REASONS[@]}"})
+  steps=(${ACTION_STEPS[@]+"${ACTION_STEPS[@]}"})
+  ACTION_REASONS=()
+  ACTION_STEPS=()
   action "$@"
-  [[ -z "$ACTIONS_HELD" ]] || return 0
-  reason="${ACTION_REASONS[$i]}"
-  steps="${ACTION_STEPS[$i]}"
-  for ((; i > ACTIONS_PINNED; i--)); do
-    ACTION_REASONS[i]="${ACTION_REASONS[i - 1]}"
-    ACTION_STEPS[i]="${ACTION_STEPS[i - 1]}"
-  done
-  ACTION_REASONS[i]="$reason"
-  ACTION_STEPS[i]="$steps"
-}
-
-action_pinned() {
-  local ACTIONS_HELD=""
-  action_first "$@"
-  ACTIONS_PINNED=$((ACTIONS_PINNED + 1))
+  ACTION_REASONS+=(${reasons[@]+"${reasons[@]}"})
+  ACTION_STEPS+=(${steps[@]+"${steps[@]}"})
 }
 
 # report_actions — print the numbered summary of everything `action`
@@ -2683,14 +2661,14 @@ backup_path_is_safe() {
 
 # chezmoi_data_profile JSON — the profile that `chezmoi data --format=json`
 # names, or nothing when it has no such key (or a null one). Non-zero when
-# JSON is empty or unreadable, or the value is not a name: an empty string
-# or another type. yq writes the value as JSON and it is printed with its
+# JSON is empty, unreadable or no object, or the value is not a name: an
+# empty string or another type. yq writes the value as JSON and it is printed with its
 # escapes, so a name with a line break or a NUL is never the same as the name
 # without it, which a command substitution would make of it.
 chezmoi_data_profile() {
   local answer
   [[ -n "$1" ]] || return 1
-  answer="$(printf '%s\n' "$1" | yq -p json -o json -I 0 '.profile' 2>/dev/null)" || return 1
+  answer="$(printf '%s\n' "$1" | yq -p json -o json -I 0 'select(tag == "!!map") | .profile' 2>/dev/null)" || return 1
   case "$answer" in
     null) ;;
     \"?*\")

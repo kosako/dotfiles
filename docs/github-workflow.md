@@ -261,7 +261,7 @@ PATH="$bash32:$PATH" ./scripts/test-doctor.sh   # 他の test も同じ形で回
 
 ```sh
 ./scripts/preflight.sh work
-./scripts/doctor.sh work   # この Mac の profile と違うと、最初の action がそう知らせる
+HOME="$(mktemp -d)" ./scripts/doctor.sh work   # 空の home で全 section を走らせる。別の profile の home では、chezmoi の section で終わる
 ```
 
 Git config source(`dot_gitconfig`)を変更した場合:
