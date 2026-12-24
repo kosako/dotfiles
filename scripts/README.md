@@ -48,7 +48,7 @@ unknown profile / module / capability や capability enum の不正値は policy
 
 - 状態を決める部分は、集めた値を引数で受け、状態を stdout に返す関数にする。`lib-policy.sh` に置く。
   例は `cli_checked_version_state`、`codex_requirements_state`、`lima_dns_forward_state`。
-- 状態ごとの case は、固定の入力でこの関数だけを呼ぶ test に書く(`test-cli-checked-versions.sh` の形)。`doctor` 全体を
+- 状態ごとの case は、固定の入力でこの関数だけを呼ぶ test に書く(`test-doctor-states.sh`)。`doctor` 全体を
   起動しないので、数秒で終わる。
 - `test-doctor.sh` には、集めた値が関数に届き、行が出ることを見る配線の case を、節ごとに 1 つ以上置く。
 - file の有無だけを見る行は、関数に分けなくてよい。
@@ -263,7 +263,7 @@ Codex の rules の file 名、backup の marker の欄、Codex の project の 
   tacho の導入 `install-packages.sh`。読み先がずれていれば「ずれを直すまで効かない」と書く)、exit 3(有無の確認の
   後に消えた)→ 無いときと同じ手順の action、それ以外の exit・期限切れ → 未確認の warn。opt-in なし → 未確認の item、wrapper の未配備・`--check` 非対応の旧版 → 未確認で
   agent-tools の sync を示す action、`--help` が失敗する(起動できない wrapper もありうる)→ 未確認の warn。設定の値は表示しない。非 active な profile では手置きの file を中立に表示する(#301)。
-- agent-tools(report-only): `~/src/agent/agent-tools`(既定。`AGENT_TOOLS` env で override 可)の presence を表示し(不在は `enableAgentToolsStatus=true` の profile だけ warn。false の profile — agent-tools を配備しない work — では想定どおりの状態として中立表示。#258)、`enableAgentToolsStatus=true` の opt-in 時のみ status contract(`scripts/status.sh --root <checkout> --json`。root は常に明示的に pin する — #73 当時の status.sh は `--root` 省略時に cwd を検査して空 repo を偽報告した。agent-tools#305 以降の既定は script 自身の repo)を実行して安全な summary を出す。sync targets は tool ごとの件数(claude-code / codex / opencode)と、conflict / stale / deployed_but_inactive がどの tool の行かも出す(#263)。clone / pull / sync はしない。
+- agent-tools(report-only): `~/src/agent/agent-tools`(既定。`AGENT_TOOLS` env で override 可)の presence を表示し(不在は `enableAgentToolsStatus=true` の profile だけ warn。false の profile — agent-tools を配備しない work — では想定どおりの状態として中立表示。#258)、`enableAgentToolsStatus=true` の opt-in 時のみ status contract(`scripts/status.sh --root <checkout> --json`。root は常に明示的に pin する — #73 当時の status.sh は `--root` 省略時に cwd を検査して空 repo を偽報告した。agent-tools#305 以降の既定は script 自身の repo)を実行して安全な summary を出す。sync targets は tool ごとと state ごとの件数を出す。conflict / stale / deployed_but_inactive がどの tool の行かも出し(#263)、契約に無い state は warn にする。まだ配備されていない `missing` は、名前を 5 つまで出す。register の未承認と未対応がどちらも 0 件なら、`setup.sh` を示す action にし、1 件でもあれば、配備しない entry が混ざりうるので item にする。check `prompt_injection_static` の `human_review` は、承認済みの指摘でも消えない。catalog があり、未承認・古い生成物・古い target がどれも 0 件のときだけ item にし、それ以外は warn にする(#761)。件数は最後の register の時点のもので、その後に追加された source を含まない。clone / pull / sync はせず、catalog から外れた配置物(`orphans`)も表示の対象外とする。
 - network tunnels: `allowNetworkTunnels` と tunnel tool の存在。`dev-tunnel` module が active な profile では、次も出す(#706)。
   コマンド `~/.local/bin/dev-tunnel` が無ければ `chezmoi apply` の action。設定 `~/.config/dotfiles/dev-tunnel.local` が無ければ
   未設定の item で、通常の file でないか symlink なら warn。中身は dev-tunnel が見る。制御ソケットがあれば、その item。ssh は起動しない。
@@ -537,6 +537,11 @@ yq が要る。実際の `/etc` は読まない。
 
 doctor が `claude` と `codex` の版を、確認済みとして記録した版と比べる判定を守る。実の CLI は起動しない。yq が要る。
 記録した codex の版が、CI で使う版と同じであることも守る。
+
+## test-doctor-states.sh
+
+`doctor` の節が使う状態の判定を、固定の入力で守る。いまは agent-tools の節の 2 つを見る。`doctor` は起動せず、追加の tool は要らない。
+新しい判定の関数の case は、専用の file が要らなければここに足す。
 
 ## test-lima-dns-forward.sh
 

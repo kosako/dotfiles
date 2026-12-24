@@ -117,7 +117,7 @@ jobs:
             test-gitconfig.sh test-ai-clip.sh test-agent-launch-guard.sh
             test-zshrc-compinit.sh test-zshrc-order.sh test-zshrc-interactive.sh
             test-codex-requirements.sh test-shell-syntax.sh test-lima-dns-forward.sh test-gclone.sh
-            test-npmrc.sh test-cli-checked-versions.sh test-ci-run-suites.sh
+            test-npmrc.sh test-cli-checked-versions.sh test-doctor-states.sh test-ci-run-suites.sh
         run: |
           set -f
           exec ./scripts/ci-run-suites.sh --jobs 4 $SUITES
@@ -174,7 +174,7 @@ jobs:
               test-gitconfig.sh test-agent-launch-guard.sh test-ai-clip.sh
               test-zshrc-compinit.sh test-zshrc-order.sh test-zshrc-interactive.sh
               test-codex-requirements.sh test-shell-syntax.sh test-lima-dns-forward.sh test-npmrc.sh
-              test-gclone.sh test-cli-checked-versions.sh test-ci-run-suites.sh
+              test-gclone.sh test-cli-checked-versions.sh test-doctor-states.sh test-ci-run-suites.sh
             # Two at a time: the group ends well before the doctor groups,
             # and fewer suites side by side keep the timing bounds of
             # test-policy's EINTR cases and test-herdr-pane-name loose.
