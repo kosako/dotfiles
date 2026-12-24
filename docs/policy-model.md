@@ -615,16 +615,16 @@ module を 1 つ追加するときに直す場所。先に、入れてよいか�
 CI が止めるもの:
 
 1. どの module の `paths:` にも宣言していない source の file(`scripts/test-render.sh`)。
-2. profile ごとの実際の管理対象と、`scripts/test-render.sh` の期待 managed 一覧の違い。管理対象は、profile の `modules:` への
-   列挙と、module の `requires:` で決まる。両方とも直し忘れると、違いが出ないので止まらない。
+2. profile ごとの実際の管理対象と、`scripts/test-render.sh` の期待 managed 一覧の違い。ただし、新しい file を `paths:` に
+   宣言しても、profile への module の列挙と、期待一覧への file の追加を両方忘れると、違いが出ないので止まらない。
 3. 足した test の file が、`.github/workflows/validate.yml`(job と bash32 の matrix)か、`docs/github-workflow.md` の
    validation の一覧に無いこと。
 
 CI が止めないもの(漏れたまま merge できるので、PR の前に 1 つずつ見る):
 
 1. `.chezmoidata/profiles.yaml` の、使う profile の `modules:` への列挙。列挙しない限り、どの profile でも有効にならない。
-2. 要る `requires:` の条件と、`description`(書き方は `AGENTS.md` の「説明を書く場所」)。`validate-policy.sh` が見るのは、
-   書いてある条件の名前と値だけ。
+2. 要る `requires:` の条件と、`description`(書き方は `AGENTS.md` の「説明を書く場所」)。`validate-policy.sh` は書いてある
+   条件を検査するが、必要な条件が全部書かれているかは見ない。
 3. 配る file の managed-by の見出し(`Managed by chezmoi`)。profile を切り替えた後に残った file を、doctor の managed-path
    orphans の節がこれで見つける。見出しを置けない形式なら、機能の節で別に見つけるか、見つけられないことを機能の docs に書く。
 4. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
