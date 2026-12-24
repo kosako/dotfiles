@@ -37,15 +37,26 @@ AI tool の導入は software catalog の capability(`installPackages` / `instal
   `git clone` も allow に**入れない**
   (任意 remote への network 取得で、URL 自体が injection 下では covert channel になる —
   都度承認)。
-- **マシン外に出る操作(push・PR/issue/comment 作成・release・外部送信)と昇格系
-  (sudo・auth login)は無確認 allow にしない**。都度承認を通す。例外は Claude の managed な allow の
-  `personal-merged-branch-cleanup` の 1 本(#505)。`--remote` で remote の branch を消すが、個人の repo で、merge 済みで、
-  失う commit が無いことを script が確かめてから比較つきで消す。もう 1 つの例外は、Claude の local の file から足す
-  `WebFetch(domain:<host>)` の allow(#538)。読み取りだけで、host は人が 1 つずつ書いた先に限り(`*` は受け付けない)、
-  ほかの種類の rule は足せない。URL に情報を載せて外に出せる穴は残るが、人が選んだ host に限る代わりに受け入れる
-  ([claude-settings](claude-settings.md) の「local の allow」)。将来は write-gate hook
-  (未実装。#131 はこれを実装せずに close。現在は追跡 issue なし)で「untrusted がセッションに
-  無ければ自律許可」の context-gated に置き換える(下記 #119 節の write 規則が目標形)。
+- **マシン外に出る操作(push・PR/issue/comment 作成・release・外部送信)と昇格系(sudo・auth login)は、tool の allow に
+  入れない**。allow に入れた操作は、人も分類器も見ないまま走る。例外は、Claude の allow に置いた次の 3 つだけ。
+  - `personal-merged-branch-cleanup` の 1 本(#505)。`--remote` で remote の branch を消すが、個人の repo で、merge 済みで、
+    失う commit が無いことを script が確かめてから比較つきで消す。
+  - 手元の file から足す `WebFetch(domain:<host>)`(#538)。読み取りだけで、host は人が 1 つずつ書いた先に限り(`*` は
+    受け付けない)、ほかの種類の rule は足せない。URL に情報を載せて外に出せる穴は残るが、人が選んだ host に限る代わりに
+    受け入れる([claude-settings](claude-settings.md) の「local の allow」)。
+  - Pencil の MCP(`mcp__pencil`。server 全体。#758)。design の作業は 1 回の操作ごとに tool を呼ぶので、確認を挟むと使えない。
+    動くのは Pencil の app を開いている間だけ。限界は 2 つある。`batch_design` は、文字列を AI の画像生成か Unsplash の検索に
+    送れる(送り先の host を選ぶ引数は無い)。`export_nodes` は、任意の directory に file を書ける。どちらも Pencil 1.1.26 の
+    tool の説明で確かめたもので、実際の送信は試していない。
+- **外向きの操作は、誰が決めてよいかで 2 つに分ける**(#758)。これは方針で、実際に止まるかは動かし方で違う(下の
+  「動かし方ごとの止まり方」)。確認の画面が出ない動かし方では、agent が自分から人に聞く。
+  - 人の確認が要る操作: 下の「Prohibited By Default」と「Approval Required」の操作、昇格系、個人の repo でない先への
+    書き込み。どちらの一覧にも無い外向きの操作も、こちらとして扱う。
+  - 個人の repo で agent がしてよい操作: feature branch への push、Issue・PR・コメントの作成、別の AI の review と必須の
+    check を満たした PR の merge。条件の正本は、agent-tools が配る運用 instruction の「個人 project の GitHub の操作と
+    merge」。制限を緩める PR だけは、人が merge する(上の #738)。
+  - 将来は、write-gate hook(未実装。#131 はこれを実装せずに close。現在は追跡 issue なし)で、「untrusted がセッションに
+    無ければ自律許可」の context-gated に置き換える(下記 #119 節の write 規則が目標形)。
 - **一時許可は堆積させず棚卸しする**。Codex rules はリセット操作を機械化済み
   (`chezmoi apply` = baseline へ戻す。定期実行までは仕組み化しておらず、doctor / drift
   表示が棚卸しのトリガー)。projects trust はリセット手段がない(codex 所有)ため
@@ -62,7 +73,8 @@ AI tool の導入は software catalog の capability(`installPackages` / `instal
 ## Default
 
 AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う: ローカル完結の read は無確認で許可、
-マシン外に出る操作と昇格系は都度承認、secret の読取は deny。これは方針で、tool ごとの実装の射程は次のように異なる。
+マシン外に出る操作は「原則」の 2 つの分け方に従い、昇格系は人の確認、secret の読取は deny。これは方針で、tool ごとの実装の
+射程は次のように異なる。
 
 - secret の読取 deny: Claude Code は managed の `permissions.deny`(claude-settings module が active な
   personal)、OpenCode は `permission` の床(opencode-settings module が active な personal。project / local
@@ -72,7 +84,7 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
   `[permissions.filesystem] deny_read` が効く。Codex が sandbox の中で走らせる command から、
   `~/.ssh` と `~/.aws` の読み取りを止める(#641)。置き方と射程は
   [ai-environment-boundary](ai-environment-boundary.md) を参照。
-- 外向き操作・昇格の都度承認: OpenCode は bash の既定を ask にし、local で完結する読み取りと git の操作だけを allow に
+- 外向き操作・昇格: Claude Code と Codex は、床に外向き全般の rule を持たない(下の「動かし方ごとの止まり方」)。OpenCode は bash の既定を ask にし、local で完結する読み取りと git の操作だけを allow に
   戻す(#381。それまでは床に列挙した command だけが ask で、`ssh` / `scp` / `npm publish` などは allow all の既定に
   落ちていた)。allow に戻した command は、その後ろに置いた ask / deny(`git push`、作業を捨てる git、hook の skip
   など)に負ける。allow に戻した command も設定や環境変数で別の program を起動しうる(git の hook・fsmonitor・
@@ -88,9 +100,11 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
   直後の `--no-verify` は prompt。`git commit` / `git checkout`
   の allow はユーザー判断で残す)。複数の rule に一致すると最も厳しい判定が勝つので、forbidden / prompt は allow に
   優先する(`codex execpolicy check` で実測)。Codex の rules は command しか見ないので、note への書き込みの deny に
-  相当するものは無い。どれも command の文字列への照合で、steering であって境界ではない。
+  相当するものは無い。どれも command の文字列への照合で、steering であって境界ではない。既にある branch の先端を付け替える
+  `git checkout -B`・`git switch -C`・`git branch -C` は、`branch -f` と結果が同じだが、どの床も確認の対象に入れていない
+  (新しい branch を作るときにも使う形で、消えた commit は reflog から戻せる。#758)。
 - 上の項目を除き、ローカルでの書き込みや破壊的な操作(`rm` など)の確認要否は原則では定めず、tool の既定に委ねる(OpenCode は
-  bash を既定 ask にして local の command だけを allow に戻し、read / edit は allow all の上に床を置く形、Claude Code は managed settings に承認モードを置かず harness 既定の確認に従う形、
+  bash を既定 ask にして local の command だけを allow に戻し、read / edit は allow all の上に床を置く形、Claude Code は managed settings に mode を置かず、起動時の mode に従う形、
   Codex は承認 rules の baseline と codex 所有の approval_policy に従う形)。
 
 下記「Prohibited By Default」「Approval Required」に挙げた操作も方針として無確認では行わせないが、tool の既定で
@@ -99,10 +113,54 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
 その他の既定:
 
 - secret store は直接読ませない。Claude と OpenCode の床で、keychain の password の読み出し・dump・export と gh token の表示は deny、1Password の CLI(`op`。読み出し系の `op read` / `op item get` / `op run` などは global option の位置を問わないので program 単位)は ask にそろえている(#315)。Codex は rules の baseline で、env の一覧・gh token の表示(`gh auth token` と、表示の flag が `gh auth status` の直後にある形)・keychain の password の読み出し・dump・export(前に `-q` / `-v` を置く形を含む)を forbidden、`security` 全体・`gh auth` 全体・1Password の CLI を prompt にしている。prefix は固定の token にしか一致しないので、それ以外の option の置き方は program 単位の prompt で受け、`auth` より前に option を置いた `gh` は拾わない(`gh` 全体を prompt にすると読み取り系の `gh` の allow まで止まるため。#334)。
-- AWS の CLI(#639)は、SSO(`aws sso login`)の session がある間、agent が走らせる command が本人として account に効く。そこで、認証情報を表示する command は profile を問わず止める(Claude と OpenCode は deny、Codex は forbidden)。対象は `aws configure export-credentials` と `aws sso get-role-credentials` で、Claude と OpenCode では `~/.aws` の下の file の `cat` も止める。それ以外の `aws` の command は、すべて毎回の確認にする(Claude と OpenCode は ask、Codex は prompt)。`aws sts assume-role` などもこの確認に入る。AWS CLI は global option をどこにでも置けるので、Claude と OpenCode の deny は option を前や間に置く形も拾う。Codex の prefix は `--profile x` のような option を飛ばせないので、その形は `aws` 全体の prompt が受ける。`aws` の allow は無いので、どの形も確認なしには走らない。Codex の対象は command だけで、2 つの表示の forbidden と `aws` 全体の prompt に限る。prefix の rule は token ごとの固定の値にしか一致せず、path の wildcard を書けない。SSO の cache の file(`~/.aws/sso/cache/<hash>.json`)は名前が決まらず、path を並べても守りにならない。そのため Codex では、`~/.aws` の下の file を shell で読むことは rules では止まらない(`~/.ssh` と同じ)。personal の Mac では、Codex の managed requirements の `deny_read` が、Codex が sandbox の中で走らせる command からの読み取りを止める(#641。置き方と射程は [ai-environment-boundary](ai-environment-boundary.md))。
+- AWS の CLI(#639)は、SSO(`aws sso login`)の session がある間、agent が走らせる command が本人として account に効く。そこで、認証情報を表示する command は profile を問わず止める(Claude と OpenCode は deny、Codex は forbidden)。対象は `aws configure export-credentials` と `aws sso get-role-credentials` で、Claude と OpenCode では `~/.aws` の下の file の `cat` も止める。それ以外の `aws` の command は、すべて毎回の確認にする(Claude と OpenCode は ask、Codex は prompt)。`aws sts assume-role` などもこの確認に入る。AWS CLI は global option をどこにでも置けるので、Claude と OpenCode の deny は option を前や間に置く形も拾う。Codex の prefix は `--profile x` のような option を飛ばせないので、その形は `aws` 全体の prompt が受ける。`aws` の allow は無いので、rules を読む Codex では、どの形も確認なしには走らない(`--ignore-rules` で起動した Codex では走る。下の「動かし方ごとの止まり方」)。Codex の対象は command だけで、2 つの表示の forbidden と `aws` 全体の prompt に限る。prefix の rule は token ごとの固定の値にしか一致せず、path の wildcard を書けない。SSO の cache の file(`~/.aws/sso/cache/<hash>.json`)は名前が決まらず、path を並べても守りにならない。そのため Codex では、`~/.aws` の下の file を shell で読むことは rules では止まらない(`~/.ssh` と同じ)。personal の Mac では、Codex の managed requirements の `deny_read` が、Codex が sandbox の中で走らせる command からの読み取りを止める(#641。置き方と射程は [ai-environment-boundary](ai-environment-boundary.md))。
 - token は短命・scope限定にする。
 - work / client では会社・クライアントポリシーを優先する。
 - install / network tunnel / production access は明示承認が必要。
+
+## 動かし方ごとの止まり方
+
+同じ rule でも、動かし方によって止まり方が違う(#758)。表の「人に聞く」は、承認の画面を出して答えを待つこと。「拒否」は、
+聞かずに走らせないこと。**限界** と書いた欄は、人の確認なしに走りうる。載せるのは測った結果だけで、rule を変えた PR が
+自分の欄を直す。
+
+Claude Code(2.1.358、2026-12-24 に実測。personal の permissions)。端末の対話は、mode を指定しなければ auto で始まる。
+
+| 操作 | 対話の auto | 対話の Manual | `-p`(mode の指定なし) |
+| --- | --- | --- | --- |
+| deny に当たる(secret の表示と読み取り、`git commit --no-verify`) | 拒否 | 拒否 | 拒否 |
+| ask に当たる(作業を捨てる git、`op`、`aws`) | 人に聞く | 人に聞く | 拒否 |
+| rule の無い外向きと昇格(`git push`、PR の作成、`gh release create`、`npm publish`、`sudo`) | **限界**: 分類器の model だけが判定する | 人に聞く | 拒否 |
+| rule の無い、消す・付け替える操作(`rm`、`git checkout -B`) | **限界**: 作業 directory の中の `rm` は判定も無しに走り、`git checkout -B` は分類器だけが判定する | 人に聞く | 拒否 |
+
+- `-p` に `--permission-mode auto` を付けると、下の 2 行は対話の auto と同じになる。ask は拒否のまま。その中の
+  subagent でも、上の 3 行は同じ結果だった。
+- 本物の分類器が何を止めるかは測っていない。模擬の分類器が「止める」と答えれば走らず、「許す」と答えれば人に聞かずに走る
+  ことだけを確かめた。分類器が止めることを前提に rule を決めない。
+- 測り方: 使い捨ての home、この repo から描いた permissions、loopback の模擬の model、ダミーの command。`-p` では deny 27 形・
+  ask 22 形・外向き 12 形を打ち、対話では各欄 1〜5 形を打った。Bash と Read だけの結果で、WebFetch と MCP は測っていない。
+- この測り方は、分類器を手元に向ける `CLAUDE_CODE_AUTO_MODE_SERVER=0` に頼る。Claude Code は、2027-02-16 からこの指定が
+  効かなくなると表示する。その後は、auto の欄を別の方法で測る。
+
+Codex(0.177.4、2026-12-24 に実測。personal の rules、`/etc/codex/requirements.toml` を置いた Mac、network を開けていない
+sandbox)。「rules を読む無人」は、approval_policy が `never` の `codex exec`。
+
+| 操作 | 対話(on-request) | rules を読む無人 | `--ignore-rules` の無人(agent-tools の review と worker) |
+| --- | --- | --- | --- |
+| forbidden に当たる command(環境変数の一覧、token の表示、`git commit --no-verify`) | 拒否 | 拒否 | **限界**: sandbox の中で、聞かずに走る |
+| prompt に当たる command(作業を捨てる git、`op`、`security`) | 人に聞く | 拒否 | **限界**: sandbox の中で、聞かずに走る |
+| `~/.ssh` と `~/.aws` の file の読み取り | sandbox が止める | sandbox が止める | sandbox が止める |
+| rule の無い外向き(`git push`、PR の作成) | 聞かずに走るが、sandbox が network を止める | 対話と同じ | 対話と同じ |
+| rule の無い、消す・付け替える操作(`rm`、`git checkout -B`) | **限界**: 聞かずに走る。書ける先は sandbox が決める | 対話と同じ | 対話と同じ |
+| sandbox の制限を緩める要求(`require_escalated`) | 人に聞く | 拒否 | 拒否 |
+
+- sandbox が書き込みを許す先は、`workspace-write`(worker と普段の設定)では作業 directory・`/tmp`・`$TMPDIR`。`read-only`
+  (review)では、どこにも書けなかった。
+- 測り方は Claude Code と同じで、対話は app-server に client をつないで承認の要求を見た。network は、loopback への `curl` が
+  つながらないことで確かめた。
+- requirements.toml の無い Mac では、`~/.ssh` と `~/.aws` の行は成り立たない(rules では file の読み取りを止められない)。
+
+OpenCode はこの表に載せていない。床の中身は [opencode-settings](opencode-settings.md) を参照。
 
 ## Directory Policy
 
@@ -152,8 +210,8 @@ untrusted。
 #137 で登録した read-steering hook(raw な `gh` 読取を safe-gh へ誘導する
 `personal-safe-gh-hook`。fail-open steering)、それに Phase 3(#131、2026-07-10 close)で
 agent-tools 側に実装した credential 隔離(token 隔離 session で起動したときだけ効く hard 層)まで。
-Phase 3 で入った隔離 reader は steering であって hard ではない。OS egress firewall は別 tier・
-将来 opt-in として #188 で追跡している(未実装)。context-gated な write を判定する write-gate hook は
+Phase 3 で入った隔離 reader は steering であって hard ではない。OS egress firewall は未実装で、#188 は
+2026-10-20 に not planned で close した(再開の条件は #188 のコメント)。context-gated な write を判定する write-gate hook は
 未実装(#131 はこれを実装せずに close。現在は追跡 issue なし。射程と限界は
 [ai-environment-boundary](ai-environment-boundary.md))。
 

@@ -39,7 +39,7 @@ personal project として段階的に作っている。現時点の実装状況
 | Git signing(SSH 署名 + 1Password、opt-in、[docs/git-identity.md](docs/git-identity.md) の「SSH 署名」) | 実装済み・実機適用済み(#85/#97) |
 | VS Code settings の管理 | 管理しない(未使用のため見送り #16、dormant 配線も削除済み #145) |
 | SSH(ssh-1password)の管理([docs/ssh.md](docs/ssh.md)) | 実装済み・実機適用済み(personal のみ、#17/#121) |
-| GitHub injection 防御(secret floor / MCP deny / safe-gh 誘導 hook の登録、steering 層で enforcement 境界ではない。hook・reader の実体は agent-tools、[docs/policy-model.md](docs/policy-model.md) の「GitHub injection guard」) | 実装済み・実機適用済み(personal のみ、#119 Phase 2 と #137/#181。epic #119 と #131 は close 済み。OS egress firewall は #188 に切り出して需要待ち、write-gate hook / 制限 context の launcher は未実装で追跡 issue なし) |
+| GitHub injection 防御(secret floor / MCP deny / safe-gh 誘導 hook の登録、steering 層で enforcement 境界ではない。hook・reader の実体は agent-tools、[docs/policy-model.md](docs/policy-model.md) の「GitHub injection guard」) | 実装済み・実機適用済み(personal のみ、#119 Phase 2 と #137/#181。epic #119 と #131 は close 済み。OS egress firewall は #188 に切り出し、需要が無いので not planned で close、write-gate hook / 制限 context の launcher は未実装で追跡 issue なし) |
 | Git hook gates 配線(commit 境界の public-safety / git-identity / AI trailer gate、実体は agent-tools、[docs/git-hook-gates.md](docs/git-hook-gates.md)) | 実装済み・実機適用済み(personal のみ、#196/#239) |
 | 品質ループ hook 配線(PostToolUse fast-edit-check / Stop changed-scope-qa、実体は agent-tools・宣言は `checks.local.json`、[docs/policy-model.md](docs/policy-model.md) の「quality loop hooks」) | 実装済み・実機適用済み(personal のみ、#199) |
 | herdr integration hook 配線(SessionStart → herdr-agent-state.sh、実体は `herdr integration install` が配置・版管理、[docs/policy-model.md](docs/policy-model.md) の「herdr integration」) | 実装済み・実機適用済み(personal のみ、#225) |

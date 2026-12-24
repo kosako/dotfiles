@@ -115,6 +115,10 @@ project 自身の deny / ask が止めないものを warn する(rule の
   - `env` は object 全体を managed にする(`hooks` と同じ)。live の `env` に手で足した変数は apply で消える。host
     固有の環境変数は [local-overrides](local-overrides.md) の経路に置く。
   - それ以外の key(`modelSettings` / `autoMode` / Claude Code が後から足す key)は、位置も値もそのまま残す。
+  - `permissions` は object 全体を managed にする。対話の開始の mode(`permissions.defaultMode`)や
+    `permissions.disableAutoMode` を手で書いても、次の apply で消え、既定の auto に戻る。auto を止めたいときは、top-level に
+    `"disableAutoMode": "disable"` を書く。top-level の知らない key は apply で残り、対話は Manual で始まる
+    (2.1.358 で実測。#758)。
 - 合成しても live の file と意味が同じなら、live の byte をそのまま返す(初回の apply が書いた 1 行の配列なども
   整形し直さないので、`chezmoi diff` は空のまま)。変わるときは jq が 2 space の indent で出す(Claude Code が
   書く形と同じ)。
@@ -166,9 +170,10 @@ AWS CLI は global option(`--profile` など)を subcommand の前にも間に�
 `aws --profile x configure export-credentials` のような置き方も拾う。`*` は空白もまたぐので、
 `aws configure list --profile export-credentials` のように語を値として書いただけの command も deny になる。
 安全な側に倒れる過剰な一致として受け入れる。**Read 側 deny を
-主軸**とする(Read tool はコマンド経由でない読取にも効く。Bash matcher は `head` / `xxd` /
-`python open()` 等の等価経路で迂回できる leaky steering なので、path ごとの Bash 列挙は
-意図的にしない。#136)。`gateGitHubMcp=true`(personal 既定)で
+主軸**とする(Read tool はコマンド経由でない読取にも効く。Bash matcher は等価経路で迂回できる
+leaky steering なので、path ごとの Bash 列挙は意図的にしない。#136)。Read の deny は、Claude Code が file を読む command と
+認識する `cat` / `head` / `tail` / `sed` / `grep` / `awk` / `base64` / `jq` / `cp` にも効く。`xxd` / `less` / `tar` や、
+`python3` / `ruby` の script には効かない(2.1.358 で実測。#758)。`gateGitHubMcp=true`(personal 既定)で
 `mcp__github`(server 全体)の deny を足して計 47 件(下の #304 の 4 件と #530 の 2 件と #642 の 6 件を含む。home の path に特殊な文字があると #642 は 4 件で、ここからの計も 2 件ずつ少ない)、`gateUnusedClaudeMcp=true`(personal 既定。#341)で claude.ai の Gmail / Google Calendar / Google Drive / Claude Docs / Notion(#530)の connector(server 全体)と Notion の書込 tool の deny 32 件(名前 29 と動詞の glob 3。#744)を足して計 84 件、`enforceAiSandbox=true` で human-legit gate
 (`.env` 読取 / main・master への push の deny、release / branch-protection の ask)を
 追加する。`permissions.ask` には、1Password の CLI 全体(`Bash(op *)`)を常時出力する(`op read` / `op item get` /
@@ -176,7 +181,7 @@ AWS CLI は global option(`--profile` など)を subcommand の前にも間に�
 場面があるので deny ではなく承認、#315)。AWS CLI 全体(`Bash(aws *)`)も常時 ask にする(#639)。SSO の session
 (`aws sso login`)がある間は、どの `aws` の command も本人として account に効く。global option はどこにでも置けるので、
 これも program 単位にし、profile は問わない。`aws sts assume-role` などはこの ask に入り、個別には止めない。
-認証情報の表示は上の deny が先に当たる(deny は ask より先に見る)。`permissions.allow` は `mcp__pencil` と、下の片付けの script の 1 本だけ。
+認証情報の表示は上の deny が先に当たる(deny は ask より先に見る)。`permissions.allow` は `mcp__pencil`(理由と限界は [ai-policy](ai-policy.md) の「原則」)と、下の片付けの script の 1 本だけ。
 
 **merge 済みの branch の片付け(#505)**: squash merge の branch は `git branch -d` では消せず、`git branch -D` と
 `git push --delete` は下の ask に当たる。直近 30 日で ask に当たった Git の呼び出し 226 回のうち 56% がこの片付けだった。
@@ -186,8 +191,9 @@ default branch でなく、tip が merged の PR の head と一致すること�
 `docs/merged-branch-cleanup.md`。
 
 - 規則は deny → ask → allow の順に見る。`git branch -D` を直接打てば、今までどおり確認になる。
-- Bash の規則は command の文字列に当たるので、`~/` で書く。絶対 path や `$HOME` の形では当たらず、既定の確認になる。
-- `&&` などでつないだ command は Claude Code が分けて照合し、つないだ先が allow に無ければ確認になる。
+- Bash の規則は command の文字列に当たるので、`~/` で書く。絶対 path や `$HOME` の形では当たらず、rule の無い command と同じ扱いになる
+  (Manual は人に聞き、auto は分類器が判定する。[ai-policy](ai-policy.md) の「動かし方ごとの止まり方」)。
+- `&&` などでつないだ command は Claude Code が分けて照合し、つないだ先が allow に無ければ、上と同じ扱いになる。
 - 手順の守りであって境界ではない。script は agent と同じ OS user が書き換えられる。
 
 **破壊的な git・hook の skip・参照先 note(#304)**: agent-tools#204 が hook を作らずに各 host の permission へ
@@ -219,7 +225,8 @@ default branch でなく、tip が merged の PR の head と一致すること�
   `~/.zshrc.local` と `~/.zprofile.local`(secret を置く local override。[local-overrides](local-overrides.md)。後者は #381)、
   OpenCode の local 設定 `~/.config/opencode/opencode.local.json`(provider の option、MCP の header)。
   doctor は値を出さないが、Codex の設定の調査など正当な理由もありうるので、deny ではなく承認。
-  この ask は Read tool に効き、Bash の `cat` などには効かない。要らない控えは人が消すのが確か。
+  この ask は Read tool に効き、Bash の `cat` などには効かない。auto では、その `cat` は分類器だけを通り、人には聞かれない
+  (2.1.358 で実測。#758)。要らない控えは人が消すのが確か。
 
 日常の git(普通の commit / push、`--force-with-lease`、branch の作成・切替・force なしの rename、merge 済みの `-d`、
 `--soft` / mixed の reset、`stash pop` / `list`、`worktree add`(`--force` つきも)、force なしの `worktree remove` など)は止めない。これらの判定は `scripts/test-claude-settings.sh` が、Claude Code の docs の照合規則で git の
@@ -248,7 +255,8 @@ home を絶対 path で書いた `Bash(find <home> *)`、`Bash(find <home>/ *)` 
 - 起点が広い `find` は、ほかの app の領域や書類などの folder に入る。macOS は、agent が動く terminal の名前で
   アクセスの許可の画面を出す。24 時間の記録(2026-11-24〜25)で画面は 5 回出て、どれも `/` か home を起点にした `find` と
   時刻が一致した。うち 4 回はこの rule に当たる書き方で、1 回は相対 path で home を指した形(当たらない)だった。
-- deny にしたのは、起点を絞れば足りるため(repo、その親、`~/.claude` など)。ask では無人の session が確認待ちで止まる。
+- deny にしたのは、起点を絞れば足りるため(repo、その親、`~/.claude` など)。ask にしても、`-p` の session では拒否になって
+  deny と変わらず、人のいない対話の画面では確認待ちで止まる。
   本当に全体を探すときは、人が自分の terminal で実行する。
 - home の絶対 path の 2 件は後から足した。最初の 4 件を入れた後に次に画面が出たのは、`find <home> -maxdepth 4` の形
   だった。過去 1 か月の session の記録で、この形は 3 回使われていた。`<home>` は apply のときの home(`.chezmoi.homeDir`)で、
@@ -362,7 +370,7 @@ template は出さない。`env` は object 全体を managed にするので、
 形を絞る理由:
 
 - `Bash` やほかの tool の allow を足せると、`git push` や `Bash(*)` を file 1 つで確認なしにできてしまう。
-  [ai-policy](ai-policy.md) は、マシンの外に出る操作を都度承認にしている。WebFetch の読み取りを、人が選んだ host に
+  [ai-policy](ai-policy.md) は、マシンの外に出る操作を allow に入れないことにしている。WebFetch の読み取りを、人が選んだ host に
   限って例外にする(ai-policy の「原則」)。ほかの種類が要るときは、別の Issue で範囲を決める。
 - Claude Code の `WebFetch(domain:...)` は、`*` を含むと subdomain や全部の host に広がる(`domain:*.example.com` は
   subdomain の全部、`domain:*` は全部の host)。`*` を受け付けず、一致を書いた host だけにする。`domain:example.com` は

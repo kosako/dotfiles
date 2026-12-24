@@ -63,7 +63,7 @@ work / client には配らない(`opencode-settings` module を持たない。cl
     option を挟む形も。#315)、`cat *~/.aws/*`(2 つの `cat` は path の前の `*` で `cat -n` や `cat --` も拾う。`cat *` の allow より後に置く)と AWS の認証情報の表示(`aws *configure* export-credentials*` /
     `aws *sso* get-role-credentials*`。global option を前や間に置く形も。#639))は **map の末尾**に置く(last-match-wins で、
     後続の広い ask に deny を弱めさせないため)。Claude の secret floor と同じ集合(#315・#639)。
-    ([ai-policy](ai-policy.md): ローカル完結の read は無確認、外向きと昇格は都度承認。)
+    ([ai-policy](ai-policy.md): ローカル完結の read は無確認、外向きと昇格は allow に入れない。)
     read の allow に戻した gh は、後ろに置いた `--jq` の式も通す。gh の jq は環境変数(`env` / `$ENV`。`GH_TOKEN` を含む)を
     読めるので、`env` か `ENV` の文字を含む gh の command(`gh *env*` / `gh *ENV*`)を **ask** にする(#504)。read の
     allow より後ろ、deny の前に置く(後ろに置くと `gh secret list --env x` の deny を弱める)。`--jq .number` のような普通の
