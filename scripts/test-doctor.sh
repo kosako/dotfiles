@@ -535,7 +535,7 @@ at_fakebin="$fixture_home/at-fakebin"
 mkdir -p "$at_fakebin"
 cat > "$at_fakebin/yq" <<SH
 #!/bin/sh
-case "\$*" in *'select(tag'*) exit 1 ;; esac
+case "\$*" in *'.sync_targets[] |'*) exit 1 ;; esac
 exec $(shell_quote_safe "$(command -v yq)") "\$@"
 SH
 chmod +x "$at_fakebin/yq"
