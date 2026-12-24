@@ -455,6 +455,75 @@ file_owner_uid() {
   fi
 }
 
+# stat modification time (epoch seconds) portably, like file_mode.
+file_mtime() {
+  if [[ "$(uname)" == "Darwin" ]]; then
+    stat -f '%m' "$1"
+  else
+    stat -c '%Y' "$1"
+  fi
+}
+
+# utc_time_age TIME NOW — how old TIME, a UTC time in the form
+# private-backup.sh writes (2026-06-19T00:00:00Z), is at the epoch NOW:
+# ", N days ago" or ", dated in the future"; nothing for any other text.
+utc_time_age() {
+  local epoch
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 0
+  epoch="$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null)" || return 0
+  if [[ "$2" -lt "$epoch" ]]; then
+    printf ', dated in the future'
+  else
+    printf ', %s days ago' "$((($2 - epoch) / 86400))"
+  fi
+}
+
+# launchd_job_answer RC — what `launchctl print gui/<uid>/<label>` said about
+# a job (#765), from its exit status RC (empty: no answer in time) and its
+# output on stdin. Prints three lines, none of them empty: the kind, the
+# job's state, and how its last run ended ("-" where there is nothing).
+#   loaded      RC 0 with the job's own state line. The state is launchctl's
+#               word; the end is `exit N` (with launchctl's name for N),
+#               `signal S`, `none` (no run has ended), or `unknown`
+#               (launchctl shows neither a code nor a signal: a run ended by
+#               a signal has no exit code line)
+#   no-state    RC 0 without that line
+#   not-loaded  exit 113: launchctl knows no such job
+#   no-answer   no answer in time
+#   failed      any other exit status
+# Only the job's own lines count, which start with one tab: nested blocks
+# (endpoints, coalitions) have state lines of their own, indented further.
+launchd_job_answer() {
+  local line state="" code="" signal="" end
+  case "$1" in
+    0) ;;
+    113) printf 'not-loaded\n-\n-\n'; return 0 ;;
+    "") printf 'no-answer\n-\n-\n'; return 0 ;;
+    *) printf 'failed\n-\n-\n'; return 0 ;;
+  esac
+  while IFS= read -r line; do
+    case "$line" in
+      $'\tstate = '*) [[ -n "$state" ]] || state="${line#$'\tstate = '}" ;;
+      $'\tlast exit code = '*) [[ -n "$code" ]] || code="${line#$'\tlast exit code = '}" ;;
+      $'\tlast terminating signal = '*) [[ -n "$signal" ]] || signal="${line#$'\tlast terminating signal = '}" ;;
+    esac
+  done
+  if [[ -z "$state" ]]; then
+    printf 'no-state\n-\n-\n'
+    return 0
+  fi
+  if [[ -n "$signal" ]]; then
+    end="signal $signal"
+  elif [[ "$code" == "(never exited)" ]]; then
+    end=none
+  elif [[ -n "$code" ]]; then
+    end="exit $code"
+  else
+    end=unknown
+  fi
+  printf 'loaded\n%s\n%s\n' "$state" "$end"
+}
+
 # path_facts PATH — what codex_requirements_state takes for one path:
 # "absent" (absence confirmed), "unknown" (neither there nor confirmed
 # absent, or owner / mode unreadable), or "<kind> <uid> <mode>" with kind

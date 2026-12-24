@@ -280,9 +280,15 @@ secret ではないが repo にはコミットしない)。
 - doctor の「private-backup auto」節: 2 つの file、置き場の file の有無と形、wrapper の記録(前回の run の結果、前回の完全な
   自動の backup からの日数、job が数えた archive の数)、`launchctl print` での job の状態。置き場の path は出さず、置き場にも
   触れない(agent の shell から iCloud Drive の path を確かめると、許可の画面が出うるため。#662)。置き場の file がある間、
-  前回の完全な backup が 14 日より古ければ warn。前回の run が失敗・不完全・不明・途中(`started`)なら warn。記録の値は
-  型と形と食い違いを確かめ、合わない記録は 1 行の warn にして、その値を結果としては出さない。run の合間の not running は正常。
-  module の無い profile に plist が残っていれば action。
+  前回の完全な backup が 14 日より古ければ warn。完全な backup がまだ無いときも warn。前回の run が失敗・不完全・不明・
+  途中(`started`)なら warn。置き場の file が 14 日より古いのに記録が無ければ、job が動いていないか、記録を書く前に
+  止まっているので warn(#765)。記録の値は「動き」に書いた規則で確かめ、合わない記録は 1 行の warn にして、その値を
+  結果としては出さない。
+- job の状態の読み方は、ほかの launchd の job と同じ([scripts/README.md](../scripts/README.md) の `doctor.sh`)。run の合間の
+  not running は正常。最後の run が失敗か signal で終わっていれば warn。その失敗が記録にも出ているときは、記録の warn に
+  まとめて、job の行は item にする。
+- 手で取る backup の節は、最後の backup の日時に経過日数を添える。古さは warn にしない(自動の job を使わない Mac では、
+  いつも出る warn になるため)。
 - preflight: 2 つの file の置換の warn。
 
 ## 安全境界(スクリプトが守る規約)

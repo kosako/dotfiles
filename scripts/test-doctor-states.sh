@@ -78,4 +78,37 @@ check_state "an unreadable count comes before a held-back entry" uncounted agent
 check_state "an empty count is unreadable" unreadable agent_tools_missing_state "" 0 0
 check_state "a null count is unreadable" unreadable agent_tools_missing_state null 0 0
 
+section "unit: how old a recorded UTC time is (#765)"
+check_state "three days and a bit" ", 3 days ago" utc_time_age 2026-06-19T00:00:00Z 1782090000
+check_state "under a day" ", 0 days ago" utc_time_age 2026-06-19T00:00:00Z 1781827200
+check_state "later than now" ", dated in the future" utc_time_age 2026-06-19T00:00:00Z 1781827199
+check_state "a text that is not such a time adds nothing" "" utc_time_age "2026?[2J" 1781827200
+check_state "a time no calendar has adds nothing" "" utc_time_age 2026-13-45T00:00:00Z 1781827200
+
+section "unit: what launchctl print says about a job (#765)"
+# job_answer RC LINE... — launchd_job_answer's three lines joined by "|",
+# for LINE as the job's own lines, after a nested block whose deeper lines
+# must not be read. The text is a here-string, as doctor gives it: for an RC
+# other than 0 the function ends without reading, and a writer in a pipe is
+# then killed by SIGPIPE when it is late.
+job_answer() {
+  local rc="$1" text
+  shift
+  text="$(printf 'gui/501/local.x = {\n\tendpoints = {\n\t\tstate = active\n\t\tlast exit code = 9\n\t}\n'
+    [[ $# -eq 0 ]] || printf '\t%s\n' "$@"
+    printf '}\n')"
+  launchd_job_answer "$rc" <<< "$text" | paste -s -d '|' -
+}
+check_state "a run that exited 0" "loaded|not running|exit 0" job_answer 0 "state = not running" "last exit code = 0"
+check_state "a code comes with launchctl's name for it" "loaded|not running|exit 78: EX_CONFIG" job_answer 0 "state = not running" "last exit code = 78: EX_CONFIG"
+check_state "no run has ended" "loaded|running|none" job_answer 0 "state = running" "last exit code = (never exited)"
+check_state "a run ended by a signal has no exit code line" "loaded|not running|signal Killed: 9" job_answer 0 "state = not running" "last terminating signal = Killed: 9"
+check_state "a signal comes before a code" "loaded|not running|signal Killed: 9" job_answer 0 "state = not running" "last exit code = 0" "last terminating signal = Killed: 9"
+check_state "neither a code nor a signal is unknown, never exit 0" "loaded|not running|unknown" job_answer 0 "state = not running" "last exit reason = JETSAM_REASON_MEMORY_IDLE_EXIT"
+check_state "the job's first own line counts" "loaded|running|exit 1" job_answer 0 "state = running" "last exit code = 1" "state = other" "last exit code = 0"
+check_state "only a nested state is no state" "no-state|-|-" job_answer 0
+check_state "exit 113 is not loaded" "not-loaded|-|-" job_answer 113 "state = running"
+check_state "another failure is not not-loaded" "failed|-|-" job_answer 5 "state = running"
+check_state "no answer in time" "no-answer|-|-" job_answer "" "state = running"
+
 exit "$status"
