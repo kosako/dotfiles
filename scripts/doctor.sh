@@ -4801,6 +4801,8 @@ else
     # Null-safe queries plus `|| true` keep doctor report-only even if
     # the JSON is malformed (a failed substitution would trip set -e).
     sj() { display_safe "$(printf '%s' "$status_json" | yq -p json "$1" 2>/dev/null || true)"; }
+    # tj: the same for the rows of sync_targets, made below.
+    tj() { display_safe "$(printf '%s' "$agent_tools_target_rows" | yq -p json "$1" 2>/dev/null || true)"; }
     contract_version="$(sj '.contract_version // ""')"
     if [[ "$contract_version" != "3" ]]; then
       warn "agent-tools status contract_version=${contract_version:-unknown}, expected 3 (not interpreting fields)"
@@ -4819,13 +4821,37 @@ else
         warn "agent-tools manifest validation errors present"
       fi
 
+      agent_tools_review="$(sj '.register.human_review_required')"
+      # A list that is not there would be counted as 0 targets, so the list
+      # itself is checked first. Then every row is made of three strings, once:
+      # a value that is not a string, or has no letter, digit or sign in it,
+      # becomes "unknown". The queries below read these rows (tj), so one odd
+      # row cannot fail a query and hide the others.
+      agent_tools_targets_tag="$(sj '.sync_targets | tag')"
+      agent_tools_target_rows="[]" agent_tools_stale_targets=""
+      if [[ "$agent_tools_targets_tag" == '!!seq' ]]; then
+        # shellcheck disable=SC2016 # yq's own expression, not the shell's
+        agent_tools_row='{"tool": ((.tool | select(tag == "!!str") | select(test("[\pL\pN\pP\pS]"))) // "unknown"), "name": ((.name | select(tag == "!!str") | select(test("[\pL\pN\pP\pS]"))) // "unknown"), "state": ((.state | select(tag == "!!str") | select(test("[\pL\pN\pP\pS]"))) // "unknown")}'
+        if agent_tools_target_rows="$(printf '%s' "$status_json" | yq -p json -o json -I0 "[.sync_targets[] | (select(tag == \"!!map\") // {}) | $agent_tools_row]" 2>/dev/null)"; then
+          agent_tools_stale_targets="$(tj '[.[] | select(.state == "stale")] | length')"
+        else
+          agent_tools_targets_tag="" # a failed query is not an empty list
+        fi
+      fi
       for check in manifest_validation prompt_injection_static; do
         result="$(sj ".checks.$check // \"not_run\"")"
-        if [[ "$result" == "pass" ]]; then
-          ok "check $check: pass"
-        else
-          warn "check $check: $result"
-        fi
+        case "$(agent_tools_check_state "$check" "$result" "$(sj '.register.catalog_present')" \
+          "$agent_tools_review" "$(sj '.generated.stale')" "$agent_tools_stale_targets")" in
+          pass)
+            ok "check $check: pass"
+            ;;
+          reviewed)
+            item "check $check: $result, and the register has no asset waiting for review (it matches these findings against the approvals)"
+            ;;
+          *)
+            warn "check $check: $result"
+            ;;
+        esac
       done
 
       item "generated: $(sj '.generated.total // 0') (stale: $(sj '.generated.stale // 0'))"
@@ -4845,26 +4871,57 @@ else
 
       # Rows carry the target tool (claude-code / codex / opencode since
       # agent-tools#295; the contract stays v3), so counts and the tools a
-      # finding touches are shown per tool (#263).
-      sync_target_count="$(sj '.sync_targets // [] | length')"
-      if [[ "$sync_target_count" == "0" ]]; then
-        item "sync targets: 0"
+      # finding touches are shown per tool (#263), and the counts per state
+      # say how many of them are deployed (#761).
+      if [[ "$agent_tools_targets_tag" != '!!seq' ]]; then
+        warn "agent-tools sync targets not checked: the status has no list of them this doctor can read (sync_targets)"
       else
-        item "sync targets: $sync_target_count ($(sj '[.sync_targets[]? | (.tool // "unknown")] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'))"
-      fi
-      if [[ "$(sj '[.sync_targets[]? | select(.state == "conflict")] | length')" != "0" ]]; then
-        warn "agent-tools sync conflicts (unmanaged same-name targets; tools: $(sj '[.sync_targets[]? | select(.state == "conflict") | (.tool // "unknown")] | sort | unique | join(", ")')); sync must not change them"
-      fi
-      if [[ "$(sj '[.sync_targets[]? | select(.state == "stale")] | length')" != "0" ]]; then
-        action "agent-tools has stale sync targets (generated artifact newer than target; tools: $(sj '[.sync_targets[]? | select(.state == "stale") | (.tool // "unknown")] | sort | unique | join(", ")'))" \
-          "re-run the agent-tools sync from $agent_tools_dir (see its README) so the deployed copies match"
-      fi
-      # v3 (#194): gated-but-still-deployed leftovers are cleanup candidates.
-      if [[ "$(sj '[.sync_targets[]? | select(.state == "deployed_but_inactive")] | length')" != "0" ]]; then
-        warn "agent-tools has deployed-but-inactive sync targets (gated entries still on disk; tools: $(sj '[.sync_targets[]? | select(.state == "deployed_but_inactive") | (.tool // "unknown")] | sort | unique | join(", ")'); clean up or re-approve)"
+        sync_target_count="$(tj 'length')"
+        if [[ "$sync_target_count" == "0" ]]; then
+          item "sync targets: 0"
+        else
+          item "sync targets: $sync_target_count ($(tj '[.[] | .tool] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'); $(tj '[.[] | .state] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'))"
+        fi
+        sync_unknown_states="$(tj '[.[] | .state | select(. != "managed" and . != "stale" and . != "conflict" and . != "missing" and . != "deployed_but_inactive")] | sort | unique | join(", ")')"
+        if [[ -n "$sync_unknown_states" ]]; then
+          warn "agent-tools sync targets in a state this doctor does not know: $sync_unknown_states (not checked)"
+        fi
+        sync_missing="$(tj '[.[] | select(.state == "missing")] | length')"
+        sync_missing_names="$(tj '[.[] | select(.state == "missing") | .tool + "/" + .name] | sort | .[0:5] | join(", ")')"
+        if [[ "$sync_missing" =~ ^[0-9]+$ ]] && ((sync_missing > 5)); then
+          sync_missing_names+=", and $((sync_missing - 5)) more"
+        fi
+        sync_missing_reason="agent-tools sync targets not deployed (state missing): $sync_missing ($sync_missing_names)"
+        case "$(agent_tools_missing_state "$sync_missing" "$agent_tools_review" "$(sj '.register.unsupported')")" in
+          none) ;;
+          pending)
+            action "$sync_missing_reason" \
+              "\$ $(shell_quote_safe "$agent_tools_dir/scripts/setup.sh")   # shows what each one needs; --apply deploys the ones that are ready"
+            ;;
+          mixed)
+            item "$sync_missing_reason; some may wait for review or be unsupported (the register line above)"
+            ;;
+          uncounted)
+            warn "$sync_missing_reason; whether any is held back is not known (the register counts could not be read)"
+            ;;
+          *)
+            warn "agent-tools sync targets: the number that are not deployed could not be read"
+            ;;
+        esac
+        if [[ "$(tj '[.[] | select(.state == "conflict")] | length')" != "0" ]]; then
+          warn "agent-tools sync conflicts (unmanaged same-name targets; tools: $(tj '[.[] | select(.state == "conflict") | .tool] | sort | unique | join(", ")')); sync must not change them"
+        fi
+        if [[ "$agent_tools_stale_targets" != "0" ]]; then
+          action "agent-tools has stale sync targets (generated artifact newer than target; tools: $(tj '[.[] | select(.state == "stale") | .tool] | sort | unique | join(", ")'))" \
+            "re-run the agent-tools sync from $agent_tools_dir (see its README) so the deployed copies match"
+        fi
+        # v3 (#194): gated-but-still-deployed leftovers are cleanup candidates.
+        if [[ "$(tj '[.[] | select(.state == "deployed_but_inactive")] | length')" != "0" ]]; then
+          warn "agent-tools has deployed-but-inactive sync targets (gated entries still on disk; tools: $(tj '[.[] | select(.state == "deployed_but_inactive") | .tool] | sort | unique | join(", ")'); clean up or re-approve)"
+        fi
       fi
     fi
-    unset -f sj
+    unset -f sj tj
   fi
 fi
 

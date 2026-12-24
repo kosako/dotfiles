@@ -184,6 +184,7 @@ SIGHUP は直す前が 20 回、直した後は 0 回だった。runner の喪�
 ./scripts/test-gclone.sh
 ./scripts/test-agent-launch-guard.sh
 ./scripts/test-cli-checked-versions.sh
+./scripts/test-doctor-states.sh
 ./scripts/test-shell-syntax.sh
 ./scripts/test-ai-clip.sh
 ./scripts/test-zshrc-compinit.sh

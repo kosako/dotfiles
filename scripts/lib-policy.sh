@@ -2950,3 +2950,55 @@ cli_checked_version_state() {
     printf 'differs %s\n' "$version"
   fi
 }
+
+# Pure judgments for doctor's agent-tools section (#761), tested on fixed
+# inputs in scripts/test-doctor-states.sh. The arguments are values read from
+# agent-tools' status JSON (contract v3); a field that is missing reads as
+# "null" and one that could not be read as "", and neither counts as 0.
+
+# agent_tools_check_state CHECK RESULT CATALOG REVIEW GENERATED_STALE TARGET_STALE
+# agent-tools' injection check answers human_review for as long as a medium
+# finding exists, approved or not: matching findings against approvals is its
+# register's work. So human_review needs nobody only when the register was
+# read (CATALOG), has no entry waiting (REVIEW) and is not behind the sources
+# (neither generated artifacts nor targets are stale). A source added after
+# the last register is in none of these numbers; it is not deployed either.
+# Prints one state:
+#   pass       the check passed
+#   reviewed   human_review, with no entry waiting in the register
+#   attention  anything else
+agent_tools_check_state() {
+  if [[ "$2" == pass ]]; then
+    printf 'pass\n'
+  elif [[ "$1" == prompt_injection_static && "$2" == human_review \
+    && "$3" == true && "$4" == 0 && "$5" == 0 && "$6" == 0 ]]; then
+    printf 'reviewed\n'
+  else
+    printf 'attention\n'
+  fi
+}
+
+# agent_tools_missing_state MISSING REVIEW UNSUPPORTED
+# The contract's `missing` also holds entries that no sync deploys (waiting
+# for review, or unsupported on that tool), and a row does not say which. So
+# the missing targets are called pending only when the register counts none
+# of those: each then needs a build, a register, a connect or a sync.
+# Prints one state:
+#   none         no target is missing
+#   pending      no missing target is held back; agent-tools' setup deploys it
+#   mixed        some may be entries that are not deployed on purpose
+#   uncounted    targets are missing, and REVIEW or UNSUPPORTED is no number
+#   unreadable   MISSING is not a number
+agent_tools_missing_state() {
+  if [[ ! "$1" =~ ^[0-9]+$ ]]; then
+    printf 'unreadable\n'
+  elif [[ "$1" == 0 ]]; then
+    printf 'none\n'
+  elif [[ ! "$2" =~ ^[0-9]+$ || ! "$3" =~ ^[0-9]+$ ]]; then
+    printf 'uncounted\n'
+  elif [[ "$2" == 0 && "$3" == 0 ]]; then
+    printf 'pending\n'
+  else
+    printf 'mixed\n'
+  fi
+}
