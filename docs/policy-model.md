@@ -603,8 +603,38 @@ capability を 1 つ追加するときに触る場所(fail-closed の意図的�
 5. テスト — render 影響があれば `test-render.sh` の期待 managed set、settings 影響が
    あれば `test-claude-settings.sh` / `test-codex-settings.sh`(hook 登録なら両方)、極性は
    `test-policy.sh`(forbidden 表に入れない capability は「全 kind で true を許容」を pin し、
-   最終行 anchor の `insert_once` も新 capability に更新)、doctor section は `test-doctor.sh`。
-6. docs — 対応する docs の節(このファイル・関連 doc)。
+   最終行 anchor の `insert_once` も新 capability に更新)。doctor の判定は関数だけの test に、
+   配線は `test-doctor.sh` に書く(`scripts/README.md` の「新しい判定の書き方」)。
+6. docs — capability の意味と制約はこの file に、機能の挙動は機能の docs に書く
+   (`AGENTS.md` の「説明を書く場所」)。
+
+### module 追加チェックリスト
+
+module を 1 つ追加するときに直す場所。先に、入れてよいかを下の「Core に入れてよいもの」で決める。
+
+CI が漏れを見つけるもの:
+
+1. 配る file の source と、`.chezmoidata/modules.yaml` の `paths:`(要れば `requires:` も)。`description` は 1 行にする。
+2. `.chezmoidata/profiles.yaml` で使う profile の `modules:` に列挙し、`scripts/test-render.sh` の期待 managed 一覧に足す。
+   片方だけだと fail になる。列挙しない限り、どの profile にも apply されない。
+3. test の file を足したら、`.github/workflows/validate.yml`(job と bash32 の matrix)と、`docs/github-workflow.md` の
+   validation の一覧。
+
+CI が見つけないもの(漏れたまま merge できるので、PR の前に 1 つずつ見る):
+
+1. `paths:` の無い module(人が `/etc` などに置くもの)の、`profiles.yaml` への列挙。
+2. 配る file の managed-by の見出し(`Managed by chezmoi`)。profile を切り替えた後に残った file を、doctor がこれで見つける。
+   見出しを置けない形式なら、残った file を見つけられないことを機能の docs に書く。
+3. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
+   判定の書き方は `scripts/README.md` の「doctor と preflight の行の意味」。
+4. `scripts/preflight.sh` の警告。apply が、前からある file を置き換えるときに要る。
+5. `.chezmoidata/backup-paths.yaml`。人が手で書き、ほかに copy の無い file を使うときに要る
+   ([config-ownership](config-ownership.md) の「管理に乗せてはいけないファイル」)。
+6. 機能の docs、`README.md` の表と docs の一覧、[config-ownership](config-ownership.md) の表、`scripts/README.md` の節
+   (`doctor` に足した節と、足した test)。この file に module ごとの節は作らない。
+7. capability も足すなら、上の「capability 追加チェックリスト」。
+
+実機に入れる手順は [github-workflow](github-workflow.md) の「新しい file 種別を managed にするときの標準手順」。
 
 ## capability → 実装の gating 方式(規範)
 
@@ -654,13 +684,25 @@ codexReviewEffort / codexWorkerEffort:
 
 ## Core に入れてよいもの
 
-- 汎用 shell 設定
-- 汎用 Git 設定
-- 汎用 editor 設定
-- doctor / preflight framework
-- project template
-- policy document
-- secret reference の形式
+新しい module や script をこの repo に入れるかは、次の基準で決める(#755)。今ある module は、この基準を理由に動かさない。
+
+まず、下の「Core に入れないもの」に当たらないこと。そのうえで、次のどれかに当たれば入れてよい。
+
+- 環境を分ける仕組みと、その検査。Git identity、secret、install、supply-chain、AI agent の権限の設定と、doctor / preflight /
+  validate。
+- この Mac に置く設定と登録。shell、Git、editor、開発の道具の設定、launchd や hook の登録、人が `/etc` に置く設定の中身。
+  道具の本体が別の repo や配布元にあるなら、ここに置くのは設定と登録と版の宣言だけにする。
+- 設定を新しい Mac に入れる・戻す仕組み。software catalog からの install と、暗号化 backup。
+- policy の文書、project の template、secret の参照の形式。
+- 独立した小さい道具。次をすべて満たすものに限る。
+  - 使うのは自分の Mac だけで、ほかの人や project に配らない。配るものは自分の repo に分け、catalog や installer から入れる。
+    AI agent の共通の道具は agent-tools に置く。
+  - 動かすのに、新しい常駐の app や runtime が要らない。組み立てた binary は repo に入れない。元の code を置くなら、人が
+    組み立てる。
+  - apply、shell の起動、doctor だけでは働き始めない。人が command を実行するか、設定の file や道具を用意したときに働く。
+  - 専用の test と doctor の行がある。ほかの module から頼られず、module ごと外せる。
+
+どれにも当たらないもの、当てはまるか迷うものは、入れる前に人が決める。置き場所を決めた理由は Issue に残す。
 
 ## Core に入れないもの
 

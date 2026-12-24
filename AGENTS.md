@@ -12,6 +12,25 @@
 - `scripts/*.sh` は macOS 標準の `/bin/bash`(3.2)と BSD の userland でも動かす(契約。詳細は `scripts/README.md` の「実行環境の契約(bash 3.2)」)。
 - 新しい capability は、最低限 `doctor` が読む section を同梱して導入する。宣言だけで何も駆動しない capability(宣言と実装の乖離)を作らない。後続 module 用の placeholder capability も、`doctor` が「未実装」を report する形にする。
 
+## 説明を書く場所
+
+1 つの事実は 1 か所にだけ書く。ほかの場所では、短い要約と link にする(#755)。
+
+| 書くこと | 場所 |
+| --- | --- |
+| 機能の挙動、手順、限界、そう決めた理由 | その機能の docs(`docs/<機能>.md`) |
+| capability の意味と制約、gate の方式 | `docs/policy-model.md` |
+| どの file を誰が持ち、どこを直すか | `docs/config-ownership.md` の表 |
+| その値にした理由 | data の file(`.chezmoidata/`)の、値の横のコメント 1〜2 行 |
+| module が何か | `.chezmoidata/modules.yaml` の `description` 1 行 |
+| 管理しているものの一覧と状態 | `README.md` の表 1 行と、docs への link |
+| script の使い方、終了コード、`doctor` の行の意味 | `scripts/README.md` |
+| test の case と、その理由 | test の file の comment |
+
+- 同じ説明を 2 か所目に書くときは、書かずに link にする。CI が一致を確かめる一覧は、この限りでない。
+- 前からある重複は一度に直さない。その機能を変える PR で、上の場所にまとめて、ほかを短くする。
+- 短くするときは、消す理由や限界が移し先にあるかを先に見る。無ければ移してから消す。
+
 ## GitHub 運用
 
 作業は、原則として Issue 作成、branch 作成、Pull Request、merge の順で進める。
