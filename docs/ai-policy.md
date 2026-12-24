@@ -142,7 +142,7 @@ Claude Code(2.1.358、2026-12-24 に実測。personal の permissions)。端末�
   ことだけを確かめた。分類器が止めることを前提に rule を決めない。
 - 測り方: 使い捨ての home、この repo から描いた permissions、loopback の模擬の model、ダミーの command。`-p` の auto と
   Manual では、deny 27 形・ask 22 形・外向きと昇格 12 形と、4 行目の形(auto は 4 形、Manual は 2 形)を打った。mode の指定なしの
-  `-p` は Manual と同じ mode で始まり、4 行から選んだ 16 形の結果も Manual と同じだった。対話では各欄 1〜5 形を打った。
+  `-p` は Manual と同じ mode で始まり、4 行の操作をすべて含む 16 形の結果も Manual と同じだった。対話では各欄 1〜5 形を打った。
   Bash と Read だけの結果で、WebFetch と MCP は測っていない。
 - この測り方は、分類器を手元に向ける `CLAUDE_CODE_AUTO_MODE_SERVER=0` に頼る。Claude Code は、2027-02-16 からこの指定が
   効かなくなると表示する。その後は、auto の欄を別の方法で測る。
