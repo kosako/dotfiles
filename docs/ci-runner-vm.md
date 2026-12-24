@@ -35,11 +35,10 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
 
 ## 初回の手順
 
-1. file を置く(全体の `chezmoi apply` でもよい)。
+1. file を置く(全体の `chezmoi apply` でもよい)。`~/.colima/ci` がまだ無ければ、[target を絞って反映する](../README.md#target-を絞って反映する)のとおりにする。
 
    ```sh
-   mkdir -p ~/.colima
-   chezmoi apply ~/.colima/ci ~/.colima/ci/colima.yaml
+   chezmoi apply ~/.colima/ci/colima.yaml
    ```
 
 2. VM を作る。**flag は `--save-config=false` だけを付ける**(下の「Colima の動き」)。
@@ -133,6 +132,10 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 
 ## VM を起動し直す
 
+下の手順は、2 つの file の directory (`~/.colima/ci` と `~/.config/dotfiles`) がある前提で書いている。始める前に見て、無いものが
+あれば、手順にある `apply` の行を[target を絞って反映する](../README.md#target-を絞って反映する)のとおりに分ける。
+wrapper だけを先に置くと、launchd が古い設定のまま runner を起動しうるので、順番は変えない。
+
 自動起動([ci-runner-autostart](ci-runner-autostart.md))を使っているときは、runner が job を流していない間に、自動起動の job を先に
 止める。止めずに VM だけを止めると、launchd が 60 秒以内に wrapper を起こし直し、apply する前に、古い file のまま VM が起動しうる。
 
@@ -165,7 +168,7 @@ action も同じ command で見分けて、どちらかの手順を出す。読�
 
 | 確かめること | 結果 |
 | --- | --- |
-| managed の file があるか | 無ければ action(`mkdir -p ~/.colima` → `chezmoi apply`)。何も問い合わせない |
+| managed の file があるか | 無ければ 反映する action。何も問い合わせない |
 | colima と jq があるか | 無ければ item で、何も問い合わせない |
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
 | 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(上の「VM を起動し直す」)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |

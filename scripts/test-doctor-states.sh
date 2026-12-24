@@ -45,6 +45,27 @@ check_state "a failing injection check needs attention" attention agent_tools_ch
 check_state "a check that did not run needs attention" attention agent_tools_check_state "$injection" not_run true 0 0 0
 check_state "human_review of another check needs attention" attention agent_tools_check_state manifest_validation human_review true 0 0 0
 
+section "unit: the step that applies one target (#764)"
+step_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-states.XXXXXX")"
+trap 'rm -rf "$step_dir"' EXIT
+mkdir -p "$step_dir/there"
+check_state "the parent is there: no -P, which would change its mode" "\$ chezmoi apply $(shell_quote_safe "$step_dir/there/f")" chezmoi_apply_step "$step_dir/there/f"
+check_state "the parent is missing" "\$ chezmoi apply -P $(shell_quote_safe "$step_dir/none/f")" chezmoi_apply_step "$step_dir/none/f"
+check_state "the parent of one of two is missing: -P for that one only, and a space is quoted" \
+  "\$ chezmoi apply $(shell_quote_safe "$step_dir/there/a b") && chezmoi apply -P $(shell_quote_safe "$step_dir/none/f")" \
+  chezmoi_apply_step "$step_dir/none/f" "$step_dir/there/a b"
+# A targeted step written out by hand would miss the parents, so after
+# `$ chezmoi apply` only the end of the string or a comment may follow. The
+# one exception names a file that its own first step has just written.
+if by_hand="$(grep -n '\$ chezmoi apply' "$SCRIPT_DIR/doctor.sh" "$SCRIPT_DIR/lib-policy.sh" "$SCRIPT_DIR/preflight.sh" \
+    | grep -vE "\\$ chezmoi apply(\"|'|   #| ~/\.codex/hooks\.json )")"; then
+  printf '%s\n' "$by_hand" >&2
+  fail "test failed: every step that applies one target comes from chezmoi_apply_step"
+  status=1
+else
+  ok "test passed: every step that applies one target comes from chezmoi_apply_step"
+fi
+
 section "unit: agent-tools targets that are not deployed (#761)"
 check_state "nothing missing" none agent_tools_missing_state 0 0 0
 check_state "nothing missing does not depend on the register" none agent_tools_missing_state 0 null 2

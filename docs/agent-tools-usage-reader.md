@@ -60,7 +60,7 @@ managed file `~/.config/agent-tools/usage-reader.json`(source:
   判定させる(#303)。
   1. 読み先: doctor を実行した環境の `XDG_CONFIG_HOME` が絶対 path で別の場所を指す → warn(相対・空は
      wrapper と同じく無視。同じ file かは、末尾 `/` を落とした同じ綴りか `-ef` で判定)。
-  2. managed file の有無(dotfiles の管轄): 無い → action(`mkdir -p ~/.config` と `chezmoi apply` の手順。
+  2. managed file の有無(dotfiles の管轄): 無い → action(`chezmoi apply` の手順。
      読み先がずれていれば「ずれを直すまで効かない」と書く)。指す先の無い symlink → 無いときと同じ扱いの action
      (wrapper は辿った先が無いと「読み取り口なし」(exit 3) にする)。regular file でない → action。
   3. 契約に合うか(wrapper の管轄): regular file のときだけ、配備済みの

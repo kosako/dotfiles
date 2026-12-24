@@ -58,7 +58,7 @@ managed file `~/.config/herdr/config.toml`(source: `private_dot_config/herdr/con
   1. 読み先: doctor を実行した環境の `HERDR_CONFIG_PATH` / `XDG_CONFIG_HOME` が別の file を指す(空の値を
      含む)→ warn。同じ file かは、同じ綴り(`XDG_CONFIG_HOME` の末尾 `/` は落とす)か、両方あれば `-ef` で
      判定する。
-  2. managed file: 無い → action(`mkdir -p ~/.config` と `chezmoi apply` の手順)。読み先がずれていなければ
+  2. managed file: 無い → action(`chezmoi apply` の手順)。読み先がずれていなければ
      「herdr は全部既定値で動く」と書き、ずれていれば「ずれを直すまで効かない」と書く(別の file が通知を
      設定している場合もあるので、既定値とは断定しない)。ある → 読み先がずれていれば検証しない
      (`herdr config check` は別の file を読むため)。ずれていなければ `herdr config check` を期限付き

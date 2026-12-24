@@ -325,6 +325,27 @@ display_safe() {
 ACTION_REASONS=()
 ACTION_STEPS=()
 
+# chezmoi_apply_step PATH... — the step that applies these targets only.
+# chezmoi fails where a target's parent directory is not there, unless -P
+# tells it to apply the parents too. -P also gives the parents that are there
+# the mode of the source, which a diff of PATH does not show, so it is only
+# for the targets whose parent is missing; the others get a command of their
+# own, ahead of it (#764). A PATH that is a directory brings every file below
+# it.
+chezmoi_apply_step() {
+  local path there="" missing="" step=""
+  for path in "$@"; do
+    if [[ -d "${path%/*}" ]]; then
+      there+=" $(shell_quote_safe "$path")"
+    else
+      missing+=" $(shell_quote_safe "$path")"
+    fi
+  done
+  [[ -n "$there" ]] && step="chezmoi apply$there"
+  [[ -n "$missing" ]] && step+="${step:+ && }chezmoi apply -P$missing"
+  printf '$ %s\n' "$step"
+}
+
 # action REASON STEP...
 # action_first REASON STEP... — the same, ahead of every action so far: for
 # what must be done before the chezmoi apply that other actions name.
@@ -783,7 +804,7 @@ report_lima_dns_forward() {
         why="Lima reads the override that keeps the port in the VM ($override) only when a VM starts, so the VM must start again"
       else
         why="the Lima override that keeps the port in the VM ($override) is missing; apply it, then start the VM again"
-        lead=("\$ chezmoi apply $(shell_quote_safe "$override")")
+        lead=("$(chezmoi_apply_step "$override")")
       fi
       while IFS= read -r line; do
         [[ -n "$line" ]] || continue

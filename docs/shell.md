@@ -249,7 +249,7 @@ managed file はこれらを末尾で source するので、local 側が最終�
 
 ## 移行手順
 
-既存の `~/.zshrc` / `~/.zprofile`(および `~/.zshenv` / `~/.config/starship.toml` があれば)が apply で置き換わるため、既存の zsh 設定がある home に初めて apply するときは、以下のとおり backup と diff 確認を伴って行う。
+既存の `~/.zshrc` / `~/.zprofile`(および `~/.zshenv` / `~/.config/starship.toml` があれば)が apply で置き換わるため、既存の zsh 設定がある home に初めて apply するときは、以下のとおり backup と diff 確認を伴って行う。`~/.config` がまだ無い home では、`starship.toml` の diff と apply を、[target を絞って反映する](../README.md#target-を絞って反映する)のとおりにする。
 
 1. **backup**: 元の状態を変更する前に取る。`cp ~/.zshrc ~/.zshrc.pre-chezmoi`(`~/.zprofile` / `~/.zshenv` / `~/.config/starship.toml` も存在すれば同様)。
 2. **machine 固有行を退避**: 既存 `~/.zshrc` の中で managed に含めない行(ツール / IDE の PATH、tool env、secret)を `~/.zshrc.local` に移す。`~/.zprofile` も同様に `~/.zprofile.local` へ。`.zshenv` は local override を持たないので、既存 `~/.zshenv` の行も対話用なら `~/.zshrc.local` へ移す。`~/.config/starship.toml` は local override を持たない(managed が全体)ので、独自のプロンプト設定は managed file に畳み込む。

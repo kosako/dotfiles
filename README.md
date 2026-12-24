@@ -139,7 +139,8 @@ EOF
 herdr(agent multiplexer)を使うマシンでは、herdr 側の installer で Claude Code / Codex の
 integration hook を入れる(#225)。personal は hook の**登録**を dotfiles が持つので installer は
 本体を置くだけ、work のように settings module を持たない profile では installer が登録と本体の
-両方を持つ。どちらも叩くコマンドは同じ。
+両方を持つ。どちらも叩くコマンドは同じ。personal では、Codex の installer が管理下の `~/.codex/hooks.json` も
+並べ替えて書き直す。戻し方は [policy-model](docs/policy-model.md) の「Codex 固有」にある。
 
 ```sh
 herdr integration install claude
@@ -174,6 +175,21 @@ chezmoi diff --source ~/dotfiles           # 何が変わるか確認(必ず読�
 chezmoi apply --source ~/dotfiles          # 反映(target を絞るなら末尾に path)
 ./scripts/doctor.sh personal               # 反映後の健康診断
 ```
+
+managed file が手元で変わっていると、`apply` は上書きの前に答えを求める。端末の無い session(AI agent など)では答えられず、
+そこで失敗して、残りの target は反映されない。そのときは、`chezmoi diff <file>` で差を読んだ file だけを
+`chezmoi apply --force <file>` で反映してから、止まった `apply` を同じ target でもう一度実行する。絞っていた target を全体に
+広げるときは、先に全体の差を読む。file を絞らない `--force`、directory を渡す `--force`、`-P` を付けた `--force` は、
+読んでいない手元の変更も消すので使わない。
+
+#### target を絞って反映する
+
+先に読む差を、反映する範囲に合わせる。
+
+- 親の directory がまだ無い target は、`apply` が失敗する。その target だけを、`chezmoi diff -P <path>` で読んでから、
+  `chezmoi apply -P <path>` で反映する。`-P` は、既にある親の directory の権限も管理側の値に変えるので、親がそろっている
+  target には付けない。
+- directory を target にすると、`apply` は中の file まで書くが、`diff` は中の file を出さない。`chezmoi diff -r <directory>` で読む。
 
 profile を変更するマシン(profile の改名・統合への追従や、別 profile への切り替え。例: 会社 Mac)では、**先に `git -C ~/dotfiles pull` してから** profile を更新する(古い profile 値のまま apply すると `require-profile` が fail-closed で止まる=設計どおり)。config に profile が既にあると `promptStringOnce` は既存値を返し `--promptString` を使わない(黙って切り替わらない)ため、`--prompt` を付けて既存値を上書きさせる。更新後の値を確かめてから diff / apply に進む。
 

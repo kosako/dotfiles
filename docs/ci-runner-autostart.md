@@ -94,7 +94,7 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
 
 ## 入れる手順(承認の後)
 
-1. file を置く(全体の `chezmoi apply` でもよい)。
+1. file を置く(全体の `chezmoi apply` でもよい)。directory がまだ無い file は、[target を絞って反映する](../README.md#target-を絞って反映する)のとおりにする。
 
    ```sh
    chezmoi apply ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist ~/.config/dotfiles/ci-runner-autostart

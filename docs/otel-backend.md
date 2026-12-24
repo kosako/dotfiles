@@ -91,6 +91,8 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
 
 2. 定義と Lima の override を置き、保管の directory を作る。VM が mount する 2 つの directory は、VM を起動する前に
    在る必要がある。override (VM の 53 番を host に転送しない規則。下の「Colima の動き」) も、VM を起動する前に置く。
+   `~/.config` か `~/.colima/_lima/_config` がまだ無ければ、そこに置くものは
+   [target を絞って反映する](../README.md#target-を絞って反映する)のとおりにする。
 
    ```sh
    chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
@@ -150,7 +152,8 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
 ### `--mount none` で作った VM を移す(#517 の前の手順で作ったとき)
 
 mount は、VM を止めて引数を付けて起動し直せば変わる(実測。新しい mount は設定 file に保存され、引数なしの再起動でも
-保たれる)。VM の disk はそのままなので、backend の data も残る。
+保たれる)。VM の disk はそのままなので、backend の data も残る。`~/.config` か
+`~/.colima/_lima/_config` がまだ無ければ、そこに置くものは[target を絞って反映する](../README.md#target-を絞って反映する)のとおりにする。
 
 ```sh
 chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
@@ -825,7 +828,7 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
 ## doctor
 
 「otel backend」section(report-only)。module が active な profile で、まず compose file の presence を見る。無ければ
-action(`mkdir -p ~/.config` と `chezmoi apply` の手順)で、ほかは見ない。managed file の drift は managed drift section が
+action(`chezmoi apply` の手順)で、ほかは見ない。managed file の drift は managed drift section が
 出す。
 
 compose file があるときは、実行時の状態と保管の directory を**読むだけ**で確かめる(何も起動せず、何も変えない)。
