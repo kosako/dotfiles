@@ -80,14 +80,13 @@ done
 #
 # action_leftover WHAT REASON STEP... — an action that takes away what this
 # profile does not use. With another profile than this Mac's, that is what
-# the Mac does use: while profile_held says why the two are not known to be
-# the same, WHAT is named without the reason and its steps.
-profile_held=""
+# the Mac does use: while the steps are held (ACTIONS_HELD, lib-policy.sh)
+# only WHAT is named, without the reason, which tells to remove it.
 action_leftover() {
   local what="$1"
   shift
-  if [[ -n "$profile_held" ]]; then
-    item "not judged whether it is left over ($profile_held): $what"
+  if [[ -n "$ACTIONS_HELD" ]]; then
+    item "not judged whether it is left over ($ACTIONS_HELD): $what"
   else
     action "$@"
   fi
@@ -117,75 +116,103 @@ chezmoi_ask() {
   chezmoi_out="${chezmoi_out%"$nl"}"
   if [[ "$chezmoi_rc" == locked && "$chezmoi_locked" -eq 0 ]]; then
     chezmoi_locked=1
-    action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
+    action_pinned "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
       "answer or stop that chezmoi, then run doctor again"
   fi
   [[ "$chezmoi_rc" == 0 ]]
 }
 
-# chezmoi_config_present — whether this home has a chezmoi config file.
-chezmoi_config_present() {
+# chezmoi_config_absent — whether this home is sure to have no chezmoi config
+# file: one that a directory this user cannot search may hide is not absent.
+chezmoi_config_absent() {
   local dir="$HOME/.config/chezmoi" ext
   [[ "${XDG_CONFIG_HOME:-}" == /* ]] && dir="$XDG_CONFIG_HOME/chezmoi"
   for ext in toml yaml yml json jsonc; do
-    [[ ! -f "$dir/chezmoi.$ext" ]] || return 0
+    [[ ! -e "$dir/chezmoi.$ext" && ! -L "$dir/chezmoi.$ext" ]] || return 1
+    absence_confirmed "$dir/chezmoi.$ext" || return 1
   done
-  return 1
 }
 
-# chezmoi data needs no state lock, so the profile is compared while another
-# chezmoi waits, too. A profile that could not be read is not "none": the
-# steps that remove something are held back then as well.
+# report_runtime_profile — compares PROFILE with this Mac's own. Unless the
+# two are the same, or this home names none, the steps of everything below
+# are held: they would be another profile's. chezmoi data needs no state
+# lock, so this works while another chezmoi waits, too.
+profile_unread() {
+  ACTIONS_HELD="this Mac's own profile could not be read"
+  [[ "$chezmoi_rc" != locked ]] || return 0
+  action_pinned "this Mac's own profile could not be read ($1) — whether profile $profile is this Mac's is not known, so nothing below is a step for this Mac" "$2"
+}
 report_runtime_profile() {
   local runtime
   if ! command -v chezmoi >/dev/null 2>&1; then
-    chezmoi_config_present || return 0
-    profile_held="this Mac's own profile could not be read"
-    item "profile not compared with this Mac's: chezmoi not found, and this home has a chezmoi config"
-  elif ! chezmoi_ask data --format=json || ! runtime="$(chezmoi_data_profile "$chezmoi_out")"; then
-    profile_held="this Mac's own profile could not be read"
-    item "profile not compared with this Mac's: chezmoi data gave no answer"
+    chezmoi_config_absent \
+      || profile_unread "chezmoi not found, and this home may have a chezmoi config" "put chezmoi on PATH, then run doctor again"
+  elif ! chezmoi_ask data --format=json; then
+    profile_unread "chezmoi data failed" "\$ chezmoi status   # read the error, fix the config, then run doctor again"
+  elif ! runtime="$(chezmoi_data_profile "$chezmoi_out")"; then
+    profile_unread "chezmoi data gives no name for it" "set profile in the chezmoi config to the name of one, then run doctor again"
   elif [[ -z "$runtime" ]]; then
     item "profile not compared with this Mac's: chezmoi names none for this home"
   elif [[ "$runtime" == "$profile" ]]; then
     ok "profile $profile is this Mac's (chezmoi config)"
+  elif ! profile_exists "$runtime"; then
+    profile_unread "the chezmoi config names one that .chezmoidata/profiles.yaml does not have" "set profile in the chezmoi config to the name of one, then run doctor again"
   else
-    profile_held="this Mac's profile is $runtime, not $profile"
-    action_pinned "this report is for profile $profile, but this Mac's chezmoi config says $runtime — every ok, missing and left over below is judged for $profile" \
+    ACTIONS_HELD="this Mac's profile is $runtime, not $profile"
+    action_pinned "this report is for profile $profile, but this Mac's chezmoi config says $runtime — every ok, missing and left over below is judged for $profile, so nothing below is a step for this Mac" \
       "\$ $(shell_quote_safe "$DOTFILES_ROOT/scripts/doctor.sh") $(shell_quote_safe "$runtime")   # this Mac's own profile"
   fi
 }
 
-# apply_source_git DIR ARG... — git on DIR and nothing else: the variables
-# that select another repository are dropped, and git writes no index and
-# starts no fsmonitor.
+# apply_source_git DIR ARG... — git on DIR and nothing else, reading only:
+# the variables that select another repository are dropped, git writes no
+# index, starts no fsmonitor, and fetches no object a partial clone lacks.
+apply_source_env=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE)
+apply_source_changes=(status --untracked-files=normal --ignore-submodules=none)
 apply_source_git() {
   local dir="$1"
   shift
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
-    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE \
+  env "${apply_source_env[@]/#/-u}" GIT_NO_LAZY_FETCH=1 \
     git --no-optional-locks -c core.fsmonitor=false -C "$dir" "$@" 2>/dev/null
 }
+# apply_source_status DIR — the changes there, every kind of them, whatever
+# git is configured to leave out. git runs a configured filter (git-lfs, say)
+# on a file whose time changed: each is switched off by name, so nothing but
+# git runs, and such a file then counts as changed.
+apply_source_status() {
+  local dir="$1" key keys filters=()
+  keys="$(apply_source_git "$dir" config --name-only --get-regexp '^filter\..*\.(clean|process)$')" || keys=""
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    [[ "$key" != *=* ]] || return 1
+    filters+=(-c "$key=" -c "${key%.*}.required=false")
+  done <<< "$keys"
+  apply_source_git "$dir" ${filters[@]+"${filters[@]}"} "${apply_source_changes[@]}" --porcelain
+}
 report_apply_source() {
-  local dir="$1" branch commit changes at
+  local dir="$1" branch commit changes at see="" name
   commit="$(apply_source_git "$dir" rev-parse --short HEAD)" || commit=""
   branch="$(apply_source_git "$dir" symbolic-ref --quiet HEAD)" || branch=""
   branch="${branch#refs/heads/}"
-  # Every kind of change counts, whatever git is configured to leave out.
-  changes="$(apply_source_git "$dir" status --porcelain --untracked-files=normal --ignore-submodules=none)" || commit=""
+  changes="$(apply_source_status "$dir")" || commit=""
   changes="$(grep -c . <<< "$changes" || true)"
   at="$dir (${branch:-no branch} at $commit, uncommitted changes: $changes)"
+  # The step shows what was counted, in this shell too.
+  for name in "${apply_source_env[@]}"; do
+    [[ -z "${!name+x}" ]] || see+=" -u $name"
+  done
+  see="\$ ${see:+env$see }git -C $(shell_quote_safe "$dir") ${apply_source_changes[*]}"
   case "$(apply_source_state "$branch" "$commit" "$changes")" in
     main) ok "chezmoi apply writes from $at" ;;
     dirty)
       action "chezmoi apply writes from $at — the changes would be applied too" \
-        "\$ git -C $(shell_quote_safe "$dir") status   # commit them on a branch or put them aside before any chezmoi apply"
+        "$see   # commit them on a branch or put them aside before any chezmoi apply"
       ;;
     other | detached)
       action "chezmoi apply writes from $at, not from main — an apply now writes what is checked out there, merged or not" \
-        "\$ git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try this branch"
+        "$see   # go back to main before any chezmoi apply, unless you mean to try this branch"
       ;;
-    *) item "chezmoi apply writes from $dir; its branch is not checked (not a git repository this user can read)" ;;
+    *) warn "chezmoi apply writes from $dir; its branch is not checked (not a git repository this user can read)" ;;
   esac
 }
 
@@ -200,8 +227,7 @@ if command -v chezmoi >/dev/null 2>&1; then
       item "chezmoi has no source directory for this home yet"
     fi
   elif [[ "$chezmoi_rc" != locked ]]; then
-    # A config error is the managed drift section's to report.
-    item "apply source not checked: chezmoi source-path failed"
+    warn "apply source not checked: chezmoi source-path failed"
   fi
 else
   warn "chezmoi not found"
@@ -1779,8 +1805,8 @@ elif ! chezmoi_ask status; then
   # error (a profile typo, a broken template) that also breaks apply, so it
   # must not read as a neutral skip (#309). The error text is not echoed:
   # the command step shows it.
-  chezmoi_config_found=0
-  if chezmoi_config_present; then chezmoi_config_found=1; fi
+  chezmoi_config_found=1
+  if chezmoi_config_absent; then chezmoi_config_found=0; fi
   # chezmoi also writes each modify script (~/.claude/settings.json) to its
   # scriptTempDir, TMPDIR by default (/tmp when unset or empty, as Go's
   # os.TempDir), before running it: where TMPDIR is not a writable
@@ -1791,13 +1817,22 @@ elif ! chezmoi_ask status; then
     item "drift not checked: another chezmoi holds the state lock"
   elif [[ "$chezmoi_config_found" -eq 1 ]] \
     && ! [[ -d "$chezmoi_tmp_dir" && -w "$chezmoi_tmp_dir" && -x "$chezmoi_tmp_dir" ]]; then
-    action "chezmoi status failed although this home has a chezmoi config, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
+    action_pinned "chezmoi status failed although this home has a chezmoi config, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
       "\$ chezmoi status   # if the error names a file under TMPDIR, point TMPDIR (or scriptTempDir) at a writable directory; otherwise fix the config or the template"
   elif [[ "$chezmoi_config_found" -eq 1 ]]; then
-    action "chezmoi status failed although this home has a chezmoi config — a config or template error (e.g. an unknown profile) also breaks chezmoi apply; drift is not checked until it is fixed" \
+    action_pinned "chezmoi status failed although this home has a chezmoi config — a config or template error (e.g. an unknown profile) also breaks chezmoi apply; drift is not checked until it is fixed" \
       "\$ chezmoi status   # read the error, then fix the config or the template"
   else
     item "chezmoi not initialized for this home; skipping drift check"
+  fi
+elif [[ -n "$ACTIONS_HELD" ]]; then
+  # chezmoi compares for this Mac's own profile, and which target is safe to
+  # apply (or to diff: ~/.npmrc) is judged below for PROFILE.
+  drift_lines="$(grep -c . <<< "$chezmoi_out" || true)"
+  if [[ "$drift_lines" -eq 0 ]]; then
+    ok "no drift: managed files match the source state"
+  else
+    warn "drift: $drift_lines target(s) differ from the source state; not looked at one by one ($ACTIONS_HELD)"
   fi
 else
   drift_lines=0
@@ -1809,10 +1844,7 @@ else
     # the commit gates ("D" in the second column). "Apply that target" would
     # be the wrong advice, 24 times: the deploy is the first next action, and
     # these are one line that points to it (#763).
-    # Judged for another profile the deploy is not in the list, and the first
-    # action names the run that judges it.
-    if [[ "$line" == ?"D .config/git-hook-gates/"* ]] \
-      && [[ "$hook_gates_deploy_listed" -eq 1 || -n "$profile_held" ]]; then
+    if [[ "$hook_gates_deploy_listed" -eq 1 && "$line" == ?"D .config/git-hook-gates/"* ]]; then
       drift_gates=$((drift_gates + 1))
       continue
     fi
@@ -1827,9 +1859,7 @@ else
     action "drift: $line (inspect with: chezmoi diff)" \
       "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target, or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
-  if [[ "$drift_gates" -gt 0 && "$hook_gates_deploy_listed" -eq 0 ]]; then
-    warn "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes; do not apply them: whether they are left over is not judged ($profile_held)"
-  elif [[ "$drift_gates" -gt 0 ]]; then
+  if [[ "$drift_gates" -gt 0 ]]; then
     warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
   fi
   if [[ "$drift_lines" -eq 0 ]]; then
