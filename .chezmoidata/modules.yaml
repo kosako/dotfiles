@@ -4,8 +4,9 @@
 # directories of a declared path are un-ignored automatically as
 # pass-through — so directories are not declared here, and declaring a
 # directory never admits its other children.
-# description: one line saying what the module is. How it behaves and why lives
-# in the docs it names (AGENTS.md, #755).
+# description: one line saying what the module is, ending with the docs that
+# say how it behaves and why; base has no docs of its own (where a
+# description goes: AGENTS.md, #755).
 modules:
   base:
     description: 全環境共通の最小設定。
@@ -55,44 +56,44 @@ modules:
       - Library/LaunchAgents/local.dotfiles.private-backup.plist
       - .config/dotfiles/private-backup-auto
   supply-chain-git:
-    description: Git credential 漏洩防止と remote URL 検査。
+    description: Git credential 漏洩防止と remote URL 検査(docs/supply-chain-git.md)。
   supply-chain-npm:
-    description: npm hardening の report / enforce。
+    description: npm hardening の report / enforce(docs/supply-chain-npm.md)。
     paths:
       - .npmrc
     requires:
       npmHardeningMode: enforce
   supply-chain-corepack:
-    description: Corepack availability と packageManager policy。
+    description: Corepack availability と packageManager policy(docs/supply-chain-corepack.md)。
   doctor:
-    description: 導入後の健康診断。
+    description: 導入後の健康診断(scripts/README.md)。
   preflight:
-    description: 導入前の危険検知。
+    description: 導入前の危険検知(scripts/README.md)。
   runtime:
-    description: mise による runtime 管理。
+    description: mise による runtime 管理(docs/runtime.md)。
     paths:
       - .config/mise/config.toml
     requires:
       enableRuntimeManagement: true
   shell-extra:
-    description: zsh shell 設定(explicit-first、starship + 個別プラグイン、local override 対応)。
+    description: zsh と starship の設定(docs/shell.md)。
     paths:
       - .zshenv
       - .zshrc
       - .zprofile
       - .config/starship.toml
   ssh-1password:
-    description: 1Password SSH Agent 用の SSH 設定。秘密鍵は管理しない。
+    description: 1Password SSH Agent 用の SSH 設定。秘密鍵は管理しない(docs/ssh.md)。
     paths:
       - .ssh/config
   direnv-policy:
-    description: direnv 利用方針。direnv allow は自動化しない。
+    description: direnv 利用方針。direnv allow は自動化しない(docs/runtime.md、docs/secrets.md)。
   update-policy:
-    description: 自動 upgrade を避ける更新方針。
+    description: 自動 upgrade を避ける更新方針(docs/update-policy.md)。
   gui-apps:
-    description: opt-in の GUI app install。
+    description: opt-in の GUI app install(scripts/README.md)。
   git-signing:
-    description: commit / tag の SSH 署名(1Password op-ssh-sign)。仕組みのみ managed、鍵と opt-in は context 別 local。
+    description: 1Password の SSH の鍵で commit と tag に署名する仕組み(docs/git-identity.md)。
     paths:
       - .config/git/signing.gitconfig
     requires:
@@ -102,7 +103,7 @@ modules:
     paths:
       - .config/git/gh-credential.gitconfig
   ai-policy:
-    description: AI agent 権限方針。
+    description: AI agent 権限方針(docs/ai-policy.md)。
   codex-requirements:
     description: 人が sudo で /etc に置く Codex の managed requirements。paths は持たない(docs/ai-environment-boundary.md)。
   streamdeck-heal:
