@@ -1415,7 +1415,13 @@ if manager_present brew_formula; then
   brew_ask list --cask -1
 fi
 INVENTORY_RUNNER=brew_answered
-report_catalog_drift || true
+# Counts only for a profile that says false to both: anything else, a value
+# that could not be read included, hides no warning.
+if [[ "$(capability_value "$profile" installPackages)" == "false" && "$(capability_value "$profile" installGuiApps)" == "false" ]]; then
+  report_catalog_drift count || true
+else
+  report_catalog_drift || true
+fi
 
 section "runtime and shell"
 # report_go_install_target — where `go install` puts binaries here. The
@@ -3845,7 +3851,7 @@ if [[ "$(capability_value "$profile" enableHerdrIntegration)" == "true" ]]; then
             ok "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present and current per herdr integration status$herdr_note"
             ;;
           "")
-            ok "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present (version currency not checked: herdr integration status unavailable)$herdr_note"
+            item "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present (version currency not checked: herdr integration status unavailable)$herdr_note"
             ;;
           *)
             herdr_install_action "enableHerdrIntegration=true; $herdr_target registers the SessionStart hook and the body is present, but herdr integration status reports it '$herdr_state' — re-run: herdr integration install $herdr_agent$herdr_note"
@@ -3886,7 +3892,7 @@ else
     fi
   done
   if ! command -v herdr >/dev/null 2>&1; then
-    item "herdr not on PATH: nothing to check (the software catalog section reports it as declared-missing; this profile does not auto-install)"
+    item "herdr not on PATH: nothing to check (this profile installs nothing from the catalog)"
   fi
 fi
 # OpenCode (#263): herdr's installer drops its own plugin into OpenCode's
@@ -3989,7 +3995,7 @@ if module_active_for_profile "$profile" herdr-config; then
     # herdr config check would validate the other file, not the managed one.
     item "herdr config: managed $herdr_config present (validity not checked: herdr reads another file here)"
   elif ! command -v herdr >/dev/null 2>&1; then
-    ok "herdr config: managed $herdr_config present (validity not checked: herdr not on PATH)"
+    item "herdr config: managed $herdr_config present (validity not checked: herdr not on PATH)"
   else
     bounded_probe herdr config check
     case "$probe_rc" in
@@ -3997,7 +4003,7 @@ if module_active_for_profile "$profile" herdr-config; then
         ok "herdr config: managed $herdr_config present and accepted by herdr config check"
         ;;
       "")
-        ok "herdr config: managed $herdr_config present (validity not checked: herdr config check gave no answer in time)"
+        warn "herdr config: managed $herdr_config present, but its validity is not checked: herdr config check gave no answer within ${probe_deadline}s"
         ;;
       *)
         action "herdr config: herdr config check did not pass for the managed $herdr_config (exit $probe_rc) — on a parse error herdr runs on ALL defaults, so agent state changes raise no OS notification; read its diagnostics, then fix the managed file" \
@@ -5334,8 +5340,23 @@ for tunnel_tool in tailscale cloudflared ngrok zerotier-cli; do
     warn "tunnel tool present but allowNetworkTunnels=false: $tunnel_tool (not removed automatically)"
   fi
 done
+# Tailscale on macOS is an app that needs no command on PATH: its command
+# there is an option of the app (#767).
+tunnel_app_dirs=("/Applications" "$HOME/Applications")
+for tunnel_app_dir in "${tunnel_app_dirs[@]}"; do
+  tunnel_app_state="$(path_state "$tunnel_app_dir/Tailscale.app")"
+  [[ "$tunnel_app_state" != absent ]] || continue
+  tunnel_tools_found=$((tunnel_tools_found + 1))
+  if [[ "$tunnel_app_state" == unknown ]]; then
+    warn "whether $tunnel_app_dir/Tailscale.app exists cannot be told, so neither can whether that tunnel tool is here"
+  elif [[ "$allow_tunnels" == "true" ]]; then
+    item "tunnel tool present: $tunnel_app_dir/Tailscale.app"
+  else
+    warn "tunnel tool present but allowNetworkTunnels=false: $tunnel_app_dir/Tailscale.app (not removed automatically)"
+  fi
+done
 if [[ "$tunnel_tools_found" -eq 0 ]]; then
-  ok "no tunnel tools found"
+  ok "no tunnel tools found (tailscale, cloudflared, ngrok and zerotier-cli on PATH, and the Tailscale app)"
 fi
 # dev-tunnel module (#706): the command that forwards a remote Mac's
 # development servers to the same localhost ports here over one SSH

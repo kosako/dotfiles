@@ -39,6 +39,8 @@ boolean capability、module の boolean `requires:`、schema の `implemented:` 
 - **台帳外**(undeclared / sprawl: 入っているが catalog に無い)→ `warn`。brew は `brew leaves`(top-level のみ。依存は拾わない)、npm は `npm` / `corepack` を除外(runtime の領分、node/go/uv と同じ扱い。corepack は Node 24 までは node に同梱され、Node 25 以降は `npm i -g corepack` で別に入れる。#500)、go は toolchain 同梱の `go` / `gofmt` を除外(GOBIN を `$GOROOT/bin` に向ける mise 等では toolchain 本体が scan dir に同居するため。catalog で宣言・削除できる go_install package ではない)、mas は App Store の無関係アプリが大量に誤検知されるため undeclared は出さない(宣言済み mas entry の presence のみ確認)。
 - **source ズレ**(宣言 source の inventory には無いが `command` が PATH 上に在る = 別 source で入っている疑い)→ `info`。manager 横断の名前照合(脆い)はやらず、PATH 上の存在という堅い信号だけを使う。
 
+catalog から何も入れない profile(`installPackages` と `installGuiApps` がどちらも false。今は work)では、未 install と台帳外を 1 件ずつ警告せず、2 つの件数を 1 行の `info` にまとめる(#767)。その profile では、どちらも直す必要が無いため。
+
 照合は source ごとの canonical id(`pkg`、無ければ `name`)で行う。 inventory の取得・解析に失敗した source は未 install / 台帳外と判定せず、`INCOMPLETE` を警告して検査を skip する。他の source は引き続き検査し、doctor は exit 0 を維持する。依存 tree の不整合による `npm ls` の nonzero も inventory 不明として扱い、任意の stderr は転載せず exit code と固定ヒントを表示するので、`npm ls -g --depth=0` を手動実行して診断する。
 
 install は `install-packages.sh`(手動起動・`chezmoi apply` 非結合)が担う。catalog の未 install entry を、`installPackages`(brew_formula / npm_global / go_install)と `installGuiApps`(brew_cask / mas)で gate して install する。**dry-run 既定**(`--apply` で実行)、既 install は skip して**更新しない**(install と update の分離、[update-policy](update-policy.md))、track-only / manual は対象外、npm/go の manager 不在時は skip+warn。environmentKind 制約で work / client / agent は gate(installPackages/installGuiApps)が false 必須なので install されない(`environment_kind_forbidden_capabilities`)。data の誤りで禁じられた capability が true になった profile は、validate-policy を経ていなくても `install-packages.sh` が冒頭で拒否する(exit 1、manager を probe しない。#357)。catalog の `track_only` が true / false でない entry も、validate-policy を経ていなくても導入を計画せず、失敗として数える(validate-policy と同じ判定を共有する。#577)。明示した空の文字列と null も、この「true / false でない」に入る(false とみなすのは key が無いときだけ。#724)。sandbox は install 制約の対象外(secret のみ禁止)で、profile が install gate を true にすれば install されうる。
@@ -295,7 +297,7 @@ session restore 用。Claude の lifecycle state は引き続き画面検出)。
   で起動するので実行ビットは見ず、読取可能な通常ファイルかで判定)+ `herdr integration
   status` の currency(current / outdated / needs repair。herdr は body header を読むだけで
   server 不要・書き込み無し。**5 秒の期限付きで実行し exit 0 のときだけ出力を採用** — herdr
-  不在・失敗・hang はいずれも「currency 未確認」の presence 表示に倒し、doctor を止めない。
+  不在・失敗・hang はいずれも「currency 未確認」の `info` にし(#767)、doctor を止めない。
   一時ファイルは使わず(mktemp 失敗で report-only 契約を破らない)、stdin は `/dev/null`
   (対話 prompt で待たない)、期限到達時は probe の process tree ごと回収し、doctor が
   INT / TERM で中断されても trap で回収する)を report-only で出す。この期限付き実行は

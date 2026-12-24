@@ -893,8 +893,8 @@ compose file があるときは、実行時の状態と保管の directory を**
   そこから転送する。Claude Code の送り先を `127.0.0.1` でない host に書き換えると、template は `OTEL_LOG_TOOL_DETAILS` を
   出さなくなる。中身は出ないが、commit と PR の数の印も付かない([claude-settings](claude-settings.md) の telemetry。#573)。
 - image は 3.6GB あり、production 向けではない。
-- catalog は profile で分かれていないので、work の doctor には `not installed` の warning が 3 つ出る
-  (report-only)。
+- catalog は profile で分かれていない。work の doctor では、この基盤の 3 つの道具が無いことは、未導入の件数に入るだけで
+  警告にならない([policy-model](policy-model.md) の software catalog)。
 
 ## 検証
 

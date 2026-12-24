@@ -1469,9 +1469,13 @@ run_fail_contains \
   "enableGitSigning lacks implemented" \
   "$fixture/scripts/validate-policy.sh" personal
 
+# doctor.sh names every capability by now (#767), so the fixture's copy
+# loses the one under test.
 make_fixture
 yq -i '.capabilities.installGuiApps.implemented = false' \
   "$fixture/.chezmoidata/capabilities.schema.yaml"
+sed 's/installGuiApps/anotherName/g' "$fixture/scripts/doctor.sh" > "$fixture/doctor.tmp"
+cat "$fixture/doctor.tmp" > "$fixture/scripts/doctor.sh"
 run_fail_contains \
   "implemented=false without a doctor mention fails (undisclosed dormant)" \
   "installGuiApps is implemented=false but doctor.sh never mentions it" \
@@ -2022,15 +2026,17 @@ EOF
   chmod +x "$drift_dir/go/bin/goreleaser" "$drift_dir/go/bin/tacho"
 }
 
+# drift_report [count] — the report itself, on the fake managers.
+drift_report() {
+  env "PATH=$drift_fakebin" \
+      "DRIFT_DIR=$drift_dir" \
+      "FAKE_GOPATH=$drift_dir/go" \
+      "LIBPOLICY=$fixture/scripts/lib-policy.sh" \
+      bash -c 'set -euo pipefail; source "$LIBPOLICY"; report_catalog_drift "$@"' _ "$@"
+}
+
 run_drift() {
-  local name="$1"
-  local expected="$2"
-  run_ok_contains "$name" "$expected" \
-    env "PATH=$drift_fakebin" \
-        "DRIFT_DIR=$drift_dir" \
-        "FAKE_GOPATH=$drift_dir/go" \
-        "LIBPOLICY=$fixture/scripts/lib-policy.sh" \
-        bash -c 'set -euo pipefail; source "$LIBPOLICY"; report_catalog_drift'
+  run_ok_contains "$1" "$2" drift_report "${@:3}"
 }
 
 # Drop one entry from the seeded brew inventory to simulate a declared-but-
@@ -2083,6 +2089,32 @@ touch "$drift_dir/go/bin/go" "$drift_dir/go/bin/gofmt"
 chmod +x "$drift_dir/go/bin/go" "$drift_dir/go/bin/gofmt"
 run_drift "catalog drift: go toolchain binaries are not undeclared sprawl" \
   "no catalog drift"
+
+# `count` (#767): the two kinds of gap are numbers in one line, not warns; a
+# source drift is still named, and no gap is still "no catalog drift".
+setup_drift
+drift_seed_remove chezmoi
+drift_seed_remove tmux
+printf 'librsvg\n' >> "$drift_dir/brew_leaves"
+drift_out="$(drift_report count 2>&1)"
+if grep -Fq "[info] - catalog: 2 entries not installed, 1 installed but not in the catalog; counts only" <<< "$drift_out" \
+  && ! grep -Fq "[warn]" <<< "$drift_out" && ! grep -Fq "no catalog drift" <<< "$drift_out"; then
+  ok "test passed: catalog drift: count reports the gaps as numbers, without a warn"
+else
+  printf '%s\n' "$drift_out" >&2
+  fail "test failed: catalog drift: count must be one line of numbers"
+  exit 1
+fi
+
+setup_drift
+drift_out="$(drift_report count 2>&1)"
+if grep -Fq "[ok] no catalog drift" <<< "$drift_out" && ! grep -Fq "counts only" <<< "$drift_out"; then
+  ok "test passed: catalog drift: count with nothing missing is clean, without a line of zeros"
+else
+  printf '%s\n' "$drift_out" >&2
+  fail "test failed: catalog drift: count with nothing missing must be clean"
+  exit 1
+fi
 
 setup_drift
 rm -f "$drift_fakebin/brew"
