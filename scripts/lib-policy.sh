@@ -2683,6 +2683,28 @@ resolve_runtime_profile() {
   printf '%s\n' "$profile"
 }
 
+# apply_source_state BRANCH COMMIT CHANGES — whether what a chezmoi apply
+# writes is main as committed (#764). BRANCH is empty on a detached HEAD;
+# CHANGES is the number of `git status --porcelain` lines. Prints one state:
+#   main         on main, nothing uncommitted
+#   dirty        on main, with uncommitted changes
+#   other        on another branch
+#   detached     on no branch
+#   unreadable   git could not say (no commit, or CHANGES is not a number)
+apply_source_state() {
+  if [[ -z "$2" || ! "$3" =~ ^[0-9]+$ ]]; then
+    printf 'unreadable\n'
+  elif [[ -z "$1" ]]; then
+    printf 'detached\n'
+  elif [[ "$1" != main ]]; then
+    printf 'other\n'
+  elif [[ "$3" != 0 ]]; then
+    printf 'dirty\n'
+  else
+    printf 'main\n'
+  fi
+}
+
 # Pure capability check for a named profile (no chezmoi dependency, so it
 # is unit-testable). Returns 0 only when the profile is granted
 # allowSecretsAccess (profile_grants_capability): literally true, and not

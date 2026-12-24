@@ -9539,6 +9539,102 @@ else
 fi
 rm -rf "$dr_home/.config/chezmoi" "$dr_home/tmp-file"
 
+# AS) What the steps rest on (#764): the profile this Mac's chezmoi config
+#     names and the state of the directory an apply writes from, both asked of
+#     a fake chezmoi, and a chezmoi that cannot get the state lock. The HOME
+#     holds one managed file of personal (~/.npmrc, an orphan for work). The
+#     source is a git repository of its own, made without the host's config
+#     and hooks.
+as_home="$fixture_home/as-home"
+as_src="$fixture_home/as src"
+as_fakebin="$fixture_home/as-fakebin"
+mkdir -p "$as_home" "$as_src" "$as_fakebin"
+printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\nignore-scripts=true\n' > "$as_home/.npmrc"
+as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" "$@"; }
+as_git init -q --template= -b main
+as_git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+as_commit="$(as_git rev-parse --short HEAD)"
+# FAKE_LOCK names the subcommands that fail on the lock (" status " etc.).
+cat > "$as_fakebin/chezmoi" <<'SH'
+#!/bin/sh
+case "$FAKE_LOCK" in
+  *" $1 "*) echo "chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?" >&2; exit 1 ;;
+esac
+case "$1" in
+  --version) echo "chezmoi version v0.0-fake" ;;
+  source-path) printf '%s\n' "$FAKE_SOURCE"; exit "${FAKE_SOURCE_RC:-0}" ;;
+  data) printf '{"profile":"%s"}\n' "$FAKE_PROFILE" ;;
+esac
+exit 0
+SH
+chmod +x "$as_fakebin/chezmoi"
+# as_expect LABEL PROFILE [NAME=VALUE...] -- EXPECT_LINE... [! ABSENT_SUBSTRING...]
+as_expect() {
+  local label="$1" as_profile="$2" as_env=()
+  shift 2
+  while [[ "$1" != -- ]]; do
+    as_env+=("$1")
+    shift
+  done
+  doctor_expect "$label" env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
+    FAKE_SOURCE="$as_src" FAKE_PROFILE=personal ${as_env[@]+"${as_env[@]}"} \
+    "$SCRIPT_DIR/doctor.sh" "$as_profile" "$@"
+}
+as_mismatch="this report is for profile"
+as_npmrc="managed-by header but not managed for profile work: $as_home/.npmrc (orphan from another profile?)"
+as_expect "AS-a: this Mac's profile and a clean main are two ok lines" personal -- \
+  "[ok] profile personal is this Mac's (chezmoi config)" \
+  "[ok] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 0)" \
+  ! "$as_mismatch" "not from main" "holds its state lock"
+#     AS-b) another profile: the first action, and what the Mac uses is an
+#           information line without a removal step. With no profile in the
+#           config the same file is still offered for removal (AS-c).
+printf 'x\n' > "$as_src/new"
+as_expect "AS-b: another profile than this Mac's names no removal; main with a change is an action" work -- \
+  "[info] 1. this report is for profile work, but this Mac's chezmoi config says personal — every ok, missing and left over below is judged for work" \
+  "        \$ $(shell_quote_safe "$SCRIPT_DIR/doctor.sh") personal   # this Mac's own profile" \
+  "[info] - $as_npmrc [profile work is not this Mac's: nothing to remove]" \
+  "[warn] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 1) — the changes would be applied too" \
+  "        \$ git -C $(shell_quote_safe "$as_src") status   # commit them on a branch or put them aside before any chezmoi apply" \
+  ! "rm -i"
+rm -f "$as_src/new"
+as_git switch -q -c fix/x
+as_expect "AS-c: a config without a profile is not compared; another branch is an action" work FAKE_PROFILE= -- \
+  "[info] - profile not compared with this Mac's: chezmoi names none for this home" \
+  "[warn] $as_npmrc" "~        \$ rm -i $(shell_quote_safe "$as_home/.npmrc")" \
+  "[warn] chezmoi apply writes from $as_src (fix/x at $as_commit, uncommitted changes: 0), not from main — an apply now brings in what is not merged" \
+  "        \$ git -C $(shell_quote_safe "$as_src") status   # go back to main before any chezmoi apply, unless you mean to try this branch" \
+  ! "$as_mismatch"
+as_git switch -q --detach
+as_expect "AS-d: a detached HEAD is named; a lock that only status meets is not a config error" personal "FAKE_LOCK= status " -- \
+  "[warn] chezmoi apply writes from $as_src (no branch at $as_commit, uncommitted changes: 0), not from main — an apply now brings in what is not merged" \
+  "[warn] another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
+  "        answer or stop that chezmoi, then run doctor again" \
+  "[info] - drift not checked: another chezmoi holds the state lock" \
+  ! "chezmoi not initialized for this home" "a config or template error" "no drift:"
+#     AS-e) the lock held throughout: one action, and nothing is compared.
+mkdir -p "$as_home/.config/chezmoi"
+printf 'x = 1\n' > "$as_home/.config/chezmoi/chezmoi.toml"
+if as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 FAKE_LOCK=" source-path data status " \
+  "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+  && [[ "$(grep -c '^\[warn\] another chezmoi is running and holds its state lock' <<< "$as_out")" -eq 1 ]] \
+  && expect_report "$as_out" "[info] - drift not checked: another chezmoi holds the state lock" \
+    ! "is this Mac's (chezmoi config)" "chezmoi apply writes from" "a config or template error" "no drift:"; then
+  ok "test passed: AS-e: a lock held throughout is one action, never a config error"
+else
+  printf '%s\n' "$as_out" >&2
+  fail "test failed: AS-e: a lock held throughout must be one action, never a config error"
+  status=1
+fi
+rm -rf "$as_home/.config/chezmoi"
+as_expect "AS-f: a source that is no git repository is not checked, never ok" personal FAKE_SOURCE="$as_home" -- \
+  "[info] - chezmoi apply writes from $as_home; its branch is not checked (not a git repository this user can read)" \
+  ! "[ok] chezmoi apply writes from"
+as_expect "AS-g: a source-path that fails for another reason is not the lock" personal FAKE_SOURCE_RC=1 -- \
+  "[info] - profile and apply source not checked: chezmoi source-path failed" \
+  ! "holds its state lock" "is this Mac's (chezmoi config)"
+rm -rf "$as_home" "$as_src" "$as_fakebin"
+
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
 #     (extracted from lib-policy.sh, run under LC_ALL=C and the inherited

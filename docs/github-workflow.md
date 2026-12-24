@@ -261,7 +261,7 @@ PATH="$bash32:$PATH" ./scripts/test-doctor.sh   # 他の test も同じ形で回
 
 ```sh
 ./scripts/preflight.sh work
-./scripts/doctor.sh work
+./scripts/doctor.sh work   # この Mac の profile と違うと、最初の action がそう知らせる
 ```
 
 Git config source(`dot_gitconfig`)を変更した場合:

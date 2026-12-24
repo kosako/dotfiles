@@ -75,9 +75,82 @@ profile_capabilities "$profile" | while IFS= read -r capability; do
   item "$capability=$(capability_value "$profile" "$capability")"
 done
 
+# What the steps below rest on (#764): this Mac's own profile, and what a
+# chezmoi apply would write.
+#
+# action_leftover REASON STEP... — an action that takes away what this
+# profile does not use. With another profile than this Mac's, that is what
+# the Mac does use, so the finding is an information line without its steps.
+profile_mismatch=0
+action_leftover() {
+  if [[ "$profile_mismatch" -eq 1 ]]; then
+    item "$1 [profile $profile is not this Mac's: nothing to remove]"
+  else
+    action "$@"
+  fi
+}
+
+# chezmoi_failed_on_lock ARG... — whether `chezmoi ARG...`, which just failed,
+# fails because another chezmoi holds the state lock (an apply keeps it while
+# it waits for an answer). Reported once: chezmoi_locked is then 1.
+chezmoi_locked=0
+chezmoi_failed_on_lock() {
+  [[ "$(chezmoi "$@" 2>&1 >/dev/null || true)" == *"persistent state lock"* ]] || return 1
+  if [[ "$chezmoi_locked" -eq 0 ]]; then
+    chezmoi_locked=1
+    action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
+      "answer or stop that chezmoi, then run doctor again"
+  fi
+}
+
+report_apply_source() {
+  local dir="$1" branch commit changes at
+  commit="$(git --no-optional-locks -C "$dir" rev-parse --short HEAD 2>/dev/null)" || commit=""
+  branch="$(git --no-optional-locks -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)" || branch=""
+  changes="$(git --no-optional-locks -C "$dir" status --porcelain 2>/dev/null)" || commit=""
+  changes="$(grep -c . <<< "$changes" || true)"
+  at="$dir (${branch:-no branch} at $commit, uncommitted changes: $changes)"
+  case "$(apply_source_state "$branch" "$commit" "$changes")" in
+    main) ok "chezmoi apply writes from $at" ;;
+    dirty)
+      action "chezmoi apply writes from $at — the changes would be applied too" \
+        "\$ git -C $(shell_quote_safe "$dir") status   # commit them on a branch or put them aside before any chezmoi apply"
+      ;;
+    other | detached)
+      action "chezmoi apply writes from $at, not from main — an apply now brings in what is not merged" \
+        "\$ git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try this branch"
+      ;;
+    *) item "chezmoi apply writes from $dir; its branch is not checked (not a git repository this user can read)" ;;
+  esac
+}
+
+report_runtime_profile() {
+  local runtime
+  if ! runtime="$(resolve_runtime_profile)"; then
+    item "profile not compared with this Mac's: chezmoi names none for this home"
+  elif [[ "$runtime" == "$profile" ]]; then
+    ok "profile $profile is this Mac's (chezmoi config)"
+  else
+    profile_mismatch=1
+    action "this report is for profile $profile, but this Mac's chezmoi config says $runtime — every ok, missing and left over below is judged for $profile" \
+      "\$ $(shell_quote_safe "$DOTFILES_ROOT/scripts/doctor.sh") $(shell_quote_safe "$runtime")   # this Mac's own profile"
+  fi
+}
+
 section "chezmoi"
 if command -v chezmoi >/dev/null 2>&1; then
   ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
+  if chezmoi_source="$(chezmoi source-path 2>/dev/null)"; then
+    report_runtime_profile
+    if [[ -d "$chezmoi_source" ]]; then
+      report_apply_source "$chezmoi_source"
+    else
+      item "chezmoi has no source directory for this home yet"
+    fi
+  else
+    # A config error is the managed drift section's to report.
+    chezmoi_failed_on_lock source-path || item "profile and apply source not checked: chezmoi source-path failed"
+  fi
 else
   warn "chezmoi not found"
 fi
@@ -386,7 +459,7 @@ if command -v git >/dev/null 2>&1; then
       action "enableGhCredentialHelper=false but $gh_cred_file lingers; the ~/.gitconfig include still sends GitHub HTTPS to gh — run chezmoi apply to prune it" \
         "\$ chezmoi apply"
     else
-      action "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
+      action_leftover "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
         "\$ rm -i $(shell_quote_safe "$gh_cred_file")"
     fi
   else
@@ -658,11 +731,11 @@ else
       [[ -e "$hook_gates_dir/hooks/$hook_stage" ]] && hook_gates_leftovers+=" $(shell_quote_safe "$hook_gates_dir/hooks/$hook_stage")"
     done
     if [[ -n "$hook_gates_leftovers" ]]; then
-      action "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present), left by another profile — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT remove it (#201); remove it by hand" \
+      action_leftover "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present), left by another profile — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT remove it (#201); remove it by hand" \
         "\$ rm -i$hook_gates_leftovers" \
         "\$ git config --global --includes --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
     else
-      action "enableGitHookGates=false but global core.hooksPath still points at the managed shim directory, set outside the managed include — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT change it (#201)" \
+      action_leftover "enableGitHookGates=false but global core.hooksPath still points at the managed shim directory, set outside the managed include — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT change it (#201)" \
         "\$ git config --global --includes --show-origin --get core.hooksPath   # find where it is set, then remove that line"
     fi
   else
@@ -1589,7 +1662,7 @@ if module_active_for_profile "$profile" private-backup-auto; then
     report_pba_job
   fi
 elif [[ -e "$pba_plist" || -L "$pba_plist" ]]; then
-  action "private-backup auto plist left in place: $pba_plist (private-backup-auto module inactive for profile $profile) — launchd still loads it at every login" \
+  action_leftover "private-backup auto plist left in place: $pba_plist (private-backup-auto module inactive for profile $profile) — launchd still loads it at every login" \
     "\$ launchctl bootout gui/$(id -u)/$pba_label   # if it is loaded" \
     "\$ rm -i $(shell_quote_safe "$pba_plist")"
 else
@@ -1630,7 +1703,7 @@ while IFS= read -r module; do
       item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
     else
       orphan_count=$((orphan_count + 1))
-      action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
+      action_leftover "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
         "\$ rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)"
     fi
   done < <(module_paths "$module")
@@ -1666,7 +1739,9 @@ elif ! drift_status="$(chezmoi status 2>/dev/null)"; then
   # directory, status fails with a correct config too, so the action names
   # it (#446). Only the mode bits are tested; nothing is written.
   chezmoi_tmp_dir="${TMPDIR:-/tmp}"
-  if [[ "$chezmoi_config_found" -eq 1 ]] \
+  if chezmoi_failed_on_lock status; then
+    item "drift not checked: another chezmoi holds the state lock"
+  elif [[ "$chezmoi_config_found" -eq 1 ]] \
     && ! [[ -d "$chezmoi_tmp_dir" && -w "$chezmoi_tmp_dir" && -x "$chezmoi_tmp_dir" ]]; then
     action "chezmoi status failed although this home has a chezmoi config, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
       "\$ chezmoi status   # if the error names a file under TMPDIR, point TMPDIR (or scriptTempDir) at a writable directory; otherwise fix the config or the template"
@@ -2369,7 +2444,7 @@ report_lingering_launch_baseline() {
       action "$reason (this profile manages the file); run chezmoi apply to remove it" \
         "\$ chezmoi apply"
     else
-      action "$reason (applied by another profile; this profile does not manage the file, so apply will not remove it); remove it by hand, and the shell adds no flags from the next launch" \
+      action_leftover "$reason (applied by another profile; this profile does not manage the file, so apply will not remove it); remove it by hand, and the shell adds no flags from the next launch" \
         "\$ rm -i $(shell_quote_safe "$file")"
     fi
   elif ! absence_confirmed "$file"; then
@@ -3061,7 +3136,7 @@ report_lingering_telemetry() {
     action "enableClaudeTelemetry=false but telemetry env lingers in $live (this profile manages the file); run chezmoi apply to remove it" \
       "\$ chezmoi apply"
   else
-    action "enableClaudeTelemetry=false but telemetry env lingers in $live (applied by another profile; this profile does not manage the file, so apply will not remove it); remove the telemetry env by hand" \
+    action_leftover "enableClaudeTelemetry=false but telemetry env lingers in $live (applied by another profile; this profile does not manage the file, so apply will not remove it); remove the telemetry env by hand" \
       "edit $(shell_quote_safe "$live") and delete CLAUDE_CODE_ENABLE_TELEMETRY, OTEL_METRICS_EXPORTER, OTEL_LOGS_EXPORTER, OTEL_EXPORTER_OTLP_PROTOCOL, OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_LOG_TOOL_DETAILS from env, keeping the rest of the file"
   fi
   return 0
@@ -3250,7 +3325,7 @@ report_lingering_hook() {
       action "$capability=false but a $label registration lingers in $live (this profile manages the file) — run chezmoi apply to remove it" \
         "\$ chezmoi apply"
     else
-      action "$capability=false but a $label registration lingers in $live (applied by another profile; this profile does not manage the file, so apply will not remove it) — remove the hooks or the file by hand" \
+      action_leftover "$capability=false but a $label registration lingers in $live (applied by another profile; this profile does not manage the file, so apply will not remove it) — remove the hooks or the file by hand" \
         "edit $(shell_quote_safe "$live") and delete the hook entries that run $bodies, keeping the rest of the file" \
         "or remove the whole file: \$ rm -i $(shell_quote_safe "$live")   # then re-run herdr integration install $agent if herdr's hook was registered there"
     fi
@@ -4478,7 +4553,7 @@ if module_active_for_profile "$profile" ci-runner-autostart; then
     report_ci_autostart_job
   fi
 elif [[ -e "$ci_autostart_plist" || -L "$ci_autostart_plist" ]]; then
-  action "CI runner autostart plist left in place: $ci_autostart_plist (ci-runner-autostart module inactive for profile $profile) — launchd still loads it at every login" \
+  action_leftover "CI runner autostart plist left in place: $ci_autostart_plist (ci-runner-autostart module inactive for profile $profile) — launchd still loads it at every login" \
     "\$ launchctl bootout gui/$(id -u)/$ci_autostart_label   # if it is loaded" \
     "\$ rm -i $(shell_quote_safe "$ci_autostart_plist")"
 else
@@ -4621,7 +4696,7 @@ elif [[ -e "$streamdeck_heal_plist" || -L "$streamdeck_heal_plist" ]]; then
   # As the CI runner autostart and private-backup auto sections: apply never
   # removes the plist of a module the profile does not list, and removing
   # the file alone leaves a loaded job running for the rest of the login.
-  action "Stream Deck heal plist left in place: $streamdeck_heal_plist (streamdeck-heal module inactive for profile $profile) — launchd still loads it at every login" \
+  action_leftover "Stream Deck heal plist left in place: $streamdeck_heal_plist (streamdeck-heal module inactive for profile $profile) — launchd still loads it at every login" \
     "\$ launchctl bootout gui/$(id -u)/$streamdeck_heal_label   # if it is loaded" \
     "\$ rm -i $(shell_quote_safe "$streamdeck_heal_plist")"
 else
