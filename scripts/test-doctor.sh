@@ -487,9 +487,9 @@ fi
 #     is no string, a row that is no map) count as unknown and hide none of
 #     the others.
 write_root_pinned_status_sh "$agent_scripts/status.sh" \
-  '{"contract_version":3,"repo":{"present":true,"clean":false},"assets":{"total":1,"manifest_errors":2},"checks":{"manifest_validation":"fail","prompt_injection_static":"human_review"},"generated":{"total":4,"stale":3},"register":{"catalog_present":true,"registered":1,"human_review_required":1,"unsupported":0},"sync_targets":[{"tool":"opencode","name":"p","state":"stale"},{"tool":"codex","name":"c","state":"managed"},{"tool":"claude-code","name":"a","state":"stale"},{"tool":"codex","name":"d","state":"conflict"},{"tool":"claude-code","name":"e","state":"deployed_but_inactive"},{"tool":"codex","name":"u","state":"paused"},{"tool":"codex","name":"v","state":"\n"},{"tool":"codex","name":"w","state":1},["row"],{"tool":{},"name":["x"],"state":"missing"},{"tool":"codex","name":"m1","state":"missing"},{"tool":"codex","name":"m2","state":"missing"},{"tool":"codex","name":"m3","state":"missing"},{"tool":"codex","name":"m4","state":"missing"},{"tool":"codex","name":"m5","state":"missing"},{"tool":"codex","name":"m6","state":"missing"}]}'
+  '{"contract_version":3,"repo":{"present":true,"clean":false},"assets":{"total":1,"manifest_errors":2},"checks":{"manifest_validation":"fail","prompt_injection_static":"human_review"},"generated":{"total":4,"stale":3},"register":{"catalog_present":true,"registered":1,"human_review_required":1,"unsupported":0},"sync_targets":[{"tool":"opencode","name":"p","state":"stale"},{"tool":"codex","name":"c","state":"managed"},{"tool":"claude-code","name":"a","state":"stale"},{"tool":"codex","name":"d","state":"conflict"},{"tool":"claude-code","name":"e","state":"deployed_but_inactive"},{"tool":"codex","name":"u","state":"paused"},{"tool":"codex","name":"v","state":"\n"},{"tool":"codex","name":"w","state":1},{"tool":"codex","name":"n","state":"\u0000"},["row"],{"tool":{},"name":["x"],"state":"missing"},{"tool":"codex","name":"m1","state":"missing"},{"tool":"codex","name":"m2","state":"missing"},{"tool":"codex","name":"m3","state":"missing"},{"tool":"codex","name":"m4","state":"missing"},{"tool":"codex","name":"m5","state":"missing"},{"tool":"codex","name":"m6","state":"missing"}]}'
 if at_out="$(HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fxq "[info] - sync targets: 16 (claude-code 2, codex 11, opencode 1, unknown 2; conflict 1, deployed_but_inactive 1, managed 1, missing 7, paused 1, stale 2, unknown 3)" <<< "$at_out" \
+  if grep -Fxq "[info] - sync targets: 17 (claude-code 2, codex 12, opencode 1, unknown 2; conflict 1, deployed_but_inactive 1, managed 1, missing 7, paused 1, stale 2, unknown 4)" <<< "$at_out" \
     && grep -Fq "[warn] agent-tools has stale sync targets (generated artifact newer than target; tools: claude-code, opencode)" <<< "$at_out" \
     && grep -Fq "[warn] agent-tools sync conflicts (unmanaged same-name targets; tools: codex)" <<< "$at_out" \
     && grep -Fq "[warn] agent-tools has deployed-but-inactive sync targets (gated entries still on disk; tools: claude-code;" <<< "$at_out"; then
@@ -525,20 +525,33 @@ else
   status=1
 fi
 
-# B3) A status whose sync_targets is not a list, absent or a map (#761):
-#     every count of it would read as 0 or count the map's values, so the
-#     targets are reported as not checked, nothing is said to be deployable,
-#     and the approved injection findings stay a warning (stale targets
-#     cannot be ruled out).
-for at_targets in '' ',"sync_targets":{"row":{"tool":"codex","name":"m","state":"missing"}}'; do
+# B3) A status whose sync_targets is not a list, absent or a map, or whose
+#     rows cannot be read (#761; a yq in front of the real one fails that one
+#     query): every count of them would read as 0 or count the map's values,
+#     so the targets are reported as not checked, nothing is said to be
+#     deployable, and the approved injection findings stay a warning (stale
+#     targets cannot be ruled out).
+at_fakebin="$fixture_home/at-fakebin"
+mkdir -p "$at_fakebin"
+cat > "$at_fakebin/yq" <<SH
+#!/bin/sh
+case "\$*" in *'select(tag'*) exit 1 ;; esac
+exec $(shell_quote_safe "$(command -v yq)") "\$@"
+SH
+chmod +x "$at_fakebin/yq"
+at_stale=',"sync_targets":[{"tool":"codex","name":"m","state":"stale"}]'
+for at_targets in '' ',"sync_targets":{"row":{"tool":"codex","name":"m","state":"missing"}}' "$at_stale"; do
+  at_path="$PATH"
+  [[ "$at_targets" != "$at_stale" ]] || at_path="$at_fakebin:$PATH"
   write_root_pinned_status_sh "$agent_scripts/status.sh" \
     '{"contract_version":3,"repo":{"present":true,"clean":true},"assets":{"total":1,"manifest_errors":0},"checks":{"manifest_validation":"pass","prompt_injection_static":"human_review"},"generated":{"total":1,"stale":0},"register":{"catalog_present":true,"registered":1,"human_review_required":0,"unsupported":0}'"$at_targets}"
-  doctor_expect "a status with no list of sync targets (${at_targets:-absent}) is not read as 0 targets (exit 0)" \
-    env HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal -- \
+  doctor_expect "sync targets that cannot be read (${at_targets:-absent}) are not read as 0 targets (exit 0)" \
+    env HOME="$fixture_home" PATH="$at_path" "$optin_root/scripts/doctor.sh" personal -- \
     "[warn] agent-tools sync targets not checked: the status has no list of them this doctor can read (sync_targets)" \
     "[warn] check prompt_injection_static: human_review" \
     ! "sync targets: 0" "has stale sync targets" "in a state this doctor does not know" "sync targets not deployed"
 done
+rm -rf "$at_fakebin"
 
 # C) Opt-in + unknown contract version: not interpreted, still exit 0.
 # Sentinel fields prove fail-closed: a doctor that warns but still interprets

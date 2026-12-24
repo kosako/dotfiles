@@ -4824,17 +4824,19 @@ else
       agent_tools_review="$(sj '.register.human_review_required')"
       # A list that is not there would be counted as 0 targets, so the list
       # itself is checked first. Then every row is made of three strings, once:
-      # a value that is not a string, or shows nothing, becomes "unknown". The
-      # queries below read these rows (tj), so one odd row cannot fail a query
-      # and hide the others.
+      # a value that is not a string, or has no letter, digit or sign in it,
+      # becomes "unknown". The queries below read these rows (tj), so one odd
+      # row cannot fail a query and hide the others.
       agent_tools_targets_tag="$(sj '.sync_targets | tag')"
       agent_tools_target_rows="[]" agent_tools_stale_targets=""
       if [[ "$agent_tools_targets_tag" == '!!seq' ]]; then
         # shellcheck disable=SC2016 # yq's own expression, not the shell's
-        agent_tools_row='{"tool": ((.tool | select(tag == "!!str") | select(test("\S"))) // "unknown"), "name": ((.name | select(tag == "!!str") | select(test("\S"))) // "unknown"), "state": ((.state | select(tag == "!!str") | select(test("\S"))) // "unknown")}'
-        agent_tools_target_rows="$(printf '%s' "$status_json" | yq -p json -o json -I0 "[.sync_targets[] | (select(tag == \"!!map\") // {}) | $agent_tools_row]" 2>/dev/null)" \
-          || agent_tools_targets_tag="" # a failed query is not an empty list
-        agent_tools_stale_targets="$(tj '[.[] | select(.state == "stale")] | length')"
+        agent_tools_row='{"tool": ((.tool | select(tag == "!!str") | select(test("[\pL\pN\pP\pS]"))) // "unknown"), "name": ((.name | select(tag == "!!str") | select(test("[\pL\pN\pP\pS]"))) // "unknown"), "state": ((.state | select(tag == "!!str") | select(test("[\pL\pN\pP\pS]"))) // "unknown")}'
+        if agent_tools_target_rows="$(printf '%s' "$status_json" | yq -p json -o json -I0 "[.sync_targets[] | (select(tag == \"!!map\") // {}) | $agent_tools_row]" 2>/dev/null)"; then
+          agent_tools_stale_targets="$(tj '[.[] | select(.state == "stale")] | length')"
+        else
+          agent_tools_targets_tag="" # a failed query is not an empty list
+        fi
       fi
       for check in manifest_validation prompt_injection_static; do
         result="$(sj ".checks.$check // \"not_run\"")"
