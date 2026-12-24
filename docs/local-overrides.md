@@ -158,7 +158,7 @@ GitHub injection 防御(epic #119)の trust 基点の local 値は、managed fil
 **`~/.config/dotfiles/github-trust.local`**(chezmoi 管理外・非コミット)に置く。trust の
 基点は `is_self`(自分の login + numeric id)で、collaborator / bot は既定 untrusted(方針は
 [ai-policy](ai-policy.md))。egress allowlist の local 値も同じ `~/.config/dotfiles/*.local`
-規約に従う(具体ファイル名は OS egress firewall を実装する #188(#131 から切り出し)で pin する)。
+規約に従う(OS egress firewall は未実装。具体ファイル名は、実装するときに決める)。
 
 - 共通原則どおり managed 側は trust list が無くても壊れないように書く(fail closed で
   「自分以外は untrusted」に倒す)。
