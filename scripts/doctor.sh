@@ -169,7 +169,9 @@ if [[ "$npmrc_secret_lines" -gt 0 ]]; then
     npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
   fi
   if [[ "${npmrc_logout_lines:-0}" -gt 0 ]]; then
-    npmrc_steps+=("\$ npm logout   # revokes the //registry/:_authToken= of the default registry; once more with --registry=URL for each other one")
+    # Not a command to paste: without --registry npm logs out of the default
+    # one, whose token may be none of these, and a registry is not shown.
+    npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
   fi
   npmrc_steps+=("\$ chezmoi apply $(shell_quote_safe "$HOME/.npmrc")")
   action "npmrc has $npmrc_secret_lines line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \

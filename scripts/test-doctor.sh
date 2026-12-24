@@ -9352,7 +9352,7 @@ dr_home="$fixture_home/drift"
 mkdir -p "$dr_home"
 dr_npmrc="$(shell_quote_safe "$dr_home/.npmrc")"
 dr_by_hand="        edit $dr_npmrc: revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line"
-dr_logout="        \$ npm logout   # revokes the //registry/:_authToken= of the default registry; once more with --registry=URL for each other one"
+dr_logout="        for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line"
 dr_apply="        \$ chezmoi apply $dr_npmrc"
 # dr_plant LINE... — a managed ~/.npmrc with these lines after its own.
 dr_plant() {
@@ -9400,7 +9400,7 @@ dr_drifted() {
     && expect_report "$out" \
       "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps" \
       "[warn] drift:  M .zshrc (inspect with: chezmoi diff)" \
-      ! "$3" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
+      ! "$3" "\$ npm logout" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
     && unlisted_count_ok "$out" 1; then
     ok "test passed: a drifted npmrc with $1 -> its steps come before every chezmoi step, and no diff of the file"
   else
@@ -9413,6 +9413,8 @@ dr_plant "//registry.npmjs.org/:_authToken=secret-placeholder-value"
 dr_drifted "a registry's token" "$dr_logout" "$dr_by_hand"
 dr_plant "; //registry.npmjs.org/:_authToken=secret-placeholder-value"
 dr_drifted "a token in a comment" "$dr_by_hand" "$dr_logout"
+dr_plant "_authToken=secret-placeholder-value"
+dr_drifted "a token without a registry" "$dr_by_hand" "$dr_logout"
 rm -rf "$dr_fakecz"
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the
