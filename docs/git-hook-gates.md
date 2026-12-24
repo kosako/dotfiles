@@ -104,6 +104,9 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
   (doctor / preflight が誘導する)。
 - **配備が消えた**場合 → 次の apply が配線を可視に解除(disarm)する。apply
   するまでの間は fail-closed で commit が止まる(doctor が最も強く warn)。
+  次の apply が gate を外す、または配線しない状態なら、doctor は agent-tools を配備し直す action を next actions の
+  先頭に出す(#763)。配備の前に apply すると、gate を通らない commit ができるため。同じ理由で、apply で消える
+  gate の file の乖離は 1 行にまとめ、`chezmoi apply` を案内しない。
 - `preflight` は apply **前**に 4 本の配備状態と「apply が武装するか」を報告する
   (apply impact)。`doctor` は apply **後**の配線 chain(shim とその中身 / hooksPath /
   4 script)を report-only で監視し、「配線済みで、今の user が実行できない script がある = commit が

@@ -110,8 +110,12 @@ report_src="$requirements"
 install_step="\$ sudo mkdir -p $report_dir && sudo install -m 0644 -o root -g wheel $(shell_quote_safe "$report_src") $report_file"
 repair_step="\$ sudo chown root:wheel $report_dir $report_file && sudo chmod 0755 $report_dir && sudo chmod 0644 $report_file"
 # check_report NAME FILE_FACTS DIR_FACTS SAME WANT_LINE WANT_STEP
+# A warning without a step is counted at the end, and "none" is not said (#763).
 check_report() {
   local name="$1" state out want_step="$6"
+  local -a want_end=("[ok] next actions: none")
+  [[ "$5" != "[warn] "* ]] \
+    || want_end=("~[warn] warnings with no step in this list: 1 (" ! "next actions: none")
   state="$(codex_requirements_state "$2" "$3" "$4")"
   out="$( { report_codex_requirements_state "$state" "$report_file" "$report_dir" "$report_src"; report_actions; } 2>&1)"
   if [[ -n "$want_step" ]]; then
@@ -121,7 +125,7 @@ check_report() {
       fail "test failed: $name"
       status=1
     fi
-  elif expect_report "$out" "$5" "[info] == next actions (0) ==" "[ok] next actions: none"; then
+  elif expect_report "$out" "$5" "[info] == next actions (0) ==" "${want_end[@]}"; then
     ok "test passed: $name"
   else
     fail "test failed: $name"

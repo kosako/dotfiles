@@ -125,6 +125,7 @@ done
 # (no owner-execute bit, missing) keeps the apply from arming, and then
 # nothing is named here.
 hook_gates_fix_first=0
+hook_gates_deploy_listed=0
 if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
   && module_active_for_profile "$profile" git-hook-gates \
   && [[ -z "$hook_gates_unarmable" && -n "$hook_gates_unrunnable" ]]; then
@@ -143,6 +144,38 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
     "\$ ls -l$hook_gates_fix_paths   # each file or link itself: owner and mode" \
     "\$ ls -lL$hook_gates_fix_paths   # what a link points to" \
     "deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
+fi
+
+# A credential in ~/.npmrc comes before them too: revoking it needs the line,
+# and an apply that writes the file takes the line away (Codex review on PR
+# #769). ~/.npmrc must never carry one (docs/supply-chain-npm.md), and the
+# managed file names none, not even in a comment: any mention counts, by the
+# name of the key only — values are never read or printed. Gated on enforce,
+# as the header check in the managed drift section is.
+npm_mode="$(capability_value "$profile" npmHardeningMode)"
+npmrc_secret_lines=0
+if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
+  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || true)"
+  npmrc_secret_lines="${npmrc_secret_lines:-0}"
+fi
+if [[ "$npmrc_secret_lines" -gt 0 ]]; then
+  section "npmrc credentials (before any chezmoi apply)"
+  # npm logout revokes a token with its registry in front and nothing else,
+  # and with an unscoped credential in the file npm runs no command at all
+  # (ERR_INVALID_AUTH; npm 11.20.0).
+  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
+  npmrc_steps=()
+  if [[ "$npmrc_secret_lines" -gt "${npmrc_logout_lines:-0}" ]]; then
+    npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
+  fi
+  if [[ "${npmrc_logout_lines:-0}" -gt 0 ]]; then
+    # Not a command to paste: without --registry npm logs out of the default
+    # one, whose token may be none of these, and a registry is not shown.
+    npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
+  fi
+  npmrc_steps+=("\$ chezmoi apply $(shell_quote_safe "$HOME/.npmrc")")
+  action "npmrc has $npmrc_secret_lines line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \
+    "${npmrc_steps[@]}"
 fi
 
 section "Git"
@@ -467,6 +500,8 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     # the exec line counts too (#646); the body is never shown, only the
     # stage names. A shim it cannot read is reported as such, not as
     # overwritten.
+    hook_gates_missing=""
+    hook_gates_missing_steps=""
     hook_gates_overwritten=""
     hook_gates_overwritten_steps=""
     hook_gates_unreadable=""
@@ -488,10 +523,15 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
           *) hook_gates_unreadable+=" $hook_stage" ;;
         esac
       else
-        warn "shim missing, not a regular file, or not executable: $hook_gates_dir/hooks/$hook_stage (chezmoi apply arms it once the agent-tools deploy is complete)"
-        hook_gates_all_shims_ok=0
+        hook_gates_missing+=" $hook_stage"
+        hook_gates_missing_steps+=" $(shell_quote_safe "$hook_gates_dir/hooks/$hook_stage")"
       fi
     done
+    if [[ -n "$hook_gates_missing" ]]; then
+      action "shim missing, not a regular file, or not executable:$hook_gates_missing in $hook_gates_dir/hooks" \
+        "\$ chezmoi apply -P$hook_gates_missing_steps   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)"
+      hook_gates_all_shims_ok=0
+    fi
     if [[ -n "$hook_gates_overwritten" ]]; then
       action "shim overwritten or edited (not just #!/bin/sh, comments and the one dispatcher exec line; body not shown):$hook_gates_overwritten in $hook_gates_dir/hooks — likely a hook installer that wrote into the shared core.hooksPath directory (git lfs install --force, for one), or a hand edit; these stages may no longer run the gates and the chain to each repo's own .git/hooks" \
         "\$ chezmoi apply$hook_gates_overwritten_steps   # restores the managed shims" \
@@ -540,6 +580,20 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "git not found, cannot check core.hooksPath"
       hook_gates_wired=0
     fi
+    # A script apply does not arm on: the next apply removes the wiring that
+    # is there, or leaves the gates off, whatever it was run for. So the
+    # deploy comes first in the next actions, before every apply (#763).
+    hook_gates_redeploy="deploy them again as this user (agent-tools' scripts/setup.sh --apply), or fix their owner and mode; not deployed, or without the owner-execute bit:$hook_gates_unarmable"
+    # With only those fixed, an apply would arm the gates on the others.
+    hook_gates_unrunnable_only=""
+    for hook_gates_script in $hook_gates_unrunnable; do
+      [[ " $hook_gates_unarmable " == *" $hook_gates_script "* ]] || hook_gates_unrunnable_only+=" $hook_gates_script"
+    done
+    [[ -z "$hook_gates_unrunnable_only" ]] \
+      || hook_gates_redeploy+="; not readable and executable by this user:$hook_gates_unrunnable_only"
+    hook_gates_disarms="do this before any chezmoi apply: an apply now removes the wiring of the gates, and commits then pass without them"
+    hook_gates_stays_off="do this before any chezmoi apply: until then an apply leaves the gates off"
+    [[ -z "$hook_gates_unarmable" ]] || hook_gates_deploy_listed=1
     if [[ -z "$hook_gates_unarmable" && -n "$hook_gates_armunknown" ]]; then
       # The mode could not be read (stat failed or printed none): whether
       # apply arms or keeps the gates is unknown, never "DISARMS" or "will
@@ -555,17 +609,21 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
     elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
-      warn "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode) — or set enableGitHookGates=false and apply"
+      warn_listed "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unarmable" ]]; then
-      warn "agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
+      warn_listed "agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
-      warn "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)"
+      action_first "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)" \
+        "$hook_gates_redeploy" "$hook_gates_disarms"
     elif [[ -z "$hook_gates_unrunnable" ]]; then
-      warn "agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)"
+      action_first "agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)" \
+        "$hook_gates_redeploy" "$hook_gates_stays_off"
     elif [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
-      warn "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir — or set enableGitHookGates=false and apply"
+      action_first "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir" \
+        "$hook_gates_redeploy" "$hook_gates_disarms"
     else
-      warn "agent-tools deploy incomplete (dispatcher and/or a gate missing in $hook_gates_deploy_dir; agent-tools sync deploys them) and the wiring is also incomplete — commit behavior may be stage-dependent or blocked until sync and apply both complete"
+      action_first "agent-tools deploy incomplete (dispatcher and/or a gate missing in $hook_gates_deploy_dir; agent-tools sync deploys them) and the wiring is also incomplete — commit behavior may be stage-dependent or blocked until sync and apply both complete" \
+        "$hook_gates_redeploy" "$hook_gates_stays_off"
     fi
     item "best-effort guardrail: a repo-local core.hooksPath (husky etc.) bypasses the gates, --no-verify skips all but the git-identity check in prepare-commit-msg, and git am / an apply-backend rebase run none (docs/git-hook-gates.md)"
   else
@@ -792,7 +850,6 @@ else
 fi
 
 section "npm hardening"
-npm_mode="$(capability_value "$profile" npmHardeningMode)"
 ok "npmHardeningMode=$npm_mode"
 if [[ "$npm_mode" == "off" ]]; then
   ok "npm hardening intentionally unmanaged"
@@ -1621,34 +1678,43 @@ elif ! drift_status="$(chezmoi status 2>/dev/null)"; then
   fi
 else
   drift_lines=0
+  drift_gates=0
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     drift_lines=$((drift_lines + 1))
+    # With the agent-tools deploy incomplete, an apply removes the wiring of
+    # the commit gates ("D" in the second column). "Apply that target" would
+    # be the wrong advice, 24 times: the deploy is the first next action, and
+    # these are one line that points to it (#763).
+    if [[ "$hook_gates_deploy_listed" -eq 1 && "$line" == ?"D .config/git-hook-gates/"* ]]; then
+      drift_gates=$((drift_gates + 1))
+      continue
+    fi
+    # The diff of a ~/.npmrc with a credential shows the credential.
+    if [[ "$npmrc_secret_lines" -gt 0 && "$line" == ??" .npmrc" ]]; then
+      warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
+      continue
+    fi
     # `chezmoi status` lines are two status columns, a space, then the path
     # (" M x" / "MM x"), so the path starts at offset 3 — a split on the
     # first space would keep the second column (Codex review, PR #228).
     action "drift: $line (inspect with: chezmoi diff)" \
       "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target, or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$drift_status"
+  if [[ "$drift_gates" -gt 0 ]]; then
+    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
+  fi
   if [[ "$drift_lines" -eq 0 ]]; then
     ok "no drift: managed files match the source state"
   else
     item "a drift can be intended (new keys pending intake, #93); reconcile or take in, do not ignore"
   fi
 fi
-# ~/.npmrc must never carry a token (docs/supply-chain-npm.md): scan for
-# credential-shaped keys by name only — values are never read or printed.
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
 if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  # Key-shaped occurrences only ((^|:)_authToken=): a mention inside a value
-  # or comment is not a credential line and must not alarm.
-  token_lines="$(grep -cE '(^|:)_authToken[[:space:]]*=' "$HOME/.npmrc" 2>/dev/null || true)"
-  if [[ "${token_lines:-0}" -gt 0 ]]; then
-    warn "npmrc contains $token_lines _authToken line(s) — tokens do not belong there (npm logout, then chezmoi apply; see docs/supply-chain-npm.md)"
-  else
-    ok "npmrc carries no _authToken line"
-  fi
+  # Credential lines are an action near the top, before every chezmoi apply.
+  [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
   if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then
     ok "npmrc managed-by header present"
   else

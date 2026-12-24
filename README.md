@@ -156,7 +156,8 @@ herdr integration status          # claude / codex とも current になれば�
 ./scripts/preflight.sh personal # 新マシン適用前の危険検知
 ```
 
-`doctor` は最後に **next actions**(具体的に叩くべきコマンドと理由の番号つき一覧)を出す。
+`doctor` は最後に **next actions**(具体的に叩くべきコマンドと理由の番号つき一覧)を出す。手順の無い警告が
+残っていれば、一覧の後にその件数を出す。
 一覧だけ見たいときは `--actions-only`(ファイルは書かない。残したければ redirect する)。
 
 ```sh
