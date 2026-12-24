@@ -146,29 +146,34 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
     "deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
 fi
 
-# A token in ~/.npmrc comes before them too: npm logout needs it, and an
-# apply that writes the file takes it away (Codex review on PR #769).
-# ~/.npmrc must never carry one (docs/supply-chain-npm.md): scan for
-# credential-shaped keys by name only — values are never read or printed.
-# Gated on enforce, as the header check in the managed drift section is.
+# A credential in ~/.npmrc comes before them too: revoking it needs the line,
+# and an apply that writes the file takes the line away (Codex review on PR
+# #769). ~/.npmrc must never carry one (docs/supply-chain-npm.md), and the
+# managed file names none, not even in a comment: any mention counts, by the
+# name of the key only — values are never read or printed. Gated on enforce,
+# as the header check in the managed drift section is.
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
-npmrc_token_lines=0
-npmrc_diff_shows=0
+npmrc_secret_lines=0
 if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  # The key of a line, as npm reads it (spaces before it, quotes around it, a
-  # registry in front): a mention inside a value or a comment is nothing npm
-  # logs out of, and must not alarm.
-  npmrc_token_lines="$(grep -cE "^[[:space:]]*[\"']?([^]#;=\"'[:space:][][^=]*:)?_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
-  npmrc_token_lines="${npmrc_token_lines:-0}"
-  # A diff shows a mention as well, so any keeps the drift section from
-  # naming one for this file.
-  ! grep -qE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || npmrc_diff_shows=1
+  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || true)"
+  npmrc_secret_lines="${npmrc_secret_lines:-0}"
 fi
-if [[ "$npmrc_token_lines" -gt 0 ]]; then
-  section "npmrc token (before any chezmoi apply)"
-  action "npmrc contains $npmrc_token_lines _authToken line(s) — tokens do not belong there (npm logout, then chezmoi apply; see docs/supply-chain-npm.md)" \
-    "\$ npm logout   # with --registry=URL when the token is another registry's" \
-    "\$ chezmoi apply $(shell_quote_safe "$HOME/.npmrc")"
+if [[ "$npmrc_secret_lines" -gt 0 ]]; then
+  section "npmrc credentials (before any chezmoi apply)"
+  # npm logout revokes a token with its registry in front and nothing else,
+  # and with an unscoped credential in the file npm runs no command at all
+  # (ERR_INVALID_AUTH; npm 11.20.0).
+  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
+  npmrc_steps=()
+  if [[ "$npmrc_secret_lines" -gt "${npmrc_logout_lines:-0}" ]]; then
+    npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
+  fi
+  if [[ "${npmrc_logout_lines:-0}" -gt 0 ]]; then
+    npmrc_steps+=("\$ npm logout   # revokes the //registry/:_authToken= of the default registry; once more with --registry=URL for each other one")
+  fi
+  npmrc_steps+=("\$ chezmoi apply $(shell_quote_safe "$HOME/.npmrc")")
+  action "npmrc has $npmrc_secret_lines line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \
+    "${npmrc_steps[@]}"
 fi
 
 section "Git"
@@ -1683,15 +1688,9 @@ else
       drift_gates=$((drift_gates + 1))
       continue
     fi
-    # The diff of a ~/.npmrc with a token shows the token, and so does the
-    # diff of one with a token in a comment.
-    if [[ "$npmrc_diff_shows" -eq 1 && "$line" == ??" .npmrc" ]]; then
-      if [[ "$npmrc_token_lines" -gt 0 ]]; then
-        warn_listed "drift: $line — do not run chezmoi diff on it, which would show the token; the npmrc token action has the steps"
-      else
-        action "drift: $line — do not run chezmoi diff on it yet: a line of it names a credential (_auth, _authToken or _password), and the diff would show it" \
-          "edit $(shell_quote_safe "$HOME/.npmrc") and delete that line (revoke the credential if it is a real one), then run doctor again"
-      fi
+    # The diff of a ~/.npmrc with a credential shows the credential.
+    if [[ "$npmrc_secret_lines" -gt 0 && "$line" == ??" .npmrc" ]]; then
+      warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
       continue
     fi
     # `chezmoi status` lines are two status columns, a space, then the path
@@ -1712,12 +1711,8 @@ fi
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
 if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  # Token lines are an action near the top, before every chezmoi apply.
-  if [[ "$npmrc_diff_shows" -eq 0 ]]; then
-    ok "npmrc carries no _authToken line"
-  elif [[ "$npmrc_token_lines" -eq 0 ]]; then
-    item "npmrc carries no _authToken line that npm reads, but a line of it names a credential (_auth, _authToken or _password; not shown)"
-  fi
+  # Credential lines are an action near the top, before every chezmoi apply.
+  [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
   if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then
     ok "npmrc managed-by header present"
   else
