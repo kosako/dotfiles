@@ -192,8 +192,10 @@
        agent-tools-deployed): PostToolUse / Edit|Write -> personal-fast-edit-
        check (steering, never blocks) and Stop -> personal-changed-scope-qa
        (best-effort gate: blocks once per new dirty scope, never when
-       stop_hook_active). Both are silent no-ops until a repo is declared in
-       the user-owned ~/.config/agent-tools/checks.local.json.
+       stop_hook_active). Declared checks run only in repos declared in the
+       user-owned ~/.config/agent-tools/checks.local.json; elsewhere
+       changed-scope-qa is a silent no-op and fast-edit-check runs only its
+       built-in syntax checks for .rb / .sh (agent-tools#814).
 
        enableHerdrIntegration (#225, agent-tools#252 hand-off) registers
        herdr's SessionStart hook (matcher "^(startup|resume|clear|compact|fork)$", herdr

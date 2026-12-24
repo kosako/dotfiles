@@ -27,7 +27,7 @@ modules は装飾ラベルではなく、管理対象 path を宣言する単位
 
 ## データ読み取り
 
-`.chezmoidata/*.yaml`(profiles / modules / capabilities.schema / packages / backup-paths)の読み取りは shell script 側では mikefarah/yq v4 で行う(chezmoi template 側は Go template が読む)。yq が無い・別 variant の場合は `require_yq` が fail closed する。profile / module / capability 名は `strenv()` 経由で渡し、yq 式へ展開しない(injection 防止)。
+`.chezmoidata/*.yaml`(profiles / modules / capabilities.schema / packages / backup-paths / cli-checked-versions)の読み取りは shell script 側では mikefarah/yq v4 で行う(chezmoi template 側は Go template が読む)。yq が無い・別 variant の場合は `require_yq` が fail closed する。profile / module / capability 名は `strenv()` 経由で渡し、yq 式へ展開しない(injection 防止)。
 
 boolean capability、module の boolean `requires:`、schema の `implemented:` は YAML の boolean 型を、引用符なしの小文字 `true` / `false` で指定する。`validate-policy.sh` は型と綴りを検査し、文字列 `"true"` / `"false"`、数値、null に加え、`True` / `FALSE` などの大文字を含む綴りも拒否する。直接の `chezmoi apply` / template 展開は共通 `require-profile` guard でデコード後の型を検査するため、文字列 `"false"` を truthy とみなして hook を有効化しない。install / secret access の runtime gate も YAML の小文字 boolean `true` だけを許可する。この gate は environmentKind の禁止の表も当て、表が禁じる capability は値の書き方(YAML の alias / merge key 経由を含む)によらず許可しない(#357。下記「environmentKind の制約」)。enum の値は従来どおり文字列で指定する。enum も `require-profile` が schema の値に含まれるかを検査し、未知の値・型違い・欠落なら直接の apply でも fail する(値をそのまま書く template があるため。#264)。
 
@@ -82,7 +82,7 @@ enum capability には**禁止値**の制約を同じ仕組みで当てる(#45�
   違反の一覧(`profile_environment_kind_violations`。validate-policy と実行時の拒否が使う)、
   capability ごとの許可(`profile_grants_capability`。表が禁じる capability は値によらず許可しない)、
   入口での拒否(`require_environment_kind_limits`)。
-- `personal` は明示許可前提なので無制約。`agent` は profile がまだ無いが、最小権限を明示するため先行定義してある(agent profile 追加時に即発効)。
+- `personal` は明示許可前提なので無制約。`client`・`sandbox`・`agent` は profile がまだ無いが、制約を先に決めてある(profile を追加した時点で効く)。
 - **required 値の制約(「work は enforce 必須」)は作らない**(#45 裁定): 会社 Mac の work は
   会社 npm 設定との兼ね合いで report 稼働([supply-chain-npm](supply-chain-npm.md))であり、
   required にすると稼働中のマシンが hard fail する。`corepackMode` も制約対象外
@@ -592,7 +592,7 @@ capability を 1 つ追加するときに触る場所(fail-closed の意図的�
 1. `capabilities.schema.yaml` — `type` と `implemented` を宣言。
 2. `profiles.yaml` — **全 profile** に値を記入(欠落は validate fail)。
 3. 危険な権限なら `lib-policy.sh` の `environment_kind_forbidden_capabilities` と
-   本 doc / README の表(3 箇所)+ `test-policy.sh` の cross-check に追加。
+   本 doc の表(2 箇所)+ `test-policy.sh` の cross-check に追加。
    安全強化型(true ほど締まる)は**入れない**(極性は sandbox 節参照)。
    その capability で副作用を許す実行時の gate は `profile_grants_capability` を使い、
    `profile_capability_is_true` を直接使わない(表に足すだけで実行時の gate にも効く。#357)。

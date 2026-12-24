@@ -3002,8 +3002,10 @@ report_lingering_telemetry() {
 }
 # enableClaudeTelemetry (#523) emits, in the managed ~/.claude/settings.json,
 # an env block that turns on Claude Code's OpenTelemetry (metrics and events
-# over OTLP/HTTP, tool details on; prompts, responses, tool output, API
-# bodies and traces off). The destination comes from the untracked
+# over OTLP/HTTP; prompts, responses, tool output, API bodies and traces
+# off; tool details only when the endpoint's host is 127.0.0.1, #573). The
+# line says that rule, not which side of it the value is on: the value is
+# never read here. The destination comes from the untracked
 # ~/.config/dotfiles/claude-telemetry.local, read at apply time; without it
 # the env block is not emitted and nothing is sent. Like the other local
 # files (docs/local-overrides.md) only its presence is looked at here: the
@@ -3018,7 +3020,7 @@ claude_telemetry_file="$HOME/.config/dotfiles/claude-telemetry.local"
 if [[ "$(capability_value "$profile" enableClaudeTelemetry)" == "true" ]]; then
   if module_active_for_profile "$profile" claude-settings; then
     if [[ -f "$claude_telemetry_file" && -r "$claude_telemetry_file" ]]; then
-      ok "enableClaudeTelemetry=true; endpoint file present: $claude_telemetry_file (value not shown) — after chezmoi apply, the managed ~/.claude/settings.json sends Claude Code metrics and events over OTLP/HTTP to it (prompts, responses, tool output and API bodies stay off, tool details on); a change not yet applied shows in the managed drift section"
+      ok "enableClaudeTelemetry=true; endpoint file present: $claude_telemetry_file (value not shown) — after chezmoi apply, the managed ~/.claude/settings.json sends Claude Code metrics and events over OTLP/HTTP to it (prompts, responses, tool output and API bodies stay off; tool details go only to an endpoint at 127.0.0.1); a change not yet applied shows in the managed drift section"
     elif [[ -e "$claude_telemetry_file" || -L "$claude_telemetry_file" ]]; then
       warn "enableClaudeTelemetry=true but $claude_telemetry_file is not a readable regular file — chezmoi apply stops on it (a broken link counts as no file: no telemetry); make it a file holding one line, the OTLP/HTTP base endpoint (docs/claude-settings.md)"
     elif absence_confirmed "$claude_telemetry_file"; then

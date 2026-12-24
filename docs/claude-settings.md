@@ -107,7 +107,7 @@ project 自身の deny / ask が止めないものを warn する(rule の
   - managed の JSON の top-level の key は、値が違えば template の値にする(jq の `==` は object の key の
     順を見ないので、意味が同じなら live の byte のまま残る)。
   - ただし `model` は、live に在ればそのまま残す(`/model` の選択)。template の値は file に無いときの既定。
-  - capability で出し入れする `sandbox`(`enforceAiSandbox`)、`hooks`(hook の 6 capability)、`env`
+  - capability で出し入れする `sandbox`(`enforceAiSandbox`)、`hooks`(hook の capability)、`env`
     (`enableClaudeTelemetry` と送り先の file。#523)は、template が出さないときは live からも消す。capability で
     出し入れする top-level の key を足すときは、script のこの一覧にも足す(`test-claude-settings.sh` が、capability を
     on にした render と off の render の key の差がこの一覧と同じことを固定する)。template から top-level の key を
