@@ -161,7 +161,7 @@ sandbox)。「rules を読む無人」は、approval_policy が `never` の `cod
 | sandbox の制限を緩める要求(`require_escalated`) | 人に聞く。allow だけに当たる command は、聞かずに走る | 拒否 | 拒否 |
 
 - 表の「`~` などを含む」は、引数に `~` か `^`、変数の展開 `"$X"` が入る形と、`>` の redirect を付けた形のこと。試した形では
-  どの rule も当たらなかった(#760)。`git reset --hard main` は、対話では人に聞き、無人では拒否する。`git reset --hard HEAD~2` と
+  どの rule も当たらなかった(#760)。`git reset --hard main` は、対話では人に聞き、rules を読む無人では拒否する。`git reset --hard HEAD~2` と
   `git commit --no-verify -m a~b` は、対話でも無人でも、聞かずに sandbox の中で走る。allow も当たらないので、
   `git checkout -B work HEAD~2` で sandbox を緩める要求は、対話では人に聞き、無人では拒否する。`codex execpolicy check` は
   この違いを示さず、当たると答える。
