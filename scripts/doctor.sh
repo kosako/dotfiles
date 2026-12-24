@@ -4862,50 +4862,52 @@ else
       # agent-tools#295; the contract stays v3), so counts and the tools a
       # finding touches are shown per tool (#263), and the counts per state
       # say how many of them are deployed (#761).
-      sync_target_count="$(sj '.sync_targets // [] | length')"
       if [[ "$agent_tools_targets_tag" != '!!seq' ]]; then
         warn "agent-tools sync targets not checked: the status has no list of them (sync_targets)"
-      elif [[ "$sync_target_count" == "0" ]]; then
-        item "sync targets: 0"
       else
-        item "sync targets: $sync_target_count ($(sj '[.sync_targets[]? | (.tool // "unknown")] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'); $(sj '[.sync_targets[]? | (.state // "unknown") | sub("^$"; "(empty)")] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'))"
-      fi
-      sync_unknown_states="$(sj '[.sync_targets[]? | (.state // "unknown") | sub("^$"; "(empty)") | select(. != "managed" and . != "stale" and . != "conflict" and . != "missing" and . != "deployed_but_inactive")] | sort | unique | join(", ")')"
-      if [[ -n "$sync_unknown_states" ]]; then
-        warn "agent-tools sync targets in a state this doctor does not know: $sync_unknown_states (not checked)"
-      fi
-      sync_missing="$(sj '[.sync_targets[]? | select(.state == "missing")] | length')"
-      sync_missing_names="$(sj '[.sync_targets[]? | select(.state == "missing") | (.tool // "unknown") + "/" + (.name // "unknown")] | sort | .[0:5] | join(", ")')"
-      if [[ "$sync_missing" =~ ^[0-9]+$ ]] && ((sync_missing > 5)); then
-        sync_missing_names+=", and $((sync_missing - 5)) more"
-      fi
-      sync_missing_reason="agent-tools sync targets not deployed (state missing): $sync_missing ($sync_missing_names)"
-      case "$(agent_tools_missing_state "$sync_missing" "$agent_tools_review" "$(sj '.register.unsupported')")" in
-        none) ;;
-        pending)
-          action "$sync_missing_reason" \
-            "\$ $(shell_quote_safe "$agent_tools_dir/scripts/setup.sh")   # shows what each one needs; --apply deploys the ones that are ready"
-          ;;
-        mixed)
-          item "$sync_missing_reason; some may wait for review or be unsupported (the register line above)"
-          ;;
-        uncounted)
-          warn "$sync_missing_reason; whether any is held back is not known (the register counts could not be read)"
-          ;;
-        *)
-          warn "agent-tools sync targets: the number that are not deployed could not be read"
-          ;;
-      esac
-      if [[ "$(sj '[.sync_targets[]? | select(.state == "conflict")] | length')" != "0" ]]; then
-        warn "agent-tools sync conflicts (unmanaged same-name targets; tools: $(sj '[.sync_targets[]? | select(.state == "conflict") | (.tool // "unknown")] | sort | unique | join(", ")')); sync must not change them"
-      fi
-      if [[ "$agent_tools_targets_tag" == '!!seq' && "$agent_tools_stale_targets" != "0" ]]; then
-        action "agent-tools has stale sync targets (generated artifact newer than target; tools: $(sj '[.sync_targets[]? | select(.state == "stale") | (.tool // "unknown")] | sort | unique | join(", ")'))" \
-          "re-run the agent-tools sync from $agent_tools_dir (see its README) so the deployed copies match"
-      fi
-      # v3 (#194): gated-but-still-deployed leftovers are cleanup candidates.
-      if [[ "$(sj '[.sync_targets[]? | select(.state == "deployed_but_inactive")] | length')" != "0" ]]; then
-        warn "agent-tools has deployed-but-inactive sync targets (gated entries still on disk; tools: $(sj '[.sync_targets[]? | select(.state == "deployed_but_inactive") | (.tool // "unknown")] | sort | unique | join(", ")'); clean up or re-approve)"
+        sync_target_count="$(sj '.sync_targets | length')"
+        if [[ "$sync_target_count" == "0" ]]; then
+          item "sync targets: 0"
+        else
+          item "sync targets: $sync_target_count ($(sj '[.sync_targets[]? | (.tool // "unknown") | tostring] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'); $(sj '[.sync_targets[]? | (.state // "unknown") | tostring | sub("^$"; "(empty)")] | sort | group_by(.) | map(.[0] + " " + (length | tostring)) | join(", ")'))"
+        fi
+        sync_unknown_states="$(sj '[.sync_targets[]? | (.state // "unknown") | tostring | sub("^$"; "(empty)") | select(. != "managed" and . != "stale" and . != "conflict" and . != "missing" and . != "deployed_but_inactive")] | sort | unique | join(", ")')"
+        if [[ -n "$sync_unknown_states" ]]; then
+          warn "agent-tools sync targets in a state this doctor does not know: $sync_unknown_states (not checked)"
+        fi
+        sync_missing="$(sj '[.sync_targets[]? | select(.state == "missing")] | length')"
+        sync_missing_names="$(sj '[.sync_targets[]? | select(.state == "missing") | (.tool // "unknown") + "/" + (.name // "unknown")] | sort | .[0:5] | join(", ")')"
+        if [[ "$sync_missing" =~ ^[0-9]+$ ]] && ((sync_missing > 5)); then
+          sync_missing_names+=", and $((sync_missing - 5)) more"
+        fi
+        sync_missing_reason="agent-tools sync targets not deployed (state missing): $sync_missing ($sync_missing_names)"
+        case "$(agent_tools_missing_state "$sync_missing" "$agent_tools_review" "$(sj '.register.unsupported')")" in
+          none) ;;
+          pending)
+            action "$sync_missing_reason" \
+              "\$ $(shell_quote_safe "$agent_tools_dir/scripts/setup.sh")   # shows what each one needs; --apply deploys the ones that are ready"
+            ;;
+          mixed)
+            item "$sync_missing_reason; some may wait for review or be unsupported (the register line above)"
+            ;;
+          uncounted)
+            warn "$sync_missing_reason; whether any is held back is not known (the register counts could not be read)"
+            ;;
+          *)
+            warn "agent-tools sync targets: the number that are not deployed could not be read"
+            ;;
+        esac
+        if [[ "$(sj '[.sync_targets[]? | select(.state == "conflict")] | length')" != "0" ]]; then
+          warn "agent-tools sync conflicts (unmanaged same-name targets; tools: $(sj '[.sync_targets[]? | select(.state == "conflict") | (.tool // "unknown")] | sort | unique | join(", ")')); sync must not change them"
+        fi
+        if [[ "$agent_tools_stale_targets" != "0" ]]; then
+          action "agent-tools has stale sync targets (generated artifact newer than target; tools: $(sj '[.sync_targets[]? | select(.state == "stale") | (.tool // "unknown")] | sort | unique | join(", ")'))" \
+            "re-run the agent-tools sync from $agent_tools_dir (see its README) so the deployed copies match"
+        fi
+        # v3 (#194): gated-but-still-deployed leftovers are cleanup candidates.
+        if [[ "$(sj '[.sync_targets[]? | select(.state == "deployed_but_inactive")] | length')" != "0" ]]; then
+          warn "agent-tools has deployed-but-inactive sync targets (gated entries still on disk; tools: $(sj '[.sync_targets[]? | select(.state == "deployed_but_inactive") | (.tool // "unknown")] | sort | unique | join(", ")'); clean up or re-approve)"
+        fi
       fi
     fi
     unset -f sj
