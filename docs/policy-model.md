@@ -20,7 +20,7 @@ modules は装飾ラベルではなく、管理対象 path を宣言する単位
 - ある path が chezmoi の管理対象になるのは、profile がその module を列挙し、かつ module の `requires:` にある capability 条件をすべて満たすときだけ。
 - `.chezmoiignore` は **allowlist**(#207): 先頭の `**` で source の全 target を ignore し、活性 module の宣言 path だけを `!<path>` で戻す。宣言されていない source entry(repo 管理 file、`~/.claude/settings.local.json` のような managed file の隣の local file、commit 済み・untracked を問わず宣言し忘れた file)は、どの profile にも apply されない(fail closed)。
 - 宣言 path の祖先 directory(`.config` など)は template が自動で `!` に展開する。これは **通過用**であって所有ではない: 祖先行は directory entry 自身だけを通し、その下の他の file は個別の宣言がなければ落ちる(directory を宣言しても subtree は入らない。exact のみ)。
-- `paths:` を持たない module は現時点では情報ラベル(実装が入る時点で `paths:` を宣言する)。
+- `paths:` を持たない module には、chezmoi が配る file が無い。情報ラベルか、file を人が置く module(`codex-requirements`)のどちらかで、chezmoi が配る file を持つ時点で `paths:` を宣言する。
 - `requires:` は map で、省略・null・空の map は条件なし。それ以外の型は `validate-policy.sh` が fail にし、capability 名・値も schema と突き合わせて検証する。key と文字列の値に制御文字(改行など)があっても fail にする(条件は 1 行に 1 つで列挙するので、改行を含む値は 2 つの条件に分かれ、値そのものを比べる `.chezmoiignore` とずれるため。#428)。同じ理由で、key が空か空白を含むか、文字列の値の前後に空白があっても fail にする(各条件は最初の空白で key と値に分かれ、前後の空白は読み取りで落ちるため。#430)。条件の列挙失敗も fail とし、runtime の active 判定は不正な型・列挙失敗のどちらも非 active にする。複数 module による同一 path の宣言は fail。
 - 宣言し忘れは `scripts/test-render.sh` が CI で止める: source の全 entry を `chezmoi target-path` で target に変換し、全 module の宣言 path ∪ その祖先に含まれなければ fail。chezmoi の未使用の source 種別(`run_` script、`symlink_` / `modify_` / `exact_` などの属性、`.chezmoiscripts` / `.chezmoiexternal*`)も `**` に黙って落ちないよう fail にする(使うときは契約を広げてから)。例外は path で名指しした source だけで、今は `dot_claude/modify_settings.json.tmpl`(`~/.claude/settings.json` の modify script。手元の key を apply で残す。#360)の 1 つ。ほかの `modify_` は従来どおり fail。
 - #138(禁止 file の pattern を `.chezmoiignore` に先置きしない)とは別の層: allowlist は特定の禁止 file を列挙するのではなく「宣言した file だけを通す」一般契約で、個別の ignore 行を持たない([config-ownership](config-ownership.md))。
@@ -612,27 +612,29 @@ capability を 1 つ追加するときに触る場所(fail-closed の意図的�
 
 module を 1 つ追加するときに直す場所。先に、入れてよいかを下の「Core に入れてよいもの」で決める。
 
-CI が漏れを見つけるもの:
+CI が止めるもの:
 
-1. 配る file の source と、`.chezmoidata/modules.yaml` の `paths:`(要れば `requires:` も)。`description` は 1 行にする。
-2. `.chezmoidata/profiles.yaml` で使う profile の `modules:` に列挙し、`scripts/test-render.sh` の期待 managed 一覧に足す。
-   片方だけだと fail になる。列挙しない限り、どの profile にも apply されない。
-3. test の file を足したら、`.github/workflows/validate.yml`(job と bash32 の matrix)と、`docs/github-workflow.md` の
-   validation の一覧。
+1. どの module の `paths:` にも宣言していない source の file(`scripts/test-render.sh`)。
+2. profile ごとの実際の管理対象と、`scripts/test-render.sh` の期待 managed 一覧の違い。管理対象は、profile の `modules:` への
+   列挙と、module の `requires:` で決まる。両方とも直し忘れると、違いが出ないので止まらない。
+3. 足した test の file が、`.github/workflows/validate.yml`(job と bash32 の matrix)か、`docs/github-workflow.md` の
+   validation の一覧に無いこと。
 
-CI が見つけないもの(漏れたまま merge できるので、PR の前に 1 つずつ見る):
+CI が止めないもの(漏れたまま merge できるので、PR の前に 1 つずつ見る):
 
-1. `paths:` の無い module(人が `/etc` などに置くもの)の、`profiles.yaml` への列挙。
-2. 配る file の managed-by の見出し(`Managed by chezmoi`)。profile を切り替えた後に残った file を、doctor がこれで見つける。
-   見出しを置けない形式なら、残った file を見つけられないことを機能の docs に書く。
-3. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
+1. `.chezmoidata/profiles.yaml` の、使う profile の `modules:` への列挙。列挙しない限り、どの profile でも有効にならない。
+2. 要る `requires:` の条件と、`description`(書き方は `AGENTS.md` の「説明を書く場所」)。`validate-policy.sh` が見るのは、
+   書いてある条件の名前と値だけ。
+3. 配る file の managed-by の見出し(`Managed by chezmoi`)。profile を切り替えた後に残った file を、doctor の managed-path
+   orphans の節がこれで見つける。見出しを置けない形式なら、機能の節で別に見つけるか、見つけられないことを機能の docs に書く。
+4. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
    判定の書き方は `scripts/README.md` の「doctor と preflight の行の意味」。
-4. `scripts/preflight.sh` の警告。apply が、前からある file を置き換えるときに要る。
-5. `.chezmoidata/backup-paths.yaml`。人が手で書き、ほかに copy の無い file を使うときに要る
-   ([config-ownership](config-ownership.md) の「管理に乗せてはいけないファイル」)。
-6. 機能の docs、`README.md` の表と docs の一覧、[config-ownership](config-ownership.md) の表、`scripts/README.md` の節
+5. `scripts/preflight.sh` の警告。apply が、前からある file を置き換えるときに要る。
+6. `.chezmoidata/backup-paths.yaml`。人が手で書く home の file を使うときに、載せるかを
+   [config-ownership](config-ownership.md) の「管理に乗せてはいけないファイル」の決まりで決める。
+7. 機能の docs、`README.md` の表と docs の一覧、[config-ownership](config-ownership.md) の表、`scripts/README.md` の節
    (`doctor` に足した節と、足した test)。この file に module ごとの節は作らない。
-7. capability も足すなら、上の「capability 追加チェックリスト」。
+8. capability も足すなら、上の「capability 追加チェックリスト」。
 
 実機に入れる手順は [github-workflow](github-workflow.md) の「新しい file 種別を managed にするときの標準手順」。
 
