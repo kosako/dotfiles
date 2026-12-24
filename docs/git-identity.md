@@ -93,7 +93,7 @@ context file の値だけが残る。include 順は契約なので `scripts/test
   親 directory の target を省くと chezmoi が stat error になる。`~/.config` は target 外の祖先なので chezmoi が
   作らず、target にすると subtree ごと apply されて最小にならない。`scripts/test-render.sh` がその command 行と
   「その 3 target だけの apply で `.gitconfig` と reset の 2 file だけが配備されること」を pin する。
-- **doctor**: reset の presence を検査し(値は持たない file なので中身は見ない)、欠損なら、その file を反映する手順(親が無ければ `-P` 付き)を
+- **doctor**: reset の presence を検査し(値は持たない file なので中身は見ない)、欠損なら、その file を反映する手順を
   next action に出す。
 - **reset 欠損時の非 personal context の案内**: 流入は**条件付き**で、remote が personal の hasconfig pattern に
   一致し、personal identity が設定されている repo に限る(それ以外は `useConfigOnly` で従来どおり拒否)。
@@ -176,7 +176,7 @@ fatal: no email was given and auto-detection is disabled
 - `scripts/doctor.sh` は report-only で以下を確認する。
   - `user.useConfigOnly=true` / `transfer.credentialsInUrl=die`
   - identity reset file(`~/.config/git-profile/identity-reset.gitconfig`)の presence(#241。欠損なら
-    mkdir + apply を action に出す)
+    反映する action を出す)
   - 各 context の identity file が存在するか、意図的に未設定か。存在する file は `user.name` /
     `user.email` の**有無だけ**(値は出さない)を見て、どちらか(または両方)が欠ける partial と、
     `=` 無しの値なし key を action として出す(#202 / #241。git が parse できない file はその旨を warn)。

@@ -8931,7 +8931,7 @@ for go_case in default-gopath elsewhere no-path query-fails query-fails-no-path 
         grep -Fq "[warn] go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_out" \
           && ! grep -Fq "[ok] go install target" <<< "$go_out" \
           && grep -Fq "go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_only" \
-          && grep -Fq "chezmoi apply $fixture_home/.zshenv && chezmoi apply -P $fixture_home/.config/mise/config.toml" <<< "$go_only" \
+          && grep -Fq "chezmoi apply $(printf '%q' "$fixture_home/.zshenv") && chezmoi apply -P $(printf '%q' "$fixture_home/.config/mise/config.toml")" <<< "$go_only" \
           && grep -Fq "\$ exec env -u GOBIN -u GOPATH zsh -l" <<< "$go_only" && go_ok=1
         ;;
       no-path)

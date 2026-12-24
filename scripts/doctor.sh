@@ -761,9 +761,6 @@ if module_active_for_profile "$profile" git-profile; then
     ok "identity reset file present: $identity_reset_file (non-personal contexts fail closed without a context file)"
   else
     identity_reset_present=0
-    # Two steps: chezmoi does not create ancestors outside the target set, so
-    # on a home without ~/.config the apply alone fails (README Quickstart
-    # step 3 has the same mkdir for the same reason).
     action "identity reset file missing: $identity_reset_file — the fail-closed boundary of #202 is NOT in place: in a non-personal repo without its context file, a remote matching the personal patterns (hasconfig in ~/.gitconfig) inherits the personal identity instead of refusing to commit (other repos are still refused by useConfigOnly)" \
       "$(chezmoi_apply_step "$identity_reset_file")"
   fi
