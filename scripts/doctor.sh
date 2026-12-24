@@ -153,11 +153,16 @@ fi
 # Gated on enforce, as the header check in the managed drift section is.
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
 npmrc_token_lines=0
+npmrc_diff_shows=0
 if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  # Key-shaped occurrences only ((^|:)_authToken=): a mention inside a value
-  # or comment is not a credential line and must not alarm.
-  npmrc_token_lines="$(grep -cE '(^|:)_authToken[[:space:]]*=' "$HOME/.npmrc" 2>/dev/null || true)"
+  # The key of a line, as npm reads it (spaces before it, quotes around it, a
+  # registry in front): a mention inside a value or a comment is nothing npm
+  # logs out of, and must not alarm.
+  npmrc_token_lines="$(grep -cE "^[[:space:]]*[\"']?([^]#;=\"'[:space:][][^=]*:)?_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
   npmrc_token_lines="${npmrc_token_lines:-0}"
+  # A diff shows a mention as well, so any keeps the drift section from
+  # naming one for this file.
+  ! grep -qE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || npmrc_diff_shows=1
 fi
 if [[ "$npmrc_token_lines" -gt 0 ]]; then
   section "npmrc token (before any chezmoi apply)"
@@ -1678,9 +1683,15 @@ else
       drift_gates=$((drift_gates + 1))
       continue
     fi
-    # The diff of a ~/.npmrc with a token shows the token.
-    if [[ "$npmrc_token_lines" -gt 0 && "$line" == ??" .npmrc" ]]; then
-      warn_listed "drift: $line — do not run chezmoi diff on it, which would show the token; the npmrc token action has the steps"
+    # The diff of a ~/.npmrc with a token shows the token, and so does the
+    # diff of one with a token in a comment.
+    if [[ "$npmrc_diff_shows" -eq 1 && "$line" == ??" .npmrc" ]]; then
+      if [[ "$npmrc_token_lines" -gt 0 ]]; then
+        warn_listed "drift: $line — do not run chezmoi diff on it, which would show the token; the npmrc token action has the steps"
+      else
+        action "drift: $line — do not run chezmoi diff on it yet: a line of it names a credential (_auth, _authToken or _password), and the diff would show it" \
+          "edit $(shell_quote_safe "$HOME/.npmrc") and delete that line (revoke the credential if it is a real one), then run doctor again"
+      fi
       continue
     fi
     # `chezmoi status` lines are two status columns, a space, then the path
@@ -1702,7 +1713,11 @@ fi
 # get false header alarms; leftovers there are the orphan section's job.
 if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
   # Token lines are an action near the top, before every chezmoi apply.
-  [[ "$npmrc_token_lines" -gt 0 ]] || ok "npmrc carries no _authToken line"
+  if [[ "$npmrc_diff_shows" -eq 0 ]]; then
+    ok "npmrc carries no _authToken line"
+  elif [[ "$npmrc_token_lines" -eq 0 ]]; then
+    item "npmrc carries no _authToken line that npm reads, but a line of it names a credential (_auth, _authToken or _password; not shown)"
+  fi
   if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then
     ok "npmrc managed-by header present"
   else

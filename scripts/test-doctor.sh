@@ -9334,8 +9334,9 @@ else
 fi
 rm -rf "$cp_bin" "$cp_sysbin"
 
-# DRIFT-A) A token-shaped line in ~/.npmrc is warned by name only (the value
-# never appears in the output), doctor stays exit 0 (#148); the managed-by
+# DRIFT-A) A token line in ~/.npmrc (with spaces before the key too, but not a
+# mention in a comment or a value) is warned by name only (the value never
+# appears in the output), doctor stays exit 0 (#148); the managed-by
 # header on its line 1 is ok'd. The status check itself must skip — as
 # not-initialized when chezmoi exists (fixture homes carry no chezmoi
 # state), as not-found where it does not (the CI validate job has no
@@ -9347,12 +9348,13 @@ else
 fi
 dr_home="$fixture_home/drift"
 mkdir -p "$dr_home"
-printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\nignore-scripts=true\n//registry.npmjs.org/:_authToken=secret-placeholder-value\n' \
+printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\nignore-scripts=true\n//registry.npmjs.org/:_authToken=secret-placeholder-value\n  _authToken = secret-placeholder-value\n# //example.invalid/:_authToken=secret-placeholder-value\nnote=a:_authToken=secret-placeholder-value\n' \
   > "$dr_home/.npmrc"
+dr_npmrc="$(shell_quote_safe "$dr_home/.npmrc")"
 if dr_out="$(HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "npmrc contains 1 _authToken line" <<< "$dr_out" \
+  if grep -Fq "npmrc contains 2 _authToken line" <<< "$dr_out" \
     && ! grep -Fq "secret-placeholder-value" <<< "$dr_out" \
-    && steps_consecutive "$dr_out" "        \$ npm logout   # with --registry=URL when the token is another registry's" "        \$ chezmoi apply $dr_home/.npmrc" \
+    && steps_consecutive "$dr_out" "        \$ npm logout   # with --registry=URL when the token is another registry's" "        \$ chezmoi apply $dr_npmrc" \
     && grep -Fxq "[ok] npmrc managed-by header present" <<< "$dr_out" \
     && grep -Fq "$drift_skip" <<< "$dr_out"; then
     ok "test passed: npmrc token line warned by count, value never echoed; header ok; uninitialized home skips the status check"
@@ -9384,11 +9386,11 @@ chmod +x "$dr_fakecz/chezmoi"
 dr_rc=0
 dr_out="$(HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || dr_rc=$?
 dr_first_chezmoi="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$dr_out" | grep -F '        $ chezmoi ' | head -n 1 || true)"
-if [[ "$dr_rc" -eq 0 && "$dr_first_chezmoi" == "        \$ chezmoi apply $dr_home/.npmrc" ]] \
+if [[ "$dr_rc" -eq 0 && "$dr_first_chezmoi" == "        \$ chezmoi apply $dr_npmrc" ]] \
   && expect_report "$dr_out" \
     "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the token; the npmrc token action has the steps" \
     "[warn] drift:  M .zshrc (inspect with: chezmoi diff)" \
-    ! "chezmoi diff $dr_home/.npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
+    ! "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
   && unlisted_count_ok "$dr_out" 1; then
   ok "test passed: a drifted npmrc with a token -> npm logout before every chezmoi step, and no diff of the file"
 else
@@ -9396,6 +9398,15 @@ else
   fail "test failed: a drifted npmrc with a token -> want npm logout before every chezmoi step and no diff of the file (exit $dr_rc, first chezmoi step: ${dr_first_chezmoi:-none})"
   status=1
 fi
+#     With the token in a comment only, there is nothing to log out of, but
+#     the diff would still show it.
+printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\nignore-scripts=true\n; _authToken=secret-placeholder-value\n' \
+  > "$dr_home/.npmrc"
+PATH="$dr_fakecz:$PATH" doctor_expect "a drifted npmrc with a token in a comment only -> delete the line first, no diff of the file" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal -- \
+  "[warn] drift: MM .npmrc — do not run chezmoi diff on it yet: a line of it names a credential (_auth, _authToken or _password), and the diff would show it" \
+  "        edit $dr_npmrc and delete that line (revoke the credential if it is a real one), then run doctor again" \
+  "[info] - npmrc carries no _authToken line that npm reads, but a line of it names a credential (_auth, _authToken or _password; not shown)" \
+  ! "[ok] npmrc carries no _authToken line" "chezmoi diff $dr_npmrc" "npm logout" "secret-placeholder-value"
 rm -rf "$dr_fakecz"
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the
