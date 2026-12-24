@@ -4,28 +4,31 @@
 # directories of a declared path are un-ignored automatically as
 # pass-through — so directories are not declared here, and declaring a
 # directory never admits its other children.
+# description: one line saying what the module is, ending with the docs that
+# say how it behaves and why; base has no docs of its own (where a
+# description goes: AGENTS.md, #755).
 modules:
   base:
     description: 全環境共通の最小設定。
   git-profile:
-    description: directory convention に基づく Git identity 分離。非 personal context は managed な identity reset(~/.config/git-profile/identity-reset.gitconfig、値なし)を context file の直前に include し、personal の remote fallback が context をまたいで流入しない(#202)。
+    description: directory ごとの Git identity の分離と、非 personal context の identity reset(docs/git-identity.md)。
     paths:
       - .gitconfig
       - .config/git-profile/identity-reset.gitconfig
   git-ignore:
-    description: AI agent の local-only file を global gitignore で全 repo から除外する(#248・agent-tools#253 の packet 規約)。managed file は git 既定の global excludes(~/.config/git/ignore。core.excludesFile 未設定のときだけ読まれる)で、agent packet `.agent-packets/`、session 状態 `.agent-session-progress/` と Claude Code の project local settings `**/.claude/settings.local.json` を持つ。repo ごとの .gitignore は fail-safe で、第一防衛はこの global(忘れた repo の `git add -A` で private な packet が乗らない)。managed な ~/.gitconfig は core.excludesFile を pin しない(明示値は host 自身の excludesFile を黙って上書きするため)。git は global excludes を 1 file しか読まないので .local は無く、host 固有の除外は各 repo の .git/info/exclude に置く。work は非列挙(agent-tools の packet を書く運用が無く、会社 Mac の既存 global ignore を diff 無しで置換しないため。採用するなら preflight で既存 file を確認してから module を列挙する)。
+    description: AI agent の local-only file を全 repo から外す global gitignore(docs/git-ignore.md)。
     paths:
       - .config/git/ignore
   herdr-config:
-    description: herdr の config(#261)。managed な ~/.config/herdr/config.toml に UI の設定と組み込み通知の配信先([ui.toast] delivery = "system"。herdr の既定は off)を置く。agent-tools の herdr 運用(worker の完了を OS の通知で知る)はこの file を dotfiles の管轄として前提にする。herdr は config を 1 file だけ読み(HERDR_CONFIG_PATH > $XDG_CONFIG_HOME/herdr/config.toml > ~/.config/herdr/config.toml)、include や .local の層は無いので、host 固有の設定は managed file に入れるか持たない。~/.config/herdr/ の他の file(session.json・log・socket)は herdr の実行時状態で管理しない(allowlist なので宣言した 1 file だけが入る)。work は非列挙(会社 Mac の既存 file を diff 無しで置換しないため。採用するなら preflight で既存 file を確認してから module を列挙する)。
+    description: herdr の UI の設定と OS 通知の配信先(docs/herdr-config.md)。
     paths:
       - .config/herdr/config.toml
   agent-tools-usage-reader:
-    description: agent-tools の残量の読み取り口の設定(#301)。managed な ~/.config/agent-tools/usage-reader.json に、agent-tools が配る固定の wrapper personal-usage-reader が起動する argv(statusLine と同じ tacho の status --json)を置く。file 名と key(argv / timeout_sec のみ)は agent-tools の公開契約(agent-tools#385)で、中身は dotfiles・読むのは agent-tools・agent-tools は作らず書き換えない(#264 の Codex profile file と同じ分担)。strict な JSON で知らない key は不正なので managed-by header は置けず、managed-path orphans の走査には掛からない。置かない machine では「読み取り口なし」(割当は残量を見ず、sweep は規模を広げない)
+    description: agent-tools が残量を読むときに起動する command の設定(docs/agent-tools-usage-reader.md)。
     paths:
       - .config/agent-tools/usage-reader.json
   otel-backend:
-    description: local の OpenTelemetry backend の定義(#514)。managed な ~/.config/otel-lgtm/compose.yaml に、grafana/otel-lgtm の container の定義(版と digest で固定した image、127.0.0.1 だけに公開する 3 つの port、named volume、restart policy)を置く。#517 で、受け取った生の telemetry を host の ~/.local/share/otel-lgtm/archive に書く Collector の設定(otelcol/archive.yaml)と、AI agent 用の Grafana の dashboard(grafana/provisioning/agents.yaml と grafana/dashboards/agents.json)を足した。#525 で Claude Code 用の dashboard(grafana/dashboards/claude-code.json)を足した。#541 で token の消費と生産を見る 5 つの dashboard(grafana/dashboards の tokens.json・output.json・efficiency.json・sessions.json・usage.json)を足した。compose はこの directory の file を読み取りだけで、保管の directory だけを書き込み可で container に渡す(Colima の VM はこの 2 つの directory だけを mount する)。AI agent の telemetry を手元で受ける受け口で、agent-tools#652 が送り先として前提にする。apply は file を置くだけで、container runtime(Colima)の起動・常駐の登録・container の起動は人が明示して実行する。port を 127.0.0.1 に限るのは、Grafana が認証なしで API に応え、Colima が address を省いた公開を host の全 interface に転送するため。#658 で、Lima の全体の override ~/.colima/_lima/_config/override.yaml を足した。VM の DNS の server(port 53)を host に転送しない規則で、Lima はこれが無いと VM の 127.0.0.1:53 を host の全 interface(*:53)で待ち受ける(特権 port のため)。この file は Colima のすべての VM に効き、VM の次の起動から読まれる。work には配布しない(2026-11-11 に決定)。
+    description: AI agent の telemetry を手元で受ける OpenTelemetry backend と dashboard の定義(docs/otel-backend.md)。
     paths:
       - .colima/_lima/_config/override.yaml
       - .config/otel-lgtm/compose.yaml
@@ -39,90 +42,90 @@ modules:
       - .config/otel-lgtm/grafana/dashboards/tokens.json
       - .config/otel-lgtm/grafana/dashboards/usage.json
   ci-runner-vm:
-    description: CI の self-hosted runner 用の colima の profile `ci`(#656)。managed な ~/.colima/ci/colima.yaml に、agent-tools の personal-ci-runner が job の container を動かす VM の設定(CPU 4・memory 6 GiB・disk 40 GiB、mounts を null にして host の directory を共有しない、docker の context を切り替えない、port を host に転送しない、~/.ssh/config を書き換えない)と、container から host の gateway(host の loopback に届く入口)への転送を落とす nftables の規則を起動のたびにかける provision の script、VM の DNS を起動のたびに今の IP に合わせる provision の script(#710)を置く。apply は file を置くだけで、VM の起動は人が `colima start --profile ci --save-config=false` で行う。doctor は profile の有無と、動いている VM の host の共有と規則、名前を引けるかを確かめる。
+    description: CI の self-hosted runner 用の Colima の profile ci(docs/ci-runner-vm.md)。
     paths:
       - .colima/ci/colima.yaml
   ci-runner-autostart:
-    description: CI の self-hosted runner の login のときの自動起動(#656 の後半、agent-tools#803)。managed な launchd の user agent ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist が、managed な wrapper ~/.config/dotfiles/ci-runner-autostart を起動する。wrapper は ci-runner-vm の file が無ければ起動せず、`colima start --profile ci --save-config=false` で VM を起こし、VM が host の directory を共有せず、塞ぐ規則がかかり、名前を引けると確かめてから、agent-tools の `personal-ci-runner serve` に exec する。確かめられなければ serve を起こさない。apply は file を置くだけで launchctl を呼ばないが、~/Library/LaunchAgents に置いた plist は次の login から launchd が読む。doctor は 2 つの file、runner の本体と設定の有無、launchd の job の状態を確かめる。
+    description: CI の runner を login のときに起動する launchd の登録と wrapper(docs/ci-runner-autostart.md)。
     paths:
       - Library/LaunchAgents/local.dotfiles.ci-runner.plist
       - .config/dotfiles/ci-runner-autostart
   private-backup-auto:
-    description: private-backup の自動の取得(#671)。managed な launchd の user agent ~/Library/LaunchAgents/local.dotfiles.private-backup.plist が、login のときと毎日 12:00(sleep の間に過ぎた回は起きたとき)に、managed な wrapper ~/.config/dotfiles/private-backup-auto を起動する。wrapper は、人が置き場の directory の path を書いた非コミットの file ~/.config/dotfiles/private-backup-auto.local が無ければ何もしない。前回の完全な自動の backup から 7 日を過ぎていて、今日まだ試していなければ、手元の main の commit から git archive で取り出した scripts/private-backup.sh で、毎回違う名前の archive を置き場に書く。exit 0 で、共通の marker がその archive を指し capture_incomplete が false のときだけ完全と数え、それ以外は macOS の通知を出して次の日に取り直す。置き場は一覧しない(launchd の job は iCloud Drive の既存の folder を一覧できない)。apply は file を置くだけで launchctl を呼ばないが、~/Library/LaunchAgents に置いた plist は次の login から launchd が読む。doctor は 2 つの file、置き場の file の有無、wrapper の記録、launchd の job の状態を確かめる。
+    description: private backup を自動で取る launchd の登録と wrapper(docs/private-backup.md)。
     paths:
       - Library/LaunchAgents/local.dotfiles.private-backup.plist
       - .config/dotfiles/private-backup-auto
   supply-chain-git:
-    description: Git credential 漏洩防止と remote URL 検査。
+    description: Git credential 漏洩防止と remote URL 検査(docs/supply-chain-git.md)。
   supply-chain-npm:
-    description: npm hardening の report / enforce。
+    description: npm hardening の report / enforce(docs/supply-chain-npm.md)。
     paths:
       - .npmrc
     requires:
       npmHardeningMode: enforce
   supply-chain-corepack:
-    description: Corepack availability と packageManager policy。
+    description: Corepack availability と packageManager policy(docs/supply-chain-corepack.md)。
   doctor:
-    description: 導入後の健康診断。
+    description: 導入後の健康診断(scripts/README.md)。
   preflight:
-    description: 導入前の危険検知。
+    description: 導入前の危険検知(scripts/README.md)。
   runtime:
-    description: mise による runtime 管理。
+    description: mise による runtime 管理(docs/runtime.md)。
     paths:
       - .config/mise/config.toml
     requires:
       enableRuntimeManagement: true
   shell-extra:
-    description: zsh shell 設定(explicit-first、starship + 個別プラグイン、local override 対応)。
+    description: zsh と starship の設定(docs/shell.md)。
     paths:
       - .zshenv
       - .zshrc
       - .zprofile
       - .config/starship.toml
   ssh-1password:
-    description: 1Password SSH Agent 用の SSH 設定。秘密鍵は管理しない。
+    description: 1Password SSH Agent 用の SSH 設定。秘密鍵は管理しない(docs/ssh.md)。
     paths:
       - .ssh/config
   direnv-policy:
-    description: direnv 利用方針。direnv allow は自動化しない。
+    description: direnv 利用方針。direnv allow は自動化しない(docs/runtime.md、docs/secrets.md)。
   update-policy:
-    description: 自動 upgrade を避ける更新方針。
+    description: 自動 upgrade を避ける更新方針(docs/update-policy.md)。
   gui-apps:
-    description: opt-in の GUI app install。
+    description: opt-in の GUI app install(scripts/README.md)。
   git-signing:
-    description: commit / tag の SSH 署名(1Password op-ssh-sign)。仕組みのみ managed、鍵と opt-in は context 別 local。
+    description: 1Password の SSH の鍵で commit と tag に署名する仕組み(docs/git-identity.md)。
     paths:
       - .config/git/signing.gitconfig
     requires:
       enableGitSigning: true
   gh-credential-helper:
-    description: GitHub(github.com / gist.github.com)の HTTPS の credential helper を gh にする(#492)。managed な ~/.config/git/gh-credential.gitconfig を dot_gitconfig の無条件 include が読む(missing なら git が無視 = signing.gitconfig と同型)。`gh auth setup-git` は同じ行を ~/.gitconfig に書くが、そこは chezmoi apply が上書きするので消える。render は 2 段 gate(enableGhCredentialHelper が intent、apply の時点で PATH に gh があり、その path が引用の要らない文字だけでできていることが readiness)で、両方が揃ったときだけ。どちらかが欠けると空 render で、chezmoi が既存 file も消し、git は system の helper に戻る(doctor が報告)。cap gate は module の requires ではなく template 自己 gate(git-hook-gates と同じ理由。requires だと capability を切ったときに既存 file が残り、無条件 include が gh の helper を効かせ続ける)。token は gh が持ち、この file には置かない。
+    description: GitHub の HTTPS の credential helper を gh にする設定(docs/git-identity.md)。
     paths:
       - .config/git/gh-credential.gitconfig
   ai-policy:
-    description: AI agent 権限方針。
+    description: AI agent 権限方針(docs/ai-policy.md)。
   codex-requirements:
-    description: Codex の managed requirements(#641)。repo の system/codex/requirements.toml を、人が sudo で /etc/codex/requirements.toml に置く(/etc は $HOME の外なので chezmoi は置かない。paths を持たない)。中身は ~/.ssh と ~/.aws と、ほかのアプリのデータの置き場 ~/Library/Containers と ~/Library/Group Containers(#686)の deny_read で、Codex が sandbox の中で走らせる command からその読み取りを止める(macOS の Seatbelt)。利用者の設定や --ignore-user-config では弱められず、この Mac のすべての Codex に効く(beta)。doctor は file の有無・持ち主・mode・repo の file との一致を確かめ、中身は出さない。work には配布しない。
+    description: 人が sudo で /etc に置く Codex の managed requirements。paths は持たない(docs/ai-environment-boundary.md)。
   streamdeck-heal:
-    description: Stream Deck MK.2 の制御の通信がずれ、復帰のときにアプリから外れた機器を、ソフトからの再認識で戻す(#653)。道具の元のコード system/streamdeck-heal/reenum.c を repo に置き、人が scripts/streamdeck-heal-build.sh で ~/.local/libexec/dotfiles/streamdeck-reenum に組み立てる(chezmoi apply は組み立てない)。managed な launchd の user agent ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist が、30 秒ごとに managed な wrapper ~/.config/dotfiles/streamdeck-heal を起動する。wrapper は道具が組み立て済みのときだけ動き(組み立てが動かし始める明示の手順)、アプリのログに前回より後で版の読みの失敗の新しい行(Read FW version の FAILED)が出ていて機器が USB にあれば、再認識を 1 回かける。30 分に 3 回かけたら止めて通知し、人が止めの file を消すまで何もしない。記録はシリアル番号を写さない。apply は file を置くだけで launchctl を呼ばないが、~/Library/LaunchAgents に置いた plist は次の login から launchd が読む。doctor は道具の有無と元のコードとの一致、job の読み込み、止めの file、最後の記録を見る。個人の Mac だけ。
+    description: アプリから外れた Stream Deck を再認識で戻す launchd の登録と wrapper(docs/streamdeck.md)。
     paths:
       - Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist
       - .config/dotfiles/streamdeck-heal
   dev-tunnel:
-    description: 別の Mac の開発サーバーを、SSH のローカルポートフォワーディングで手元の同じ localhost のポートに転送する CLI(#706)。managed な ~/.local/bin/dev-tunnel(PATH の上)が、up で設定の固定のポートをまとめて転送し、add / remove で一時のポートを足し外し、status で接続と各ポート(転送の有無と、相手の Mac でアプリが応答するか)を見せ、down で専用の接続だけを閉じる。接続先の SSH の alias と固定のポートは、非コミットの ~/.config/dotfiles/dev-tunnel.local に Mac ごとに書く(alias の中身は ~/.ssh/config.local)。転送はすべて、~/.local/state/dotfiles/dev-tunnel/(0700)の制御ソケットを持つ専用の master が運び、ほかの SSH の session には触れない。手元の待ち受けは 127.0.0.1 と ::1 だけ、相手の転送先は localhost だけ。allowNetworkTunnels が false の profile では接続しない(template で埋め込む)。apply・shell の起動・doctor は接続しない。doctor は file の有無と設定の file の有無だけを見て、ssh を起動しない。個人の Mac だけ。
+    description: 別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI(docs/dev-tunnel.md)。
     paths:
       - .local/bin/dev-tunnel
   claude-settings:
-    description: Claude Code harness 設定。personal の public-safe な settings.json と新しい session の起動基準を管理(settings.local.json は管理しない)。hooks 登録は 7 capability が同じ hooks object(.chezmoitemplates/agent-hooks-json、Codex と共有)に出す — enableGitHubIsolatedReader(PreToolUse safe-gh 誘導・#137)、enableQualityLoopHooks(PostToolUse fast-edit-check + Stop changed-scope-qa・#199)、enableHerdrIntegration(SessionStart herdr-agent-state.sh・#225)、enableToolCallRecordHook(SessionStart と PreToolUse / PostToolUse / PostToolUseFailure / PermissionDenied / PermissionRequest の tool-call-record-hook・#353 / #505。Claude だけ)、enableJaReplyGuardHook(Stop の 2 つ目の entry の ja-reply-guard・#497。Claude だけ)、enableBridgeOneHook(PermissionRequest の 2 つ目の entry の Bridge One の hook・#508。決定を返しうる。Claude だけ)、enableInstructionUpdateNoticeHook(SessionStart の最後の entry と UserPromptSubmit の instruction-update-notice・#547。配備した運用 instruction の更新を続いている session に伝える。Claude だけ)。7 つとも false なら hooks キーを出さない。registration=dotfiles / body=agent-tools(herdr hook の body は herdr の installer、Bridge One の hook の body と配備は Bridge One の repo)。
+    description: Claude Code の settings.json と、新しい session の model / effort の基準(docs/claude-settings.md)。
     paths:
       - .claude/settings.json
       - .config/dotfiles/claude-launch-baseline
   opencode-settings:
-    description: OpenCode harness 設定(#234)。managed な ~/.config/opencode/opencode.json に permission の床(secret floor の read / bash deny・bash は既定 ask で、限定した読み取りと local の Git 操作だけ allow(#381))、autoupdate off(update-policy)、share disabled、instructions(agent-tools 配布の運用ルール。OpenCode は @ import を解釈しないので明示)を置く。provider / model / auth / plugin / TUI の好みは書かない(local は OPENCODE_CONFIG が指す file で merge 上書き)。skill は ~/.claude/skills を OpenCode が直接読むので配布不要。plugin による hook parity と相互レビュー契約への追加は OpenCode 導入 Phase 2(agent-tools#295)。
+    description: OpenCode の permission の床と共通の設定(docs/opencode-settings.md)。
     paths:
       - .config/opencode/opencode.json
   git-hook-gates:
-    description: commit 境界の git hook gates 配線(#196)。~/.config/git-hook-gates/hooks に薄い shim(gate のある pre-commit / commit-msg / pre-merge-commit / prepare-commit-msg(後の 2 つは git-identity だけ。agent-tools#449)と、repo 自身の hook へ素通しする 19 stage。#361。置かない stage は docs/git-hook-gates.md)を置き、agent-tools 配備の personal-git-hook-dispatcher へ exec で委譲する(実体=agent-tools・配線=dotfiles。契約の正本は agent-tools の docs/git-hook-gates.md)。global core.hooksPath は dot_gitconfig の無条件 include が読む hooks.gitconfig(この module の managed file)で設定する(missing なら git が無視=signing.gitconfig と同型)。render は 2 段 gate — enableGitHookGates(intent)AND destination に agent-tools 配備 4 本(dispatcher + public-safety / git-identity / ai-trailer gate。identity gate は agent-tools#281・#239 で追随)が完全に存在(readiness、.chezmoitemplates/git-hook-gates-armed)— の両立時のみ。dispatcher は gate 欠損時 fail-closed なので、未配備・部分配備のマシンでは武装せず素通りする(新規マシンの apply で commit を brick しない。PR #197 Codex must)。cap gate は module の requires ではなく template 自己 gate(鍵が欠けると空 render → chezmoi が既存 target も削除。requires だと chezmoiignore が既存 file を prune せず、fail-closed な shim が残置される)。置き場を ~/.config/git 配下にしなかったのは #207 以前の経緯 — 当時の denylist では git-signing module が ~/.config/git を dir ごと宣言し、enableGitSigning=false の profile で subtree ごと落ちて gate が黙って消えたため(当時の実測)。現行の allowlist では祖先 dir は活性 module の宣言 path から union されるのでこの制約は無いが、配置は経緯どおり維持する(dotfiles 側の docs/git-hook-gates.md「置き場所が ~/.config/git/ 配下でない理由」)。
+    description: commit のときに agent-tools の gate を呼ぶ Git hook の配線(docs/git-hook-gates.md)。
     paths:
       - .config/git-hook-gates/hooks.gitconfig
       - .config/git-hook-gates/hooks/pre-commit
@@ -149,7 +152,7 @@ modules:
       - .config/git-hook-gates/hooks/p4-post-changelist
       - .config/git-hook-gates/hooks/p4-pre-submit
   codex-settings:
-    description: Codex CLI harness 設定。user 層 ~/.codex/hooks.json に safe-gh 誘導の PreToolUse hook(#181・#137 の Codex parity・gate=enableGitHubIsolatedReader)、品質ループの PostToolUse fast-edit-check + Stop changed-scope-qa(#199・gate=enableQualityLoopHooks)、herdr integration の SessionStart hook(#225・gate=enableHerdrIntegration・body は herdr の installer)を登録し(hooks object は .chezmoitemplates/agent-hooks-json で Claude と共有)、~/.codex/rules/default.rules に承認 rules の read-only baseline を配る(#139・gate=enableAiPolicy。堆積 grant を drift 可視化し apply で棚卸し)。agent-tools の Codex review / worker 用 profile file(~/.codex/agent-tools-review.config.toml・~/.codex/agent-tools-worker.config.toml。file 名は agent-tools の公開契約)に reasoning effort を配る(#264・gate=codexReviewEffort / codexWorkerEffort の enum。off で空 render。agent-tools は両 file の top-level の model / effort だけを読むので、他の key は書かない = agent-tools#358 / #299)。registration=dotfiles / body=agent-tools(safe-gh・品質ループ)または herdr(herdr integration)。config.toml は codex 所有の live ファイルなので管理しない(projects trust は doctor が report-only 監視)。cap gate はすべて module の requires ではなく template 自己 gate で行う(hooks.json は 3 つの hook cap が全部 false で空 render → chezmoi が既存 target も削除)。requires を使うと chezmoiignore が既存 file を prune せず残置するため(Codex review #184)。
+    description: Codex の hook の登録、承認 rules の baseline、review / worker 用の profile file(docs/ai-policy.md、docs/policy-model.md)。
     paths:
       - .codex/hooks.json
       - .codex/rules/default.rules

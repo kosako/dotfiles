@@ -14,8 +14,8 @@ set -euo pipefail
 # a fixture HOME with a fake tool. doctor's wiring is in test-doctor.sh.
 # Contract:
 #   - system/streamdeck-heal/reenum.c starts with the managed-by header;
-#     the module exists without paths (chezmoi never places or builds the
-#     tool) and only the personal profile lists it;
+#     the module places only the plist and the wrapper (chezmoi never
+#     places or builds the tool) and only the personal profile lists it;
 #   - streamdeck_heal_tool_state reads nothing at the tool as missing (an
 #     absence it cannot confirm as unchecked), an unreadable source as
 #     unchecked, a link, a directory, a file without the execute bit, a

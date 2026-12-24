@@ -48,10 +48,13 @@ personal project として段階的に作っている。現時点の実装状況
 | agent-tools の残量の読み取り口の設定(`usage-reader.json`、[docs/agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md)) | 実装済み・実機適用済み(personal のみ、#301) |
 | local の OpenTelemetry backend の定義(grafana/otel-lgtm の compose file。image は版と digest で固定、port は 127.0.0.1 だけ、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#514) |
 | AI agent の telemetry の dashboard と、再収集のための生データの保管(Grafana の provisioning、Collector の file の出力、[docs/otel-backend.md](docs/otel-backend.md)) | 実装済み・実機適用済み(personal のみ、#517) |
-| CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぎ、VM の DNS を起動のたびに今の IP に合わせる、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み(personal のみ、#656。VM の作成は人が行う) |
-| CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りと DNS を確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み(personal のみ、#656) |
-| private backup の自動の取得(launchd の user agent が login と毎日起動し、前回の完全な自動の backup から 7 日を過ぎたら取る、[docs/private-backup.md](docs/private-backup.md)) | 実装済み(personal のみ、#671。置き場の file は人が書く) |
-| 別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI `dev-tunnel`([docs/dev-tunnel.md](docs/dev-tunnel.md)) | 実装済み(personal のみ、#706。設定の file は人が書く) |
+| CI の self-hosted runner 用の Colima の profile `ci`(host の directory を共有せず、container から host の loopback に届く入口を塞ぎ、VM の DNS を起動のたびに今の IP に合わせる、[docs/ci-runner-vm.md](docs/ci-runner-vm.md)) | 実装済み・実機適用済み(personal のみ、#656。VM の作成は人が行う) |
+| CI の self-hosted runner の login のときの自動起動(launchd の user agent が VM `ci` を起こし、守りと DNS を確かめてから runner を起動する、[docs/ci-runner-autostart.md](docs/ci-runner-autostart.md)) | 実装済み・実機適用済み(personal のみ、#656) |
+| private backup の自動の取得(launchd の user agent が login と毎日起動し、前回の完全な自動の backup から 7 日を過ぎたら取る、[docs/private-backup.md](docs/private-backup.md)) | 実装済み・実機適用済み(personal のみ、#671。置き場の file は人が書く) |
+| 別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI `dev-tunnel`([docs/dev-tunnel.md](docs/dev-tunnel.md)) | 実装済み・実機適用済み(personal のみ、#706。設定の file は人が書く) |
+| アプリから外れた Stream Deck を、ソフトからの再認識で戻す launchd の job([docs/streamdeck.md](docs/streamdeck.md)) | 実装済み・実機適用済み(personal のみ、#653。道具は人が組み立てる) |
+| Codex の managed requirements(`~/.ssh` などの読み取りを止める、[docs/ai-environment-boundary.md](docs/ai-environment-boundary.md)) | 実装済み・実機適用済み(personal のみ、#641。file は人が sudo で置く) |
+| GitHub の HTTPS の credential helper を gh にする設定([docs/git-identity.md](docs/git-identity.md)) | 実装済み(work のみ、#492) |
 
 「実機適用済み」は、現時点でこの author の Mac 上で managed file が実際に稼働しているという意味(実機の状態は repo からは検証できないので、この列は運用記録。repo 側で機械検証されるのは managed template と render / test の整合まで)。VS Code は未使用のため管理しない(#16。dormant 配線も #145 で削除)。SSH の移行手順は [docs/ssh.md](docs/ssh.md)。
 
@@ -62,7 +65,7 @@ profile + environmentKind + modules + capabilities + policy
 ```
 
 - **profile**: 用途別プリセット(`personal` / `work`)。選びやすさのための入口で、権限そのものではない。
-- **environmentKind**: `personal` / `work` / `client` / `sandbox` / `agent` の環境種別。許可される capability に制約をかける(下記)。
+- **environmentKind**: `personal` / `work` / `client` / `sandbox` / `agent` の環境種別。許可される capability に制約をかける(下記)。profile があるのは `personal` と `work` だけで、ほかの 3 つは制約だけを先に決めてある。
 - **modules**: 機能単位。`paths:` で管理対象 file を宣言し、`.chezmoiignore`(allowlist: 宣言した file とその祖先 directory だけを通し、宣言外の source はどの profile にも apply しない)の生成を駆動する。
 - **capabilities**: 実際に許可する操作・副作用(install、secret access、npm hardening mode など)。**何が起きるかは最終的に capabilities が決める**。
 - **policy**: 何を許可・禁止するかの判断基準([docs/policy-model.md](docs/policy-model.md))。
@@ -71,16 +74,7 @@ profile + environmentKind + modules + capabilities + policy
 
 environmentKind は飾りラベルではない。`validate-policy.sh` が、環境種別が禁止する capability を **hard fail** で検査する(違反した PR は CI で止まる)。`install-packages.sh` と `private-backup.sh` も、実行時に同じ表で違反した profile を拒否する(#357)。
 
-| environmentKind | false 必須の capability |
-| --- | --- |
-| work | installPackages, installGuiApps, allowSecretsAccess, allowNetworkTunnels, enableAiTools, enableClaudeTelemetry |
-| client / agent | installPackages, installGuiApps, allowSecretsAccess, allowNetworkTunnels, enableAiTools, enableBridgeOneHook, enableClaudeTelemetry |
-| sandbox | allowSecretsAccess |
-| personal | (制約なし) |
-
-加えて enum の capability では、work / client / agent で `npmHardeningMode=off` を禁止する(下限は `report`。#45、[docs/policy-model.md](docs/policy-model.md))。
-
-つまり「会社 profile なのに package を自動 install する」ような設定は、構造的に作れない。
+例えば work の profile は、package と GUI app の install、secret access、network tunnel を許可できない。`npmHardeningMode=off` も選べない。環境種別ごとの表は [docs/policy-model.md](docs/policy-model.md) の「environmentKind の制約」にある。
 
 ## ディレクトリ規約
 
@@ -192,7 +186,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
 
 - **Git identity が context を跨いで漏れない。** `user.useConfigOnly=true` と `includeIf` により、context 外では identity が解決されず commit が止まる(間違った identity で commit するより安全側に倒れる)。
 - **credential 入りの remote URL を Git が拒否する**(`transfer.credentialsInUrl=die`)。加えて既存 remote の credential を doctor が scan する(URL の値は表示しない)。
-- **work / client 環境が構造的に lockdown される**(environmentKind の制約強制)。
+- **work の profile では、install・secret access・network tunnel を許可できない**(environmentKind の制約。違反した設定は CI で止まり、install と backup の script も実行時に拒否する)。work の profile は、AI agent の権限の設定を配らない。
 - **supply-chain hardening。** npm の `ignore-scripts` などの強制、Corepack の暗黙有効化なし、runtime の自動 install なし([docs/supply-chain-npm.md](docs/supply-chain-npm.md) ほか)。
 - **fail-closed かつ report-only。** unknown profile・不正データ・依存欠如は黙って進まず止まる。`doctor` / `preflight` は状態を報告するだけで何も変更しない。
 
@@ -208,7 +202,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
 ## repository の構成
 
 - `scripts/` — policy 検証 / doctor / preflight / catalog install(`install-packages.sh`)/ private backup(`private-backup.sh`)/ テスト([scripts/README.md](scripts/README.md))。
-- `.chezmoidata/` — profiles / modules / capabilities schema / software catalog(`packages.yaml`)/ backup 対象(`backup-paths.yaml`)。
+- `.chezmoidata/` — profiles / modules / capabilities schema / software catalog(`packages.yaml`)/ backup 対象(`backup-paths.yaml`)/ 動作を確かめた CLI の版(`cli-checked-versions.yaml`)。
 - `.chezmoitemplates/` / `.chezmoiignore` / `.chezmoi.toml.tmpl` — 共有 template partial、module 宣言から生成する allowlist、init 時の profile 設定。
 - `docs/` — 方針と規約。
   - 横断の規約
@@ -228,7 +222,7 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [git-identity.md](docs/git-identity.md) — Git identity の分離と SSH 署名。
     - [git-ignore.md](docs/git-ignore.md) — AI agent の local-only file を除外する global gitignore。
     - [herdr-config.md](docs/herdr-config.md) — herdr の config(UI の設定と OS 通知の配信先)。
-    - [streamdeck.md](docs/streamdeck.md) — Stream Deck のキーの配置と、入れ方・戻し方(プロファイルは暗号化バックアップが持つ)。
+    - [streamdeck.md](docs/streamdeck.md) — Stream Deck のキーの配置と、入れ方・戻し方(プロファイルは暗号化バックアップが持つ)。外れた機器を自動で戻す道具(streamdeck-heal)。
     - [agent-tools-usage-reader.md](docs/agent-tools-usage-reader.md) — agent-tools の残量の読み取り口の設定(`usage-reader.json`)。
     - [otel-backend.md](docs/otel-backend.md) — local の OpenTelemetry backend(container runtime の初回の手順と compose file)。
     - [ci-runner-vm.md](docs/ci-runner-vm.md) — CI の self-hosted runner 用の Colima の profile `ci`(初回の手順、host の loopback を塞ぐ規則、VM の DNS)。
@@ -242,7 +236,8 @@ chezmoi execute-template --source ~/dotfiles '{{ .profile }}'                 # 
     - [supply-chain-git.md](docs/supply-chain-git.md) — Git 経由の credential 漏洩の予防と検出。
     - [supply-chain-npm.md](docs/supply-chain-npm.md) — npm hardening(`npmHardeningMode`)。
     - [supply-chain-corepack.md](docs/supply-chain-corepack.md) — Corepack と `packageManager` field の扱い(`corepackMode`)。
-- `dot_*` / `private_dot_*` — chezmoi が管理する home file の source。
+- `dot_*` / `private_dot_*` / `private_Library/` — chezmoi が管理する home file の source。
+- `system/` — chezmoi が置かない file の source。人が手順に沿って `/etc` に置くか、組み立てる。
 
 ## 開発フロー
 

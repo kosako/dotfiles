@@ -173,9 +173,11 @@ profiles:
       # scope, never when stop_hook_active). Same split as the safe-gh hook:
       # registration=dotfiles (claude-settings emits it into ~/.claude/
       # settings.json, codex-settings into ~/.codex/hooks.json), bodies=agent-
-      # tools. Both hooks are silent no-ops until a repo is declared in the
-      # user-owned, untracked ~/.config/agent-tools/checks.local.json (per-repo
-      # opt-in; contract: agent-tools docs/quality-loop-hooks.md), so registering
+      # tools. Declared checks run only in repos declared in the user-owned,
+      # untracked ~/.config/agent-tools/checks.local.json (per-repo opt-in;
+      # contract: agent-tools docs/quality-loop-hooks.md); elsewhere
+      # changed-scope-qa is a silent no-op and fast-edit-check runs only its
+      # built-in syntax checks for .rb / .sh (agent-tools#814). Registering
       # before that declaration — or before agent-tools has synced — is safe.
       # Codex: inert until a one-time `/hooks` trust, like the safe-gh hook.
       enableQualityLoopHooks: true
@@ -249,8 +251,8 @@ profiles:
       # moves to the user's own server later). No file => no env, nothing
       # is sent. Prompts, responses, tool output and API bodies stay off;
       # tool details (commands, skill / MCP names, truncated tool input)
-      # are on. Sends data out, so environmentKind work / client / agent
-      # forbid it.
+      # are sent only when the endpoint's host is 127.0.0.1 (#573). Sends
+      # data out, so environmentKind work / client / agent forbid it.
       enableClaudeTelemetry: true
       # #264 (agent-tools#339 hand-off): reasoning effort for agent-tools'
       # Codex review / worker, rendered by codex-settings into the Codex
