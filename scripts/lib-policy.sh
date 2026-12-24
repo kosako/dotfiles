@@ -328,6 +328,9 @@ ACTION_STEPS=()
 # action REASON STEP...
 # action_first REASON STEP... — the same, ahead of every action so far: for
 # what must be done before the chezmoi apply that other actions name.
+# action_pinned REASON STEP... — ahead of those too: for what every other
+# action rests on (#764).
+ACTIONS_PINNED=0
 action() {
   local reason="$1" step steps=""
   shift
@@ -343,14 +346,21 @@ action() {
 }
 
 action_first() {
-  local -a reasons steps
-  reasons=(${ACTION_REASONS[@]+"${ACTION_REASONS[@]}"})
-  steps=(${ACTION_STEPS[@]+"${ACTION_STEPS[@]}"})
-  ACTION_REASONS=()
-  ACTION_STEPS=()
+  local i="${#ACTION_REASONS[@]}" reason steps
   action "$@"
-  ACTION_REASONS+=(${reasons[@]+"${reasons[@]}"})
-  ACTION_STEPS+=(${steps[@]+"${steps[@]}"})
+  reason="${ACTION_REASONS[$i]}"
+  steps="${ACTION_STEPS[$i]}"
+  for ((; i > ACTIONS_PINNED; i--)); do
+    ACTION_REASONS[i]="${ACTION_REASONS[i - 1]}"
+    ACTION_STEPS[i]="${ACTION_STEPS[i - 1]}"
+  done
+  ACTION_REASONS[i]="$reason"
+  ACTION_STEPS[i]="$steps"
+}
+
+action_pinned() {
+  action_first "$@"
+  ACTIONS_PINNED=$((ACTIONS_PINNED + 1))
 }
 
 # report_actions — print the numbered summary of everything `action`
@@ -2659,6 +2669,15 @@ backup_path_is_safe() {
   return 0
 }
 
+# chezmoi_data_profile JSON — the profile `chezmoi data --format=json` names,
+# or nothing when it names none; non-zero when JSON is empty or unreadable.
+chezmoi_data_profile() {
+  local profile
+  [[ -n "$1" ]] || return 1
+  profile="$(printf '%s\n' "$1" | yq -p json '.profile // ""' 2>/dev/null)" || return 1
+  [[ "$profile" == null ]] || printf '%s\n' "$profile"
+}
+
 # Resolve the machine's actual profile from the live chezmoi config,
 # fail-closed. Prints the profile name on success; on any failure
 # (chezmoi absent, config unreadable, empty/null profile) prints nothing
@@ -2678,8 +2697,8 @@ resolve_runtime_profile() {
   # on the caller having `set -o pipefail`, so check chezmoi's status first.
   local data profile
   data="$(chezmoi data --format=json 2>/dev/null)" || return 1
-  profile="$(printf '%s\n' "$data" | yq -p json '.profile // ""' 2>/dev/null)" || return 1
-  [[ -n "$profile" && "$profile" != "null" ]] || return 1
+  profile="$(chezmoi_data_profile "$data")" || return 1
+  [[ -n "$profile" ]] || return 1
   printf '%s\n' "$profile"
 }
 

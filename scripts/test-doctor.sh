@@ -6496,6 +6496,7 @@ cat > "$hg_fakecz/chezmoi" <<'SH'
 #!/bin/sh
 case "$1" in
   --version) echo "chezmoi version v0.0.0-fake" ;;
+  data) echo '{"profile":"personal"}' ;;
   status) printf '%s\n' " D .config/git-hook-gates/hooks.gitconfig" "MD .config/git-hook-gates/hooks/pre-commit" " M .config/git-hook-gates/hooks/pre-push" "MM .npmrc" ;;
 esac
 SH
@@ -7330,12 +7331,13 @@ fi
 #     NA-d0) what the list leaves out is counted, muted or not: a plain
 #            warning is, an action or a warn_listed is not; "none" is not
 #            said while one is left (#763). action_first goes ahead of the
-#            actions before it.
+#            actions before it, but not of an action_pinned one (#764).
 na_left="$(bash -c 'set -euo pipefail; source "$1"
 warn "plain one"
 warn_listed "listed elsewhere"
 report_actions
 action "later" "\$ step two"
+action_pinned "top"
 action_first "sooner" "\$ step one"
 POLICY_REPORT_QUIET=1
 warn "plain two"
@@ -7346,17 +7348,19 @@ na_left_expected="$(cat <<'TXT'
 [info] == next actions (0) ==
 [warn] warnings with no step in this list: 1 (their [warn] lines are in the report without --actions-only)
 [warn] later
+[warn] top
 [warn] sooner
-[info] == next actions (2) ==
-[info] 1. sooner
+[info] == next actions (3) ==
+[info] 1. top
+[info] 2. sooner
         $ step one
-[info] 2. later
+[info] 3. later
         $ step two
 [warn] warnings with no step in this list: 2 (their [warn] lines are in the report without --actions-only)
 TXT
 )"
 if [[ "$na_left" == "$na_left_expected" ]]; then
-  ok "test passed: the summary ends with the number of warnings it has no step for, and action_first is listed first"
+  ok "test passed: the summary ends with the number of warnings it has no step for, action_first goes ahead and action_pinned stays on top"
 else
   diff <(printf '%s\n' "$na_left_expected") <(printf '%s\n' "$na_left") >&2 || true
   fail "test failed: warnings without a step are not counted as expected in the next-actions summary"
@@ -9542,17 +9546,23 @@ rm -rf "$dr_home/.config/chezmoi" "$dr_home/tmp-file"
 # AS) What the steps rest on (#764): the profile this Mac's chezmoi config
 #     names and the state of the directory an apply writes from, both asked of
 #     a fake chezmoi, and a chezmoi that cannot get the state lock. The HOME
-#     holds one managed file of personal (~/.npmrc, an orphan for work). The
-#     source is a git repository of its own, made without the host's config
-#     and hooks.
+#     holds what personal uses and work does not, one of each kind doctor
+#     offers for removal on work. The source is a git repository of its own,
+#     made without the host's config and hooks.
 as_home="$fixture_home/as-home"
 as_src="$fixture_home/as src"
 as_fakebin="$fixture_home/as-fakebin"
-mkdir -p "$as_home" "$as_src" "$as_fakebin"
+as_hooks="$as_home/.config/git-hook-gates"
+as_plist="$as_home/Library/LaunchAgents/local.dotfiles.private-backup.plist"
+mkdir -p "$as_home/.claude" "$as_hooks/hooks" "${as_plist%/*}" "$as_src" "$as_fakebin"
 printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\nignore-scripts=true\n' > "$as_home/.npmrc"
-as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" "$@"; }
+printf '#!/bin/sh\n# Managed by chezmoi\n' > "$as_hooks/hooks/pre-commit"
+printf '<!-- Managed by chezmoi -->\n' > "$as_plist"
+printf '{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1"},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"~/.claude/agent-tools/scripts/personal-fast-edit-check"}]}]}}\n' \
+  > "$as_home/.claude/settings.json"
+as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" -c user.name=t -c user.email=t@example.invalid "$@"; }
 as_git init -q --template= -b main
-as_git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+as_git commit -q --allow-empty -m init
 as_commit="$(as_git rev-parse --short HEAD)"
 # FAKE_LOCK names the subcommands that fail on the lock (" status " etc.).
 cat > "$as_fakebin/chezmoi" <<'SH'
@@ -9560,10 +9570,14 @@ cat > "$as_fakebin/chezmoi" <<'SH'
 case "$FAKE_LOCK" in
   *" $1 "*) echo "chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?" >&2; exit 1 ;;
 esac
+echo "chezmoi: warning: config file template has changed, run chezmoi init to regenerate config file" >&2
 case "$1" in
   --version) echo "chezmoi version v0.0-fake" ;;
   source-path) printf '%s\n' "$FAKE_SOURCE"; exit "${FAKE_SOURCE_RC:-0}" ;;
-  data) printf '{"profile":"%s"}\n' "$FAKE_PROFILE" ;;
+  data) printf '{"profile":"%s"}\n' "$FAKE_PROFILE"; exit "${FAKE_DATA_RC:-0}" ;;
+  status)
+    [ -z "$FAKE_STATUS_ERR" ] || { echo "$FAKE_STATUS_ERR" >&2; exit 1; }
+    [ -z "$FAKE_STATUS" ] || printf '%s\n' "$FAKE_STATUS" ;;
 esac
 exit 0
 SH
@@ -9581,59 +9595,135 @@ as_expect() {
     "$SCRIPT_DIR/doctor.sh" "$as_profile" "$@"
 }
 as_mismatch="this report is for profile"
-as_npmrc="managed-by header but not managed for profile work: $as_home/.npmrc (orphan from another profile?)"
+as_locked="[warn] another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal"
+as_step_rm="~        \$ rm -i $(shell_quote_safe "$as_home/.npmrc")"
+as_other="[info] - not judged whether it is left over (this Mac's profile is personal, not work): "
+as_unread="[info] - not judged whether it is left over (this Mac's own profile could not be read): "
+# What no line may say while the profile is not this Mac's.
+as_removals=("rm -i" "by hand" "bootout" "lingers" "left over from")
 as_expect "AS-a: this Mac's profile and a clean main are two ok lines" personal -- \
   "[ok] profile personal is this Mac's (chezmoi config)" \
   "[ok] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 0)" \
-  ! "$as_mismatch" "not from main" "holds its state lock"
-#     AS-b) another profile: the first action, and what the Mac uses is an
-#           information line without a removal step. With no profile in the
-#           config the same file is still offered for removal (AS-c).
+  ! "$as_mismatch" "not from main" "holds its state lock" "not judged whether"
+#     AS-b) another profile: the first action, and what the Mac uses is named
+#           without a word about removing it. An apply that would take the
+#           commit gates away (their deploy is missing) is not a step either:
+#           the first action's run judges it. With no profile in the config
+#           the same files are offered for removal (AS-c).
 printf 'x\n' > "$as_src/new"
-as_expect "AS-b: another profile than this Mac's names no removal; main with a change is an action" work -- \
+as_expect "AS-b: another profile than this Mac's names no removal; main with a change is an action" work \
+  "FAKE_STATUS= D .config/git-hook-gates/hooks/pre-commit" -- \
   "[info] 1. this report is for profile work, but this Mac's chezmoi config says personal — every ok, missing and left over below is judged for work" \
   "        \$ $(shell_quote_safe "$SCRIPT_DIR/doctor.sh") personal   # this Mac's own profile" \
-  "[info] - $as_npmrc [profile work is not this Mac's: nothing to remove]" \
+  "$as_other$as_home/.npmrc" "$as_other$as_plist" "${as_other}the git hook gates in $as_hooks" \
+  "${as_other}telemetry env in $as_home/.claude/settings.json" \
+  "${as_other}a quality-loop hook registration in $as_home/.claude/settings.json" \
+  "[warn] drift: 1 files of the git hook gates, which the next chezmoi apply removes; do not apply them: whether they are left over is not judged (this Mac's profile is personal, not work)" \
   "[warn] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 1) — the changes would be applied too" \
   "        \$ git -C $(shell_quote_safe "$as_src") status   # commit them on a branch or put them aside before any chezmoi apply" \
-  ! "rm -i"
+  ! "${as_removals[@]}" "chezmoi diff"
 rm -f "$as_src/new"
 as_git switch -q -c fix/x
 as_expect "AS-c: a config without a profile is not compared; another branch is an action" work FAKE_PROFILE= -- \
   "[info] - profile not compared with this Mac's: chezmoi names none for this home" \
-  "[warn] $as_npmrc" "~        \$ rm -i $(shell_quote_safe "$as_home/.npmrc")" \
-  "[warn] chezmoi apply writes from $as_src (fix/x at $as_commit, uncommitted changes: 0), not from main — an apply now brings in what is not merged" \
+  "[warn] managed-by header but not managed for profile work: $as_home/.npmrc (orphan from another profile?)" "$as_step_rm" \
+  "[warn] chezmoi apply writes from $as_src (fix/x at $as_commit, uncommitted changes: 0), not from main — an apply now writes what is checked out there, merged or not" \
   "        \$ git -C $(shell_quote_safe "$as_src") status   # go back to main before any chezmoi apply, unless you mean to try this branch" \
-  ! "$as_mismatch"
+  ! "$as_mismatch" "not judged whether"
 as_git switch -q --detach
 as_expect "AS-d: a detached HEAD is named; a lock that only status meets is not a config error" personal "FAKE_LOCK= status " -- \
-  "[warn] chezmoi apply writes from $as_src (no branch at $as_commit, uncommitted changes: 0), not from main — an apply now brings in what is not merged" \
-  "[warn] another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
-  "        answer or stop that chezmoi, then run doctor again" \
+  "[warn] chezmoi apply writes from $as_src (no branch at $as_commit, uncommitted changes: 0), not from main — an apply now writes what is checked out there, merged or not" \
+  "$as_locked" "        answer or stop that chezmoi, then run doctor again" \
   "[info] - drift not checked: another chezmoi holds the state lock" \
   ! "chezmoi not initialized for this home" "a config or template error" "no drift:"
-#     AS-e) the lock held throughout: one action, and nothing is compared.
+#     AS-e) the lock as chezmoi meets it: source-path and status fail, data
+#           answers. One action, no config error, and the profile is still
+#           compared.
 mkdir -p "$as_home/.config/chezmoi"
 printf 'x = 1\n' > "$as_home/.config/chezmoi/chezmoi.toml"
-if as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 FAKE_LOCK=" source-path data status " \
-  "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
-  && [[ "$(grep -c '^\[warn\] another chezmoi is running and holds its state lock' <<< "$as_out")" -eq 1 ]] \
+as_rc=0
+as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 FAKE_PROFILE=personal \
+  FAKE_LOCK=" source-path status " "$SCRIPT_DIR/doctor.sh" work 2>&1)" || as_rc=$?
+if [[ "$as_rc" -eq 0 && "$(grep -cFx "$as_locked" <<< "$as_out")" -eq 1 ]] \
   && expect_report "$as_out" "[info] - drift not checked: another chezmoi holds the state lock" \
-    ! "is this Mac's (chezmoi config)" "chezmoi apply writes from" "a config or template error" "no drift:"; then
-  ok "test passed: AS-e: a lock held throughout is one action, never a config error"
+    "[info] 1. this report is for profile work, but this Mac's chezmoi config says personal — every ok, missing and left over below is judged for work" \
+    "$as_other$as_home/.npmrc" \
+    ! "${as_removals[@]}" "chezmoi apply writes from" "apply source not checked" "a config or template error" "no drift:"; then
+  ok "test passed: AS-e: a lock held throughout is one action, never a config error, and the profile is still compared"
 else
   printf '%s\n' "$as_out" >&2
-  fail "test failed: AS-e: a lock held throughout must be one action, never a config error"
+  fail "test failed: AS-e: a lock held throughout must be one action, never a config error, and leave the profile compared (exit $as_rc)"
   status=1
 fi
+#     AS-f) a profile that could not be read is not "none": no removal. Nor
+#           is one of a home with a config where chezmoi is not on PATH.
+for as_case in "FAKE_LOCK= data " FAKE_DATA_RC=1; do
+  as_expect "AS-f: a profile chezmoi did not give ($as_case) names no removal" work "$as_case" -- \
+    "[info] - profile not compared with this Mac's: chezmoi data gave no answer" "$as_unread$as_home/.npmrc" \
+    ! "${as_removals[@]}" "$as_mismatch" "is this Mac's (chezmoi config)"
+done
+as_nocz="$fixture_home/as-nocz"
+mkdir -p "$as_nocz"
+ln -s "$(command -v yq)" "$as_nocz/yq"
+as_nocz_expect() {
+  local label="$1"
+  shift
+  doctor_expect "$label" env -i PATH="$as_nocz:/usr/bin:/bin" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" work "$@"
+}
+as_nocz_expect "AS-f: no chezmoi on PATH in a home with a config names no removal" -- "[warn] chezmoi not found" \
+  "[info] - profile not compared with this Mac's: chezmoi not found, and this home has a chezmoi config" "$as_unread$as_home/.npmrc" \
+  ! "${as_removals[@]}"
 rm -rf "$as_home/.config/chezmoi"
-as_expect "AS-f: a source that is no git repository is not checked, never ok" personal FAKE_SOURCE="$as_home" -- \
+as_nocz_expect "AS-f: a home without chezmoi and its config is offered the removal" -- "[warn] chezmoi not found" "$as_step_rm" \
+  ! "not judged whether"
+#     AS-g) an error that only mentions the lock is not one.
+as_expect "AS-g: an error that quotes the lock's words is not the lock" personal \
+  "FAKE_STATUS_ERR=chezmoi: template: x: persistent state lock" -- \
+  "[info] - chezmoi not initialized for this home; skipping drift check" ! "holds its state lock" "no drift:"
+as_expect "AS-g: a source-path that fails for another reason is not the lock" personal FAKE_SOURCE_RC=1 -- \
+  "[info] - apply source not checked: chezmoi source-path failed" "[ok] profile personal is this Mac's (chezmoi config)" \
+  ! "holds its state lock" "chezmoi apply writes from"
+as_expect "AS-g: a source that is no git repository is not checked, never ok" personal FAKE_SOURCE="$as_home" -- \
   "[info] - chezmoi apply writes from $as_home; its branch is not checked (not a git repository this user can read)" \
   ! "[ok] chezmoi apply writes from"
-as_expect "AS-g: a source-path that fails for another reason is not the lock" personal FAKE_SOURCE_RC=1 -- \
-  "[info] - profile and apply source not checked: chezmoi source-path failed" \
-  ! "holds its state lock" "is this Mac's (chezmoi config)"
-rm -rf "$as_home" "$as_src" "$as_fakebin"
+#     AS-h) what the caller or git's config selects does not change what is
+#           read: an exported GIT_DIR of a clean main elsewhere, untracked
+#           files and submodule changes configured away, and an fsmonitor,
+#           which must not be started. The submodule has a commit the source
+#           does not name, so the changes are two.
+as_git switch -q main
+as_git init -q --template= -b main sub
+as_git -C sub commit -q --allow-empty -m one
+as_git -c advice.addEmbeddedRepo=false add sub
+as_git commit -q -m sub
+as_commit="$(as_git rev-parse --short HEAD)"
+as_git -C sub commit -q --allow-empty -m two
+printf 'x\n' > "$as_src/new"
+printf '#!/bin/sh\n: > %s\n' "$(shell_quote_safe "$as_fakebin/fsmonitor-ran")" > "$as_fakebin/fsmonitor"
+chmod +x "$as_fakebin/fsmonitor"
+as_git config status.showUntrackedFiles no
+as_git config diff.ignoreSubmodules all
+as_git config core.fsmonitor "$as_fakebin/fsmonitor"
+as_clean="$fixture_home/as-clean"
+env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git init -q --template= -b main "$as_clean"
+env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_clean" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m other
+as_expect "AS-h: neither exported git variables nor git's config hide a change" personal \
+  GIT_DIR="$as_clean/.git" GIT_WORK_TREE="$as_clean" GIT_INDEX_FILE="$as_clean/.git/index" -- \
+  "[warn] chezmoi apply writes from $as_src (main at $as_commit, uncommitted changes: 2) — the changes would be applied too" \
+  ! "[ok] chezmoi apply writes from"
+if [[ ! -e "$as_fakebin/fsmonitor-ran" ]]; then
+  ok "test passed: AS-h: the source's fsmonitor is not started"
+else
+  fail "test failed: AS-h: doctor started the source's fsmonitor"
+  status=1
+fi
+#     AS-i) the other way round: a missing agent-tools deploy of personal is
+#           put ahead of every apply, but not of the profile (Codex review on
+#           PR #770).
+as_expect "AS-i: the profile stays the first action, the deploy comes next" personal FAKE_PROFILE=work -- \
+  "[info] 1. this report is for profile personal, but this Mac's chezmoi config says work — every ok, missing and left over below is judged for personal" \
+  "~[info] 2. agent-tools deploy "
+rm -rf "$as_home" "$as_src" "$as_fakebin" "$as_nocz" "$as_clean"
 
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
