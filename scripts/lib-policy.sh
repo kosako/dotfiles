@@ -2659,6 +2659,29 @@ backup_path_is_safe() {
   return 0
 }
 
+# chezmoi_data_profile JSON — the profile that `chezmoi data --format=json`
+# names, or nothing when it has no such key (or a null one). Non-zero when
+# JSON is not exactly one object, names it twice, or the value is not a name:
+# an empty string, another type, or a string that JSON writes with an escape
+# (a line break, a NUL, a quote, a backslash). yq writes the value as JSON, so
+# the escapes are seen here; a command substitution would drop a trailing line
+# break and a NUL, and make another name of it.
+chezmoi_data_profile() {
+  local answer
+  [[ -n "$1" ]] || return 1
+  answer="$(printf '%s\n' "$1" | yq eval-all -p json -o json -I 0 \
+    '[.] | select(length == 1) | .[0] | select(tag == "!!map") | select([keys | .[] | select(. == "profile")] | length < 2) | .profile' 2>/dev/null)" || return 1
+  case "$answer" in
+    null) ;;
+    *\\*) return 1 ;;
+    \"?*\")
+      answer="${answer#\"}"
+      printf '%s\n' "${answer%\"}"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # Resolve the machine's actual profile from the live chezmoi config,
 # fail-closed. Prints the profile name on success; on any failure
 # (chezmoi absent, config unreadable, empty/null profile) prints nothing
@@ -2678,7 +2701,7 @@ resolve_runtime_profile() {
   # on the caller having `set -o pipefail`, so check chezmoi's status first.
   local data profile
   data="$(chezmoi data --format=json 2>/dev/null)" || return 1
-  profile="$(printf '%s\n' "$data" | yq -p json '.profile // ""' 2>/dev/null)" || return 1
+  profile="$(chezmoi_data_profile "$data")" || return 1
   [[ -n "$profile" && "$profile" != "null" ]] || return 1
   printf '%s\n' "$profile"
 }

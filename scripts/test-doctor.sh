@@ -16,6 +16,10 @@ source "$SCRIPT_DIR/test-lib.sh"
 # cases then execute the real status.sh and fail (issue #142). Unset it once
 # here; the AT-override case re-sets it explicitly for its own invocation.
 unset AGENT_TOOLS
+# The cases give doctor a HOME of their own. chezmoi and doctor look for the
+# config in XDG_CONFIG_HOME first, so an exported one would lead them to this
+# Mac's (#764). A case about XDG_CONFIG_HOME sets it for its own command.
+unset XDG_CONFIG_HOME
 
 # The suite runs in parts on CI (#456, #694): TEST_DOCTOR_PART=N runs the
 # shared setup below and part N only; unset or empty runs every part, as
@@ -6496,6 +6500,7 @@ cat > "$hg_fakecz/chezmoi" <<'SH'
 #!/bin/sh
 case "$1" in
   --version) echo "chezmoi version v0.0.0-fake" ;;
+  data) echo '{"profile":"personal"}' ;;
   status) printf '%s\n' " D .config/git-hook-gates/hooks.gitconfig" "MD .config/git-hook-gates/hooks/pre-commit" " M .config/git-hook-gates/hooks/pre-push" "MM .npmrc" ;;
 esac
 SH
@@ -7173,6 +7178,7 @@ cat > "$na_fakebin/chezmoi" <<'SH'
 #!/bin/sh
 case "$1" in
   --version) echo "chezmoi version v0.0.0-fake" ;;
+  data) echo '{"profile":"personal"}' ;;
   status) printf '%s\n' " M .gitconfig" "MM .npmrc" ;;
   *) exit 0 ;;
 esac
@@ -9386,6 +9392,7 @@ cat > "$dr_fakecz/chezmoi" <<'SH'
 #!/bin/sh
 case "$1" in
   --version) echo "chezmoi version v0.0.0-fake" ;;
+  data) echo '{"profile":"personal"}' ;;
   status) printf '%s\n' "MM .npmrc" " M .zshrc" ;;
 esac
 SH
@@ -9433,6 +9440,7 @@ cat > "$cz_fakebin/chezmoi" <<'SH'
 #!/bin/sh
 case "$1" in
   --version) printf 'chezmoi version v0.0-fake\n' ;;
+  data) echo '{"profile":"personal"}' ;;
   status)
     [ -n "$FAKE_CHEZMOI_STATUS" ] && printf '%s\n' "$FAKE_CHEZMOI_STATUS"
     exit "${FAKE_CHEZMOI_RC:-0}" ;;
@@ -9538,6 +9546,136 @@ else
   status=1
 fi
 rm -rf "$dr_home/.config/chezmoi" "$dr_home/tmp-file"
+
+# AS) Whose Mac this is (#764): the profile this Mac's chezmoi config names,
+#     asked of a fake chezmoi, and a chezmoi that cannot get the state lock.
+#     The HOME holds a file that personal uses and doctor offers for removal
+#     on work.
+as_home="$fixture_home/as-home"
+as_fakebin="$fixture_home/as-fakebin"
+mkdir -p "$as_home" "$as_fakebin"
+printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\n' > "$as_home/.npmrc"
+# FAKE_LOCK is the subcommand that fails on the lock, FAKE_DATA the whole
+# answer of `chezmoi data`.
+cat > "$as_fakebin/chezmoi" <<'SH'
+#!/bin/sh
+echo "chezmoi: warning: config file template has changed, run chezmoi init to regenerate config file" >&2
+if [ "$1" = "$FAKE_LOCK" ]; then
+  echo "chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?" >&2
+  exit 1
+fi
+case "$1" in
+  --version) echo "chezmoi version v0.0-fake" ;;
+  data) printf '%s\n' "$FAKE_DATA"; exit "${FAKE_DATA_RC:-0}" ;;
+  status)
+    [ -z "$FAKE_STATUS_ERR" ] || { printf '%s\n' "$FAKE_STATUS_ERR" >&2; exit 1; }
+    [ -z "$FAKE_STATUS" ] || printf '%s\n' "$FAKE_STATUS" ;;
+esac
+exit 0
+SH
+chmod +x "$as_fakebin/chezmoi"
+# as_expect LABEL PROFILE [NAME=VALUE...] -- EXPECT_LINE... [! ABSENT_SUBSTRING...]
+as_expect() {
+  local label="$1" as_profile="$2" as_env=()
+  shift 2
+  while [[ "$1" != -- ]]; do
+    as_env+=("$1")
+    shift
+  done
+  doctor_expect "$label" env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
+    'FAKE_DATA={"profile":"personal"}' ${as_env[@]+"${as_env[@]}"} "$SCRIPT_DIR/doctor.sh" "$as_profile" "$@"
+}
+# as_ended — the same, for another profile or one that could not be read: the
+# report ends in the chezmoi section, with one action and nothing this home
+# holds.
+as_ended() {
+  local label="$1" as_profile="$2" as_env=() as_out as_rc=0 as_after
+  shift 2
+  while [[ "$1" != -- ]]; do
+    as_env+=("$1")
+    shift
+  done
+  shift
+  as_out="$(env -i PATH="${as_path:-$as_fakebin:$PATH}" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
+    'FAKE_DATA={"profile":"personal"}' ${as_env[@]+"${as_env[@]}"} "$SCRIPT_DIR/doctor.sh" "$as_profile" 2>&1)" || as_rc=$?
+  as_after="$(sed '1,/^\[info\] == chezmoi ==$/d; /^\[info\] == next actions /,$d' <<< "$as_out" | grep -v '^\[warn\] ' || true)"
+  if [[ "$as_rc" -eq 0 && "$as_after" == "[info] - the report ends here: every section after this one judges this home by profile $as_profile" ]] \
+    && expect_report "$as_out" "[info] == next actions (1) ==" "$@" ! "$as_home"; then
+    ok "test passed: $label"
+  else
+    printf '%s\n' "$as_out" >&2
+    fail "test failed: $label (exit $as_rc)"
+    status=1
+  fi
+}
+as_locked="another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal"
+as_step_rm="~        \$ rm -i $(shell_quote_safe "$as_home/.npmrc")"
+as_unread() { printf "[info] 1. this Mac's own profile could not be read (%s), so this home is not judged for profile work" "$1"; }
+as_expect "AS-a: this Mac's profile is an ok line" personal -- "[ok] profile personal is this Mac's (chezmoi config)" \
+  "[ok] no drift: managed files match the source state" ! "is not judged for profile" "the report ends here" "holds its state lock"
+#     AS-b) another profile is the one next action, both ways round.
+as_ended "AS-b: another profile than this Mac's ends the report" work "FAKE_STATUS=MM .npmrc" -- \
+  "[info] 1. this Mac's chezmoi config names profile personal, so this home is not judged for profile work" \
+  "        \$ $(shell_quote_safe "$SCRIPT_DIR/doctor.sh") personal"
+as_ended "AS-b: the same for personal on a Mac of work" personal 'FAKE_DATA={"profile":"work"}' "FAKE_STATUS=MM .npmrc" -- \
+  "[info] 1. this Mac's chezmoi config names profile work, so this home is not judged for profile personal" \
+  "        \$ $(shell_quote_safe "$SCRIPT_DIR/doctor.sh") work"
+#     AS-c) a config without the key is the one case that is "none": the file
+#           is offered for removal, as before.
+for as_data in '{}' '{"profile":null}'; do
+  as_expect "AS-c: a config without a profile ($as_data) is not compared" work "FAKE_DATA=$as_data" -- \
+    "[info] - profile not compared with this Mac's: chezmoi names none for this home" "$as_step_rm" \
+    ! "is not judged for profile" "the report ends here"
+done
+#     AS-d) a profile that could not be read is not "none", and ends the
+#           report too. So does an answer that names no profile, names two,
+#           or is not one object (a name with a line break or a NUL is no
+#           name, not the name without it), a name policy does not have (it
+#           is not shown), and a home where chezmoi is not on PATH and whose
+#           config is there, or may be behind a directory nobody can search.
+as_ended "AS-d: a profile chezmoi data does not give is unread" work FAKE_DATA_RC=1 -- \
+  "$(as_unread "chezmoi data failed")" "        \$ chezmoi status   # read the error, fix the config, then run doctor again"
+for as_data in '' null '[]' '"work"' '{"profile":""}' '{"profile":false}' '{"profile":["work"]}' \
+  $'{"profile":"work"}\n[]' $'{}\n[]' $'{"profile":"work"}\n{"profile":"work"}' '{"profile":"work","profile":null}' \
+  '{"profile":null,"profile":"work"}' '{"profile":"work\n"}' '{"profile":"wo\u0000rk"}' '{"profile":"wo\\rk"}'; do
+  as_ended "AS-d: an answer without a name (${as_data:-no output}) is unread" work "FAKE_DATA=$as_data" -- \
+    "$(as_unread "chezmoi data gives no name for it")" "        set profile in the chezmoi config to the name of one, then run doctor again"
+done
+for as_data in '{"profile":"null"}' '{"profile":"no-such-profile"}'; do
+  as_ended "AS-d: a name policy does not have ($as_data) is unread and not shown" work "FAKE_DATA=$as_data" -- \
+    "$(as_unread "the chezmoi config names one that .chezmoidata/profiles.yaml does not have")" ! "no-such-profile"
+done
+mkdir -p "$as_home/.config/chezmoi"
+printf 'x = 1\n' > "$as_home/.config/chezmoi/chezmoi.toml"
+as_nocz="$fixture_home/as-nocz"
+mkdir -p "$as_nocz"
+ln -s "$(command -v yq)" "$as_nocz/yq"
+as_path="$as_nocz:/usr/bin:/bin"
+as_nocz_first="$(as_unread "chezmoi not found, and this home may have a chezmoi config")"
+as_ended "AS-d: no chezmoi on PATH in a home with a config is unread" work -- "$as_nocz_first" "        put chezmoi on PATH, then run doctor again"
+if [[ "$(id -u)" != "0" ]]; then
+  chmod 600 "$as_home/.config/chezmoi"
+  as_ended "AS-d: a config directory that cannot be searched is not one without a config" work -- "$as_nocz_first"
+  chmod 700 "$as_home/.config/chezmoi"
+fi
+as_path=""
+#     AS-e) the lock, in a home with a config: status fails on it and data
+#           answers, as chezmoi does. One action, no config error. An error
+#           that quotes chezmoi's line, in a line or as a line of its own
+#           with more after it, is a config error and is not shown.
+as_expect "AS-e: a lock is an action of its own, never a config error" personal FAKE_LOCK=status -- \
+  "[ok] profile personal is this Mac's (chezmoi config)" "[warn] $as_locked" "        answer or stop that chezmoi, then run doctor again" \
+  "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:"
+as_ended "AS-e: chezmoi data that meets the lock is the lock's action alone" work FAKE_LOCK=data -- "[info] 1. $as_locked"
+as_lock_line="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
+for as_err in "chezmoi: template: x: $as_lock_line" "$as_lock_line"$'\nand more' "chezmoi: template: x"$'\n'"$as_lock_line now"; do
+  as_expect "AS-e: an error that quotes the lock's line is not the lock (${as_err//$'\n'/ | })" personal "FAKE_STATUS_ERR=$as_err" -- \
+    "~[warn] chezmoi status failed although this home has a chezmoi config" ! "state lock" "no drift:"
+done
+rm -rf "$as_home/.config/chezmoi"
+doctor_expect "AS-f: a home without chezmoi and its config is judged" env -i PATH="$as_nocz:/usr/bin:/bin" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
+  "$SCRIPT_DIR/doctor.sh" work -- "[warn] chezmoi not found" "$as_step_rm" ! "is not judged for profile" "the report ends here"
+rm -rf "$as_home" "$as_fakebin" "$as_nocz"
 
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
@@ -9671,6 +9809,7 @@ SH
 cat > "$ds_bin/chezmoi" <<SH
 #!/bin/sh
 if [ "\$1" = --version ]; then printf '%s\n' "chezmoi version v2${ds_bel}x"; exit 0; fi
+if [ "\$1" = data ]; then echo '{"profile":"personal"}'; exit 0; fi
 exit 1
 SH
 cat > "$ds_bin/corepack" <<SH

@@ -261,7 +261,7 @@ PATH="$bash32:$PATH" ./scripts/test-doctor.sh   # 他の test も同じ形で回
 
 ```sh
 ./scripts/preflight.sh work
-./scripts/doctor.sh work
+d="$(mktemp -d)" && HOME="$d" XDG_CONFIG_HOME="$d/.config" ./scripts/doctor.sh work   # 空の home で全 section を走らせる。別の profile の home では、chezmoi の section で終わる
 ```
 
 Git config source(`dot_gitconfig`)を変更した場合:

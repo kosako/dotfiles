@@ -75,7 +75,84 @@ profile_capabilities "$profile" | while IFS= read -r capability; do
   item "$capability=$(capability_value "$profile" "$capability")"
 done
 
+# chezmoi_ask ARG... — run `chezmoi ARG...` once (#764). chezmoi_out is its
+# stdout, chezmoi_rc its exit status, or "locked" when it failed because
+# another chezmoi holds the state lock (an apply keeps it while it waits for
+# an answer; chezmoi itself gives up after a second). That error is the last
+# line of stderr, whole: another error can quote it. The text can hold what
+# the config holds, so it is compared here and never shown.
+chezmoi_lock_error="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
+chezmoi_out=""
+chezmoi_rc=0
+chezmoi_ask() {
+  local raw nl=$'\n'
+  raw="$({
+    rc=0
+    err="$(chezmoi "$@" 2>&1 >&3)" || rc=$?
+    [[ "$rc" -eq 0 || "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || rc=locked
+    printf '\n%s' "$rc"
+  } 3>&1)"
+  chezmoi_rc="${raw##*"$nl"}"
+  chezmoi_out="${raw%"$nl"*}"
+  chezmoi_out="${chezmoi_out%"$nl"}"
+  if [[ "$chezmoi_rc" == locked ]]; then
+    action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
+      "answer or stop that chezmoi, then run doctor again"
+  fi
+  [[ "$chezmoi_rc" == 0 ]]
+}
+
+# chezmoi_config_absent — whether this home is sure to have no chezmoi config
+# file: one that a directory this user cannot search may hide is not absent.
+chezmoi_config_absent() {
+  local dir="$HOME/.config/chezmoi" ext
+  [[ "${XDG_CONFIG_HOME:-}" == /* ]] && dir="$XDG_CONFIG_HOME/chezmoi"
+  for ext in toml yaml yml json jsonc; do
+    [[ ! -e "$dir/chezmoi.$ext" && ! -L "$dir/chezmoi.$ext" ]] || return 1
+    absence_confirmed "$dir/chezmoi.$ext" || return 1
+  done
+}
+
+# report_runtime_profile — whether PROFILE is this Mac's own. Non-zero when it
+# is another or could not be read: every section after this one judges the
+# files of this home by PROFILE, so it would call what the Mac uses left over
+# and name steps that take it away. A home whose chezmoi config names no
+# profile has nothing to compare with. A name that policy does not have is
+# not shown.
+profile_unread() {
+  action "this Mac's own profile could not be read ($1), so this home is not judged for profile $profile" "$2"
+  return 1
+}
+report_runtime_profile() {
+  local runtime
+  if ! command -v chezmoi >/dev/null 2>&1; then
+    chezmoi_config_absent \
+      || profile_unread "chezmoi not found, and this home may have a chezmoi config" "put chezmoi on PATH, then run doctor again"
+  elif ! chezmoi_ask data --format=json; then
+    # A lock has its own action (chezmoi_ask).
+    [[ "$chezmoi_rc" != locked ]] || return 1
+    profile_unread "chezmoi data failed" "\$ chezmoi status   # read the error, fix the config, then run doctor again"
+  elif ! runtime="$(chezmoi_data_profile "$chezmoi_out")"; then
+    profile_unread "chezmoi data gives no name for it" "set profile in the chezmoi config to the name of one, then run doctor again"
+  elif [[ -z "$runtime" ]]; then
+    item "profile not compared with this Mac's: chezmoi names none for this home"
+  elif [[ "$runtime" == "$profile" ]]; then
+    ok "profile $profile is this Mac's (chezmoi config)"
+  elif ! profile_exists "$runtime"; then
+    profile_unread "the chezmoi config names one that .chezmoidata/profiles.yaml does not have" "set profile in the chezmoi config to the name of one, then run doctor again"
+  else
+    action "this Mac's chezmoi config names profile $runtime, so this home is not judged for profile $profile" \
+      "\$ $(shell_quote_safe "$DOTFILES_ROOT/scripts/doctor.sh") $(shell_quote_safe "$runtime")"
+    return 1
+  fi
+}
+
 section "chezmoi"
+if ! report_runtime_profile; then
+  item "the report ends here: every section after this one judges this home by profile $profile"
+  report_actions
+  exit 0
+fi
 if command -v chezmoi >/dev/null 2>&1; then
   ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
 else
@@ -1648,25 +1725,23 @@ fi
 section "managed drift (report-only)"
 if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found; skipping drift check"
-elif ! drift_status="$(chezmoi status 2>/dev/null)"; then
+elif ! chezmoi_ask status; then
   # Without a chezmoi config file this home is simply not initialized (test
   # fixtures, pre-bootstrap). With one, the failure is a config / template
   # error (a profile typo, a broken template) that also breaks apply, so it
   # must not read as a neutral skip (#309). The error text is not echoed:
   # the command step shows it.
-  chezmoi_config_dir="$HOME/.config/chezmoi"
-  [[ "${XDG_CONFIG_HOME:-}" == /* ]] && chezmoi_config_dir="$XDG_CONFIG_HOME/chezmoi"
-  chezmoi_config_found=0
-  for chezmoi_config_ext in toml yaml yml json jsonc; do
-    [[ -f "$chezmoi_config_dir/chezmoi.$chezmoi_config_ext" ]] && chezmoi_config_found=1
-  done
+  chezmoi_config_found=1
+  if chezmoi_config_absent; then chezmoi_config_found=0; fi
   # chezmoi also writes each modify script (~/.claude/settings.json) to its
   # scriptTempDir, TMPDIR by default (/tmp when unset or empty, as Go's
   # os.TempDir), before running it: where TMPDIR is not a writable
   # directory, status fails with a correct config too, so the action names
   # it (#446). Only the mode bits are tested; nothing is written.
   chezmoi_tmp_dir="${TMPDIR:-/tmp}"
-  if [[ "$chezmoi_config_found" -eq 1 ]] \
+  if [[ "$chezmoi_rc" == locked ]]; then
+    item "drift not checked: another chezmoi holds the state lock"
+  elif [[ "$chezmoi_config_found" -eq 1 ]] \
     && ! [[ -d "$chezmoi_tmp_dir" && -w "$chezmoi_tmp_dir" && -x "$chezmoi_tmp_dir" ]]; then
     action "chezmoi status failed although this home has a chezmoi config, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
       "\$ chezmoi status   # if the error names a file under TMPDIR, point TMPDIR (or scriptTempDir) at a writable directory; otherwise fix the config or the template"
@@ -1700,7 +1775,7 @@ else
     # first space would keep the second column (Codex review, PR #228).
     action "drift: $line (inspect with: chezmoi diff)" \
       "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target, or absorb the live key into the template (docs/claude-settings.md)"
-  done <<< "$drift_status"
+  done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
     warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
   fi
