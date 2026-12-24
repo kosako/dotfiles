@@ -271,6 +271,14 @@ secret ではないが repo にはコミットしない)。
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.private-backup.plist` を実行する(読むとすぐ 1 回起動する)。
 
 - 今すぐ 1 回起動する: `launchctl kickstart gui/$(id -u)/local.dotfiles.private-backup`(7 日と 1 日 1 回の判定はそのまま)。
+- plist を変えて apply したら、launchd に読み直させる。読むとすぐ 1 回起動する。飛ばすと、次の login まで前の時刻で動く
+  (doctor が action で知らせる。#765)。
+
+  ```sh
+  launchctl bootout gui/$(id -u)/local.dotfiles.private-backup
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.private-backup.plist
+  ```
+
 - 止める: 置き場の file を消す。
 - 完全に外す: `launchctl bootout gui/$(id -u)/local.dotfiles.private-backup` の後、profile から module を外し、plist を消す。
 - 新しい machine に restore した後は、置き場の file を書き直す(backup の対象に入れていない)。

@@ -486,6 +486,79 @@ utc_time_age() {
   fi
 }
 
+# launchd_plist_definition PLIST and launchd_loaded_definition (launchctl
+# print's output on stdin) — the parts of a job's definition that both a
+# plist and `launchctl print` show, in one form, so the two can be compared
+# (#765): a line per argument (`argument N X`), `PATH X`, `interval SECONDS`
+# and `at KEY=N` for each key of the calendar time, sorted. Nothing is
+# printed for a plist that cannot be read, without arguments, or with a list
+# of calendar times (not read here), nor for an answer without arguments.
+# KeepAlive, RunAtLoad and the timeouts are not compared: launchctl shows
+# them in words of its own, or cut to a limit of its own.
+launchd_plist_definition() {
+  local json out
+  json="$(plutil -convert json -o - "$1" 2>/dev/null)" || return 0
+  out="$(yq -p=json -o=tsv '(.ProgramArguments | to_entries | .[] | "argument " + (.key | tostring) + " " + .value),
+    (.EnvironmentVariables.PATH | select(. != null) | "PATH " + .),
+    (.StartInterval | select(. != null) | "interval " + tostring),
+    (.StartCalendarInterval | select(. != null) | to_entries | .[] | "at " + .key + "=" + (.value | tostring))' \
+    <<< "$json" 2>/dev/null)" || return 0
+  case $'\n'"$out" in
+    *$'\nat '[0-9]*) return 0 ;;
+    *$'\nargument 0 '*) LC_ALL=C sort <<< "$out" ;;
+  esac
+}
+launchd_loaded_definition() {
+  local line block="" out="" n=0
+  while IFS= read -r line; do
+    case "$line" in
+      $'\targuments = {') block=arguments ;;
+      $'\tenvironment = {') block=environment ;;
+      $'\tevent triggers = {') block=triggers ;;
+      $'\t}') block="" ;;
+      $'\trun interval = '*' seconds')
+        line="${line#$'\trun interval = '}"
+        out+="interval ${line% seconds}"$'\n'
+        ;;
+      $'\t\t'*)
+        case "$block" in
+          arguments)
+            out+="argument $n ${line#$'\t\t'}"$'\n'
+            n=$((n + 1))
+            ;;
+          environment) [[ "$line" != $'\t\tPATH => '* ]] || out+="PATH ${line#$'\t\tPATH => '}"$'\n' ;;
+          triggers)
+            if [[ "$line" =~ ^$'\t'+\"([A-Za-z]+)\"\ =\>\ ([0-9]+)$ ]]; then
+              out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  done
+  [[ "$n" -gt 0 ]] || return 0
+  printf '%s' "$out" | LC_ALL=C sort
+}
+
+# launchd_definition_state INSTALLED LOADED — compares the two forms above:
+# `same`, `differs WHAT` (the kinds of line that are not the same),
+# `no-installed` or `no-loaded` (nothing to compare).
+launchd_definition_state() {
+  local kind what=""
+  if [[ -z "$1" ]]; then
+    printf 'no-installed\n'
+  elif [[ -z "$2" ]]; then
+    printf 'no-loaded\n'
+  elif [[ "$1" == "$2" ]]; then
+    printf 'same\n'
+  else
+    for kind in argument PATH interval at; do
+      [[ "$(grep "^$kind " <<< "$1" || true)" == "$(grep "^$kind " <<< "$2" || true)" ]] || what="$what, $kind"
+    done
+    printf 'differs %s\n' "${what#, }"
+  fi
+}
+
 # launchd_job_answer RC — what `launchctl print gui/<uid>/<label>` said about
 # a job (#765), from its exit status RC (empty: no answer in time) and its
 # output on stdin. Prints three lines, none of them empty: the kind, the

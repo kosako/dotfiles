@@ -1290,12 +1290,36 @@ bounded_probe() {
   exec 3<&-
 }
 
+# report_launchd_definition NAME LABEL PLIST — whether the job LABEL, whose
+# `launchctl print` output is in probe_lines, was loaded from what PLIST says
+# now (#765): launchd keeps the definition it read, so a plist changed since
+# then has no effect until a person loads it again.
+report_launchd_definition() {
+  local name="$1" label="$2" plist="$3" domain state
+  if ! command -v plutil >/dev/null 2>&1; then
+    item "$name: the loaded definition is not compared with the plist: plutil not on PATH (not macOS?)"
+    return 0
+  fi
+  domain="gui/$(id -u)"
+  state="$(launchd_definition_state "$(launchd_plist_definition "$plist")" "$(launchd_loaded_definition <<< "$probe_lines")")"
+  case "$state" in
+    same) ok "$name: the loaded definition is the plist's (program, PATH, times)" ;;
+    "differs "*)
+      action "$name: launchd runs $label by an older definition than $plist (not the same: ${state#differs }); it reads the plist again when the job is loaded again, or at the next login" \
+        "\$ launchctl bootout $domain/$label   # stops a run in progress" \
+        "\$ launchctl bootstrap $domain $(shell_quote_safe "$plist")"
+      ;;
+    no-installed) warn "$name: the loaded definition is not compared with the plist: $plist could not be read" ;;
+    *) warn "$name: the loaded definition is not compared with the plist: launchctl print showed no arguments" ;;
+  esac
+}
+
 # launchd_job_loaded NAME LABEL PLIST — asks `launchctl print` about the
 # managed job LABEL of this login session and reports every answer that does
 # not say it is loaded, under NAME (#765). Returns 0 only when it is loaded,
 # with launchd_job_state and launchd_job_end set for the caller, which knows
 # what they mean for its job: one that always runs, or one that runs now and
-# then. It starts and stops nothing.
+# then. A loaded job is compared with PLIST too. It starts and stops nothing.
 launchd_job_state=""
 launchd_job_end=""
 launchd_job_loaded() {
@@ -1311,7 +1335,10 @@ launchd_job_loaded() {
   launchd_job_state="$(display_safe "$launchd_job_state")"
   launchd_job_end="$(display_safe "$launchd_job_end")"
   case "$kind" in
-    loaded) return 0 ;;
+    loaded)
+      report_launchd_definition "$name" "$label" "$plist"
+      return 0
+      ;;
     not-loaded)
       item "$name job not loaded: launchd loads it at the next login unless a person disabled it (launchctl disable); to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$plist")"
       ;;

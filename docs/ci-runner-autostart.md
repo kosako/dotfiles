@@ -117,7 +117,8 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
   launchctl kickstart -k gui/$(id -u)/local.dotfiles.ci-runner
   ```
 
-- plist を変えたら(PR の merge と apply の後)、launchd に読み直させる。
+- plist を変えたら(PR の merge と apply の後)、launchd に読み直させる。走っている CI の job は止まるので、合間に行う。
+  飛ばしたときは、doctor が action で知らせる(#765)。
 
   ```sh
   launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner

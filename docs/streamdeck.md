@@ -244,4 +244,5 @@ Stream Deck MK.2(USB の vendor 4057、product 165)は、使っている途中�
 - 入れ方(個人の Mac): `chezmoi apply` で plist と wrapper を置き、`./scripts/streamdeck-heal-build.sh` で道具を組み立てる。
   launchd は次の login から読む。すぐ動かすなら `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist`。
   止めるなら `launchctl bootout gui/$(id -u)/local.dotfiles.streamdeck-heal`(この login の間だけ。道具を消せば次の login の後も
-  何もしない)。
+  何もしない)。plist を変えて apply したら、この bootout と bootstrap を続けて行い、読み直させる(飛ばすと次の login まで前の
+  間隔で動く。doctor が action で知らせる。#765)。

@@ -113,4 +113,59 @@ check_state "exit 113 is not loaded" "not-loaded|-|-" job_answer 113 "state = ru
 check_state "another failure is not not-loaded" "failed|-|-" job_answer 5 "state = running"
 check_state "no answer in time" "no-answer|-|-" job_answer "" "state = running"
 
+section "unit: the definition launchd loaded, against the plist (#765)"
+# job_print ARGUMENT PATH INTERVAL HOUR — launchctl print's lines of a job
+# with that definition ("" leaves the line out), among lines that must not be
+# read: another environment, a nested block, the coalitions.
+job_print() {
+  printf 'gui/501/local.x = {\n\tpath = /x.plist\n\tstate = running\n\n\tprogram = /bin/sh\n'
+  printf '\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\t%s\n\t}\n\n' "$1"
+  printf '\tdefault environment = {\n\t\tPATH => /default\n\t}\n\n\tenvironment = {\n\t\tOSLogRateLimit => 64\n\t\tPATH => %s\n\t}\n' "$2"
+  [[ -z "$4" ]] || printf '\tevent triggers = {\n\t\tlocal.x.1 => {\n\t\t\tkeepalive = 0\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => %s\n\t\t\t}\n\t\t}\n\t}\n' "$4"
+  [[ -z "$3" ]] || printf '\trun interval = %s seconds\n' "$3"
+  printf '\tresource coalition = {\n\t\tID = 1\n\t}\n}\n'
+}
+loaded_form() { job_print "$@" | launchd_loaded_definition | paste -s -d '|' -; }
+check_state "arguments in order, PATH and interval" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|interval 30" loaded_form "exec x" /bin 30 ""
+check_state "the calendar time, sorted" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|at Hour=12|at Minute=0" loaded_form "exec x" /bin "" 12
+no_arguments() { printf 'gui/501/local.x = {\n\tstate = running\n\trun interval = 30 seconds\n}\n' | launchd_loaded_definition; }
+check_state "an answer without arguments has no definition" "" no_arguments
+# definition_of A B C D E F G H — job_print's four for the installed one, and
+# the four for the loaded one.
+definition_of() { launchd_definition_state "$(job_print "$1" "$2" "$3" "$4" | launchd_loaded_definition)" "$(job_print "$5" "$6" "$7" "$8" | launchd_loaded_definition)"; }
+check_state "the same definition" same definition_of x /bin 30 "" x /bin 30 ""
+check_state "another interval" "differs interval" definition_of x /bin 30 "" x /bin 60 ""
+check_state "an interval that became a calendar time" "differs interval, at" definition_of x /bin "" 12 x /bin 30 ""
+check_state "another program and PATH" "differs argument, PATH" definition_of x /bin "" 12 y /usr/bin "" 12
+check_state "no installed definition is not a difference" no-installed launchd_definition_state "" "argument 0 x"
+check_state "no loaded definition is not a difference" no-loaded launchd_definition_state "argument 0 x" ""
+# The three plists, read by plutil (macOS only), against what launchctl
+# print showed for each of them loaded (2026-12-24, macOS 26.7).
+if command -v plutil >/dev/null 2>&1; then
+  brew_path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
+  plist_state() {
+    launchd_definition_state "$(launchd_plist_definition "$DOTFILES_ROOT/private_Library/private_LaunchAgents/local.dotfiles.$1.plist")" \
+      "$(job_print "exec \"\$HOME/.config/dotfiles/$2\"" "$3" "$4" "$5" | launchd_loaded_definition)"
+  }
+  check_state "ci-runner's plist" same plist_state ci-runner ci-runner-autostart "$brew_path" "" ""
+  check_state "private-backup's plist" same plist_state private-backup private-backup-auto "$brew_path" "" 12
+  check_state "streamdeck-heal's plist" same plist_state streamdeck-heal streamdeck-heal /usr/bin:/bin:/usr/sbin:/sbin 30 ""
+  check_state "a file that is no plist has no definition" "" launchd_plist_definition "$DOTFILES_ROOT/README.md"
+  # plist_of KEYS — the definition of a plist with KEYS as its content.
+  plist_of() {
+    local file
+    file="$(mktemp "${TMPDIR:-/tmp}/doctor-states.XXXXXX")" || return 1
+    printf '<plist version="1.0"><dict>%s</dict></plist>\n' "$1" > "$file"
+    launchd_plist_definition "$file" | paste -s -d '|' -
+    rm -f "$file"
+  }
+  one_argument='<key>ProgramArguments</key><array><string>/bin/sh</string></array>'
+  a_time='<dict><key>Hour</key><integer>1</integer></dict>'
+  check_state "one calendar time is read" "argument 0 /bin/sh|at Hour=1" plist_of "$one_argument<key>StartCalendarInterval</key>$a_time"
+  check_state "a list of calendar times is not read, never a difference" "" plist_of "$one_argument<key>StartCalendarInterval</key><array>$a_time$a_time</array>"
+  check_state "a plist without arguments has no definition" "" plist_of "<key>StartInterval</key><integer>30</integer>"
+else
+  ok "test skipped: reading a plist needs plutil (macOS)"
+fi
+
 exit "$status"

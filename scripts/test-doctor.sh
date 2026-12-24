@@ -84,6 +84,37 @@ steps_consecutive() {
   grep -F -x -A1 -- "$first" <<< "$out" | grep -Fxq -- "$second"
 }
 
+# launchd_print LABEL PLIST STATE LAST — what `launchctl print` shows of the
+# managed job LABEL loaded from the plist of this repo (its shape measured on
+# 2026-12-24): LAST is the line about its last run. The nested state line
+# must not be read.
+launchd_print() {
+  local path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin wrapper="${1#local.dotfiles.}" times=""
+  case "$1" in
+    *.ci-runner) wrapper=ci-runner-autostart ;;
+    *.private-backup)
+      wrapper=private-backup-auto
+      times=$'\tevent triggers = {\n\t\t'"$1"$'.1 => {\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => 12\n\t\t\t}\n\t\t}\n\t}\n'
+      ;;
+    *.streamdeck-heal)
+      path=/usr/bin:/bin:/usr/sbin:/sbin
+      times=$'\trun interval = 30 seconds\n'
+      ;;
+  esac
+  printf 'gui/%s/%s = {\n\tactive count = 1\n\tpath = %s\n\tstate = %s\n\n\tprogram = /bin/sh\n' "$(id -u)" "$1" "$2" "$3"
+  printf '\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\texec "$HOME/.config/dotfiles/%s"\n\t}\n\tenvironment = {\n\t\tPATH => %s\n\t}\n' "$wrapper" "$path"
+  printf '\tendpoints = {\n\t\tstate = active\n\t}\n\t%s\n%s}\n' "$4" "$times"
+}
+# launchd_definition_line NAME — the line for a job loaded from its plist:
+# the plist is read with plutil, which only macOS has.
+launchd_definition_line() {
+  if command -v plutil >/dev/null 2>&1; then
+    printf "[ok] %s: the loaded definition is the plist's (program, PATH, times)" "$1"
+  else
+    printf '[info] - %s: the loaded definition is not compared with the plist: plutil not on PATH (not macOS?)' "$1"
+  fi
+}
+
 # leftover_plist_actions_ok OUTPUT REASON BOOTOUT RM — OUTPUT (a run with
 # --actions-only) lists REASON as one next action, its BOOTOUT step right
 # after it and its RM step right after that, and the plist's removal (a line
@@ -2706,11 +2737,9 @@ esac
 exit 97
 SH
 chmod +x "$ca_fakebin/launchctl"
-# ca_print STATE LAST — launchctl print's top-level lines (one tab) around
-# a nested block whose deeper state lines must not be read.
+# ca_print STATE LAST — what launchctl print shows, with the last exit code.
 ca_print() {
-  printf '%s = {\n\tactive count = 1\n\tpath = %s\n\tstate = %s\n\n\tprogram = /bin/sh\n\tendpoints = {\n\t\tstate = active\n\t}\n\tlast exit code = %s\n}\n' \
-    "$ca_domain/$ca_label" "$ca_plist" "$1" "$2"
+  launchd_print "$ca_label" "$ca_plist" "$1" "last exit code = $2"
 }
 # ca_healthy — both managed files, the runner and its config in place, and
 # the job loaded and running. The call log starts empty.
@@ -2748,6 +2777,7 @@ ca_calls_are() {
 ca_healthy
 ca_expect "healthy -> ok for both files, the runner, its config and the running job" -- \
   "$ca_plist_ok" "$ca_wrapper_ok" "$ca_runner_ok" "$ca_config_ok" "$ca_running" \
+  "$(launchd_definition_line "CI runner autostart")" \
   ! "CI runner autostart job not checked" "not loaded" "loaded but" "CI runner autostart: how the run"
 if ca_calls_are "$ca_print_call"; then
   ok "test passed: CI runner autostart check runs only the one launchctl print"
@@ -2933,7 +2963,7 @@ sdh_ready() {
   cp "$DOTFILES_ROOT/private_dot_config/dotfiles/executable_streamdeck-heal" "$sdh_wrapper"
   chmod 755 "$sdh_wrapper"
   rm -rf "${sdh_sd:?}"
-  printf '%s = {\n\tstate = %s\n\tprogram = /bin/sh\n\tlast exit code = %s\n}\n' "$sdh_domain/$sdh_label" "$1" "$2" > "$sdh_state/print-out"
+  launchd_print "$sdh_label" "$sdh_plist" "$1" "last exit code = $2" > "$sdh_state/print-out"
   printf '0' > "$sdh_state/print-rc"
   : > "$sdh_state/calls"
 }
@@ -2949,6 +2979,7 @@ sdh_expect "job loaded, last exit 0 -> ok, and nothing re-enumerated yet" -- \
   "[ok] Stream Deck heal: managed $sdh_plist present" \
   "[ok] Stream Deck heal: managed wrapper $sdh_wrapper present and executable" \
   "[ok] Stream Deck heal: job $sdh_label is loaded (not running, last run: exit 0)" \
+  "$(launchd_definition_line "Stream Deck heal")" \
   "[info] - Stream Deck heal: nothing re-enumerated yet (no $sdh_sd/streamdeck-heal.log)" \
   ! "Stream Deck heal stopped" "Stream Deck heal job not"
 if [[ "$(cat "$sdh_state/calls")" == "$sdh_print_call" ]]; then
@@ -2957,6 +2988,24 @@ else
   cat "$sdh_state/calls" >&2
   fail "test failed: Stream Deck heal must run exactly launchctl print $sdh_domain/$sdh_label"
   status=1
+fi
+# The plist changed after launchd read it (#765): the job runs on by the
+# older definition -> action with bootout, then bootstrap. An answer without
+# the arguments is not compared. (Without plutil neither is.)
+if command -v plutil >/dev/null 2>&1; then
+  sdh_ready "not running" 0
+  sed -i.bak 's/run interval = 30/run interval = 86400/' "$sdh_state/print-out"
+  sdh_expect "an older definition loaded -> action naming bootout and bootstrap" -- \
+    "[warn] Stream Deck heal: launchd runs $sdh_label by an older definition than $sdh_plist (not the same: interval); it reads the plist again when the job is loaded again, or at the next login" \
+    "        \$ launchctl bootout $sdh_domain/$sdh_label   # stops a run in progress" \
+    "        \$ launchctl bootstrap $sdh_domain $(shell_quote_safe "$sdh_plist")" \
+    ! "definition is the plist's"
+  sed -i.bak '/arguments = {/d' "$sdh_state/print-out"
+  sdh_expect "an answer without the arguments -> the definition not compared" -- \
+    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: launchctl print showed no arguments" \
+    ! "older definition" "definition is the plist's"
+else
+  ok "test skipped: comparing the loaded definition needs plutil (macOS)"
 fi
 sdh_ready "not running" 0
 printf '113' > "$sdh_state/print-rc"
@@ -3126,8 +3175,7 @@ pa_healthy() {
   chmod 755 "$pa_wrapper"
   printf '%s\n' "$pa_dest" > "$pa_dest_file"
   pa_write_record complete 0 "$pa_archive" 2 3
-  printf '%s = {\n\tactive count = 0\n\tpath = %s\n\tstate = not running\n\n\tprogram = /bin/sh\n\tendpoints = {\n\t\tstate = active\n\t}\n\tlast exit code = 0\n}\n' \
-    "$pa_domain/$pa_label" "$pa_plist" > "$pa_state/print-out"
+  launchd_print "$pa_label" "$pa_plist" "not running" "last exit code = 0" > "$pa_state/print-out"
   printf '0' > "$pa_state/print-rc"
   : > "$pa_state/calls"
 }
@@ -3150,7 +3198,7 @@ pa_healthy
 pa_expect "healthy -> ok for both files, the destination file, the last run, the last complete backup and the loaded job" -- \
   "$pa_plist_ok" "$pa_wrapper_ok" "$pa_dest_ok" "$(pa_run_ok_line)" \
   "[ok] private-backup auto: last complete automatic backup $pa_complete_at (2 days ago)" \
-  "$pa_count" "$pa_loaded" \
+  "$pa_count" "$pa_loaded" "$(launchd_definition_line "private-backup auto")" \
   ! "$pa_dest" "private-backup auto job not checked" "private-backup auto: not configured"
 if [[ "$(cat "$pa_state/calls")" == "launchctl print $pa_domain/$pa_label" ]]; then
   ok "test passed: private-backup auto check runs only the one launchctl print"
@@ -3308,7 +3356,12 @@ pa_expect "failed run that the record tells of -> the record's warn, the job an 
   ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
 for pa_result in incomplete unknown; do
   pa_write_record "$pa_result" 0 "$pa_archive" 2 3
-  pa_expect "exit 1 beside a record that says $pa_result -> the job an item" -- \
+  case "$pa_result" in
+    incomplete) pa_said="was INCOMPLETE" ;;
+    unknown) pa_said="could not be confirmed" ;;
+  esac
+  pa_expect "exit 1 beside a record that says $pa_result -> the record's warn, the job an item" -- \
+    "~[warn] private-backup auto: last run $pa_attempt_at $pa_said" \
     "[info] - private-backup auto: job $pa_label is loaded (not running, last run: exit 1; the record above tells of a failure)" \
     ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
 done
