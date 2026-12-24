@@ -193,7 +193,7 @@ private-backup.sh restore --in PATH (--identity PATH | --identity-command CMD) \
 8. agent-tools を配備したら、もう一度 `chezmoi apply` する。Git の hook gate は、agent-tools が配備されているときだけ
    配線される([git-hook-gates](git-hook-gates.md))。
 9. `./scripts/doctor.sh` を走らせ、next actions に加えて、各節の `[warn]` と `[info]` も読む。入れていない package、作っていない
-   VM、登録されていない常駐の job は、next actions に載らないことがある。
+   VM、登録されていない常駐の job は、next actions に手順が載らず、件数だけのことがある。
 
 ```sh
 # identity をディスクに置かず op 経由で age に渡す(op:// は placeholder。実 vault/item 名は repo に書かない)

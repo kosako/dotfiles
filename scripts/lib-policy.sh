@@ -180,11 +180,24 @@ item() {
   report_write 1 "[info] - $__report_line"
 }
 
+# Warnings no next action answers (#763): warn counts every one, muted or
+# not; action and warn_listed take back the ones whose steps are in the
+# list. A warn inside $(...) or a pipeline is counted in that subshell only.
+POLICY_WARNINGS_UNLISTED=0
+
 warn() {
+  POLICY_WARNINGS_UNLISTED=$((POLICY_WARNINGS_UNLISTED + 1))
   [[ "${POLICY_REPORT_QUIET:-0}" == 1 ]] && return 0
   local __report_line
   display_safe_into __report_line "$*"
   report_write 2 "[warn] $__report_line"
+}
+
+# warn_listed REASON — a warning whose steps an action registered elsewhere
+# already gives.
+warn_listed() {
+  warn "$@"
+  POLICY_WARNINGS_UNLISTED=$((POLICY_WARNINGS_UNLISTED - 1))
 }
 
 fail() {
@@ -313,10 +326,12 @@ ACTION_REASONS=()
 ACTION_STEPS=()
 
 # action REASON STEP...
+# action_first REASON STEP... — the same, ahead of every action so far: for
+# what must be done before the chezmoi apply that other actions name.
 action() {
   local reason="$1" step steps=""
   shift
-  warn "$reason"
+  warn_listed "$reason"
   for step in "$@"; do
     if [[ -n "$steps" ]]; then
       steps+=$'\n'
@@ -327,13 +342,26 @@ action() {
   ACTION_STEPS+=("$steps")
 }
 
+action_first() {
+  local -a reasons steps
+  reasons=(${ACTION_REASONS[@]+"${ACTION_REASONS[@]}"})
+  steps=(${ACTION_STEPS[@]+"${ACTION_STEPS[@]}"})
+  ACTION_REASONS=()
+  ACTION_STEPS=()
+  action "$@"
+  ACTION_REASONS+=(${reasons[@]+"${reasons[@]}"})
+  ACTION_STEPS+=(${steps[@]+"${steps[@]}"})
+}
+
 # report_actions — print the numbered summary of everything `action`
-# recorded (always printed, even under POLICY_REPORT_QUIET).
+# recorded (always printed, even under POLICY_REPORT_QUIET), then how many
+# warnings it leaves out: "none" is only said when there are none of those
+# either (#763).
 report_actions() {
   local total i step line
   total="${#ACTION_REASONS[@]}"
   report_write 1 "[info] == next actions ($total) =="
-  if [[ "$total" -eq 0 ]]; then
+  if [[ "$total" -eq 0 && "$POLICY_WARNINGS_UNLISTED" -eq 0 ]]; then
     report_write 1 "[ok] next actions: none"
     return 0
   fi
@@ -346,6 +374,9 @@ report_actions() {
       report_write 1 "        $line"
     done <<< "${ACTION_STEPS[$i]}"
   done
+  if [[ "$POLICY_WARNINGS_UNLISTED" -gt 0 ]]; then
+    report_write 1 "[warn] warnings with no step in this list: $POLICY_WARNINGS_UNLISTED (their [warn] lines are in the report without --actions-only)"
+  fi
 }
 
 # The policy parsers below require mikefarah/yq v4. Fail closed and
@@ -2271,7 +2302,9 @@ installed_inventory() {
     npm_global)
       inventory="$(npm ls -g --depth=0 --json 2>/dev/null)" || {
         query_status=$?
-        warn "npm global inventory query failed (exit $query_status); run 'npm ls -g --depth=0' manually to inspect dependency-tree problems"
+        # A detail of the warning each caller gives for a failed inventory. Not
+        # a warn: this runs in the caller's $(...), past its count (#763).
+        item "npm global inventory query failed (exit $query_status); run 'npm ls -g --depth=0' manually to inspect dependency-tree problems" >&2
         return 1
       }
       [[ -n "$inventory" ]] || return 1
