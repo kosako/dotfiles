@@ -16,6 +16,10 @@ source "$SCRIPT_DIR/test-lib.sh"
 # cases then execute the real status.sh and fail (issue #142). Unset it once
 # here; the AT-override case re-sets it explicitly for its own invocation.
 unset AGENT_TOOLS
+# The cases give doctor a HOME of their own. chezmoi and doctor look for the
+# config in XDG_CONFIG_HOME first, so an exported one would lead them to this
+# Mac's (#764). A case about XDG_CONFIG_HOME sets it for its own command.
+unset XDG_CONFIG_HOME
 
 # The suite runs in parts on CI (#456, #694): TEST_DOCTOR_PART=N runs the
 # shared setup below and part N only; unset or empty runs every part, as

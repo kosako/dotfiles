@@ -120,7 +120,7 @@ for payload in $'{"profile":"personal"}\n[]' $'[]\n{"profile":"personal"}' $'{"p
   '{"profile":["personal"]}' '{"profile":"personal\n"}' '{"profile":"personal\u0000"}' '{"profile":"\n"}' '{"profile":"a\nb"}' '{"profile":"a\\nb"}' \
   '{"profile":"null"}'; do
   fake_chezmoi "$payload" 0
-  if with_fixture require_secrets_access || { [[ "$payload" != *'"null"'* ]] && with_fixture resolve_runtime_profile; }; then
+  if with_fixture require_secrets_access || with_fixture resolve_runtime_profile; then
     miss "gate must refuse an answer that is not one object with a name: $payload"
   else
     pass "gate refuses an answer that is not one object with a name: ${payload//$'\n'/ }"
