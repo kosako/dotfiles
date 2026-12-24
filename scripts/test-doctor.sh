@@ -77,9 +77,8 @@ SH
 
 # steps_consecutive OUTPUT FIRST SECOND — SECOND is on the line right after
 # some line equal to FIRST. Next-actions steps are the contract under test
-# in several places (identity reset #241, global gitignore #248), and more
-# than one action may start with the same `mkdir -p ~/.config` step, so the
-# pair is searched rather than the first FIRST match.
+# in several places, and more than one action may start with the same step,
+# so the pair is searched rather than the first FIRST match.
 steps_consecutive() {
   local out="$1" first="$2" second="$3"
   grep -F -x -A1 -- "$first" <<< "$out" | grep -Fxq -- "$second"
@@ -1240,17 +1239,16 @@ mkdir -p "$gi_home/.config/git"
 # GI-1) managed file present and read by git -> ok.
 cp "$DOTFILES_ROOT/private_dot_config/git/ignore" "$gi_managed"
 gi_check personal "[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo" "managed file in effect -> ok"
-# GI-2) missing -> action (mkdir then apply, %q-escaped like the identity
-#       reset): the warn line and the two steps, consecutive, from one run.
+# GI-2) missing -> action (its apply step, %q-escaped like the identity
+#       reset): the warn line and the step, from one run.
 rm -f "$gi_managed"
 if out="$(env -i PATH="$PATH" HOME="$gi_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq -- "[warn] global gitignore missing: $gi_managed (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" <<< "$out" \
-  && steps_consecutive "$out" "        \$ mkdir -p $(printf '%q' "$gi_home/.config")" \
-    "        \$ chezmoi apply $(printf '%q' "$gi_home/.config/git") $(printf '%q' "$gi_managed")"; then
-  ok "test passed: global gitignore missing -> action, steps mkdir then apply, consecutive and %q-escaped"
+  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$gi_managed")" <<< "$out"; then
+  ok "test passed: global gitignore missing -> action, and the apply step %q-escaped"
 else
   printf '%s\n' "${out:-<no output>}" >&2
-  fail "test failed: global gitignore missing -> expected the action line and the mkdir step immediately followed by the apply step"
+  fail "test failed: global gitignore missing -> expected the action line and the apply step"
   status=1
 fi
 # GI-3) present but core.excludesFile points elsewhere -> git reads the other file.
@@ -1401,17 +1399,16 @@ else
   status=1
 fi
 write_fake_herdr_config_check 0
-# HC-3) missing -> action whose steps are mkdir then apply, consecutive and %q-escaped.
+# HC-3) missing -> action with the apply step, %q-escaped.
 rm -f "$hc_managed"
 if hc_run personal \
   && grep -Fxq -- "$hc_missing_defaults" <<< "$hc_out" \
   && ! grep -Fq "points herdr at" <<< "$hc_out" \
-  && steps_consecutive "$hc_out" "        \$ mkdir -p $(printf '%q' "$hc_home/.config")" \
-    "        \$ chezmoi apply $(printf '%q' "$hc_home/.config/herdr") $(printf '%q' "$hc_managed")"; then
-  ok "test passed: herdr config missing -> action with mkdir then apply steps"
+  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$hc_managed")" <<< "$hc_out"; then
+  ok "test passed: herdr config missing -> action with the apply step"
 else
   printf '%s\n' "${hc_out:-<no output>}" >&2
-  fail "test failed: herdr config missing -> expected the action line and the mkdir step immediately followed by the apply step"
+  fail "test failed: herdr config missing -> expected the action line and the apply step"
   status=1
 fi
 # HC-3b) missing AND redirected: the redirect is reported on its own and the
@@ -1664,21 +1661,21 @@ for ob_plist in sh.brew.colima.plist homebrew.mxcl.colima.plist; do
   ob_expect "login service registered ($ob_plist) -> item" -- "$ob_service_on" ! "not registered as a login service"
   rm -f "$ob_home/Library/LaunchAgents/$ob_plist"
 done
-# OB-2) the definition missing -> action whose steps are mkdir then apply,
-#       consecutive and %q-escaped, and no runtime command is run.
+# OB-2) the definition missing -> action whose step applies the whole
+#       directory (the mounted files are in it too), %q-escaped, and no
+#       runtime command is run.
 rm -f "$ob_managed"
 ob_healthy
 ob_rc=0
 ob_out="$(ob_doctor "$ob_path" personal 2>&1)" || ob_rc=$?
 if [[ "$ob_rc" -eq 0 ]] \
   && grep -Fxq -- "[warn] otel backend definition missing: $ob_managed (otel-backend module) — the container cannot be created or updated from the pinned definition (a container already running keeps running)" <<< "$ob_out" \
-  && steps_consecutive "$ob_out" "        \$ mkdir -p $(printf '%q' "$ob_home/.config")" \
-    "        \$ chezmoi apply $(printf '%q' "$ob_home/.config/otel-lgtm") $(printf '%q' "$ob_managed")" \
+  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$ob_home/.config/otel-lgtm")" <<< "$ob_out" \
   && [[ ! -s "$ob_state/calls" ]]; then
-  ok "test passed: otel backend definition missing -> action with mkdir then apply steps, nothing probed"
+  ok "test passed: otel backend definition missing -> action with the apply step, nothing probed"
 else
   printf '%s\n' "${ob_out:-<no output>}" >&2
-  fail "test failed: otel backend definition missing -> expected exit 0 (got $ob_rc), the action line, the mkdir step immediately followed by the apply step, and no docker / colima call"
+  fail "test failed: otel backend definition missing -> expected exit 0 (got $ob_rc), the action line, the apply step, and no docker / colima call"
   status=1
 fi
 cp "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml" "$ob_managed"
@@ -2293,7 +2290,7 @@ cv_running="[ok] CI runner VM: profile ci is running"
 cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
 cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
 cv_dns_ok="[ok] CI runner VM: the VM resolves github.com"
-cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed") $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
+cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply -P $(printf '%q' "$cv_managed") $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
 cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
 # cv_calls_are LINE... — the call log holds exactly these lines, in order.
 cv_calls_are() {
@@ -2336,21 +2333,20 @@ else
   fail "test failed: the managed provision script must hold the guard's 7-line table"
   status=1
 fi
-# CV-2) the definition missing -> action whose steps are mkdir then apply,
-#       consecutive and %q-escaped, and nothing probed.
+# CV-2) the definition missing -> action with the apply step, %q-escaped, and
+#       nothing probed.
 rm -f "$cv_managed"
 cv_healthy
 cv_rc=0
 cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
 if [[ "$cv_rc" -eq 0 ]] \
   && grep -Fxq -- "[warn] CI runner VM definition missing: $cv_managed (ci-runner-vm module) — colima start --profile ci without it makes a VM on Colima's defaults: \$HOME shared writable, ~/.ssh/config rewritten, the docker context switched, and no guard" <<< "$cv_out" \
-  && steps_consecutive "$cv_out" "        \$ mkdir -p $(printf '%q' "$cv_home/.colima")" \
-    "        \$ chezmoi apply $(printf '%q' "$cv_dir") $(printf '%q' "$cv_managed")" \
+  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$cv_managed")" <<< "$cv_out" \
   && [[ ! -s "$cv_state/calls" ]]; then
-  ok "test passed: CI runner VM definition missing -> action with mkdir then apply steps, nothing probed"
+  ok "test passed: CI runner VM definition missing -> action with the apply step, nothing probed"
 else
   printf '%s\n' "${cv_out:-<no output>}" >&2
-  fail "test failed: CI runner VM definition missing -> expected exit 0 (got $cv_rc), the action line, the mkdir step immediately followed by the apply step, and no colima call"
+  fail "test failed: CI runner VM definition missing -> expected exit 0 (got $cv_rc), the action line, the apply step, and no colima call"
   status=1
 fi
 cp "$DOTFILES_ROOT/dot_colima/ci/colima.yaml" "$cv_managed"
@@ -2790,14 +2786,14 @@ ca_healthy
 rm -f "$ca_plist"
 ca_expect "plist missing -> action naming the apply" -- \
   "[warn] CI runner autostart plist missing: $ca_plist (ci-runner-autostart module)" \
-  "        \$ chezmoi apply -P $(printf '%q' "$ca_plist")" \
+  "        \$ chezmoi apply $(printf '%q' "$ca_plist")" \
   "$ca_wrapper_ok" ! "$ca_running" "not loaded"
 ca_healthy
 chmod 644 "$ca_wrapper"
 : > "$ca_state/calls"
 ca_expect "wrapper not executable -> action naming the apply" -- \
   "[warn] CI runner autostart wrapper missing or not executable: $ca_wrapper (ci-runner-autostart module)" \
-  "        \$ chezmoi apply -P $(printf '%q' "$ca_wrapper")" \
+  "        \$ chezmoi apply $(printf '%q' "$ca_wrapper")" \
   "$ca_plist_ok" ! "$ca_running"
 if [[ -s "$ca_state/calls" ]]; then
   cat "$ca_state/calls" >&2
@@ -2969,10 +2965,16 @@ sdh_expect "an answer without a state line -> not checked, never ok" -- \
   "[warn] Stream Deck heal job not checked: launchctl print showed no state line" \
   ! "Stream Deck heal: job"
 sdh_ready "not running" 0
+rm -f "$sdh_plist"
+sdh_expect "plist missing -> action naming the apply" -- \
+  "[warn] Stream Deck heal plist missing: $sdh_plist (streamdeck-heal module)" \
+  "        \$ chezmoi apply $(printf '%q' "$sdh_plist")" \
+  ! "Stream Deck heal: job" "Stream Deck heal job"
+sdh_ready "not running" 0
 rm -f "$sdh_wrapper"
 sdh_expect "wrapper missing -> action naming the apply" -- \
   "[warn] Stream Deck heal wrapper missing or not executable: $sdh_wrapper (streamdeck-heal module)" \
-  "        \$ chezmoi apply -P $(printf '%q' "$sdh_wrapper")" \
+  "        \$ chezmoi apply $(printf '%q' "$sdh_wrapper")" \
   ! "Stream Deck heal: job" "Stream Deck heal job"
 if [[ ! -s "$sdh_state/calls" ]]; then
   ok "test passed: Stream Deck heal with a managed file missing asks launchctl nothing"
@@ -3257,13 +3259,20 @@ pa_healthy
 rm -f "$pa_plist"
 pa_expect "plist missing -> action naming the apply" -- \
   "[warn] private-backup auto plist missing: $pa_plist (private-backup-auto module)" \
-  "        \$ chezmoi apply -P $(printf '%q' "$pa_plist")" \
+  "        \$ chezmoi apply $(printf '%q' "$pa_plist")" \
   "$pa_wrapper_ok" ! "$pa_loaded" "not loaded"
 if [[ -s "$pa_state/calls" ]]; then
   cat "$pa_state/calls" >&2
   fail "test failed: with a managed file missing the private-backup auto job must not be probed"
   status=1
 fi
+pa_healthy
+rm -rf "${pa_wrapper%/*}"
+pa_expect "wrapper and its directory missing -> action naming the apply with the parents" -- \
+  "[warn] private-backup auto wrapper missing or not executable: $pa_wrapper (private-backup-auto module)" \
+  "        \$ chezmoi apply -P $(printf '%q' "$pa_wrapper")" \
+  ! "$pa_loaded" "not loaded"
+mkdir -p "${pa_wrapper%/*}"
 # PA-7) work does not list the module: a plist left in place -> action
 #       naming bootout and rm; none -> not managed. Nothing probed.
 pa_healthy
@@ -3394,17 +3403,16 @@ exit 0
 EOF
 chmod +x "$ur_wrapper"
 ur_fake 0 "$ur_usage" 0
-# UR-1) missing -> action whose steps are mkdir then apply, consecutive and
-#       %q-escaped; presence needs no wrapper.
+# UR-1) missing, with its directory -> action whose apply step brings the
+#       parents, %q-escaped; presence needs no wrapper.
 if ur_out="$(env -i PATH="$PATH" HOME="$ur_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq -- "$ur_missing" <<< "$ur_out" \
   && ! grep -Fq "points agent-tools at" <<< "$ur_out" \
-  && steps_consecutive "$ur_out" "        \$ mkdir -p $(printf '%q' "$ur_home/.config")" \
-    "        \$ chezmoi apply $(printf '%q' "$ur_home/.config/agent-tools") $(printf '%q' "$ur_config")"; then
-  ok "test passed: usage reader missing -> action with mkdir then apply steps"
+  && grep -Fxq -- "        \$ chezmoi apply -P $(printf '%q' "$ur_config")" <<< "$ur_out"; then
+  ok "test passed: usage reader missing -> action with the apply step"
 else
   printf '%s\n' "${ur_out:-<no output>}" >&2
-  fail "test failed: usage reader missing -> expected the action line and the mkdir step immediately followed by the apply step"
+  fail "test failed: usage reader missing -> expected the action line and the apply step"
   status=1
 fi
 ur_asked_check "missing -> --check not run" no
@@ -3475,17 +3483,16 @@ ur_expect "rejected + XDG_CONFIG_HOME elsewhere -> redirect-aware action" \
 ur_asked_check "rejected + XDG_CONFIG_HOME elsewhere -> --check run" yes
 # UR-4) --check exit 3 is the contract's "no config file" (the file went away
 #       after doctor's presence check) -> the missing action with the same
-#       mkdir then apply steps (Codex review R1, PR #324).
+#       apply step (Codex review R1, PR #324).
 ur_fake 0 "$ur_usage" 3 "personal-usage-reader: no config file"
 if ur_out="$(env -i PATH="$PATH" HOME="$ur_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq -- "[warn] usage reader config $ur_config absent per personal-usage-reader --check (exit 3), though doctor found it a moment earlier — agent-tools runs with no usage reader (assignment ignores the remaining budget; the maintenance sweep stays small)" <<< "$ur_out" \
-  && steps_consecutive "$ur_out" "        \$ mkdir -p $(printf '%q' "$ur_home/.config")" \
-    "        \$ chezmoi apply $(printf '%q' "$ur_home/.config/agent-tools") $(printf '%q' "$ur_config")" \
+  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$ur_config")" <<< "$ur_out" \
   && ! grep -Fq "contract not checked" <<< "$ur_out"; then
-  ok "test passed: usage reader --check exit 3 -> missing action with mkdir then apply steps"
+  ok "test passed: usage reader --check exit 3 -> missing action with the apply step"
 else
   printf '%s\n' "${ur_out:-<no output>}" >&2
-  fail "test failed: usage reader --check exit 3 -> expected the absent action and the mkdir step immediately followed by the apply step"
+  fail "test failed: usage reader --check exit 3 -> expected the absent action and the apply step"
   status=1
 fi
 # UR-4b) an exit outside the contract (0 / 2 / 3) is no verdict -> not checked.
@@ -5780,15 +5787,11 @@ id_expect() {
 }
 # The next-actions steps are printf %q-escaped by doctor, so the expected
 # lines are built the same way (a TMPDIR with a space would otherwise fail a
-# correct output). ORDER is the contract: mkdir must come right before the
-# apply within the same action, so the apply step must be a line that
-# immediately follows a mkdir line (steps_consecutive). Other actions start
-# with the same mkdir step (the global gitignore one, #248), so the pair is
-# searched, not the first mkdir match.
-# reset_steps_in OUTPUT HOME_DIR — OUTPUT has the reset apply steps of HOME_DIR.
-reset_steps_in() {
-  steps_consecutive "$1" "        \$ mkdir -p $(printf '%q' "$2/.config")" \
-    "        \$ chezmoi apply $(printf '%q' "$2/.config/git-profile") $(printf '%q' "$2/.config/git-profile/identity-reset.gitconfig")"
+# correct output).
+# reset_step_in OUTPUT HOME_DIR [-P] — OUTPUT has the step that applies the
+# reset of HOME_DIR, with -P where its directory is missing too.
+reset_step_in() {
+  grep -Fxq -- "        \$ chezmoi apply${3:+ $3} $(printf '%q' "$2/.config/git-profile/identity-reset.gitconfig")" <<< "$1"
 }
 id_partial_tail="— commits under @R@ get an empty ident (a missing name is refused; a missing email is accepted as <> and shows as no-identity in the prompt)"
 id_bare_tail="— git rejects the whole identity (fatal: missing value), so commits under @R@ fail until it is fixed"
@@ -5824,11 +5827,11 @@ id_plant work missing; id_plant client empty; id_plant sandbox name-only; id_pla
 id_run "reset absent, run 1"
 id_expect work missing "[warn] identity reset file missing: $id_reset — the fail-closed boundary of #202 is NOT in place: in a non-personal repo without its context file, a remote matching the personal patterns (hasconfig in ~/.gitconfig) inherits the personal identity instead of refusing to commit (other repos are still refused by useConfigOnly)" "reset absent -> action naming the apply"
 if [[ "$id_ok" -eq 1 ]]; then
-  if reset_steps_in "$id_out" "$fixture_home"; then
-    ok "test passed: reset absent -> next-actions steps: doctor exit 0, steps are mkdir then apply, consecutive and %q-escaped"
+  if reset_step_in "$id_out" "$fixture_home"; then
+    ok "test passed: reset absent -> next-actions steps: doctor exit 0, the apply step is %q-escaped"
   else
     printf '%s\n' "$id_out" >&2
-    fail "test failed: reset absent -> next-actions steps: expected the mkdir step immediately followed by the apply step"
+    fail "test failed: reset absent -> next-actions steps: expected the apply step"
     status=1
   fi
 fi
@@ -5859,11 +5862,11 @@ id_space_home="$fixture_home/id space home"
 mkdir -p "$id_space_home/src/work" "$id_space_home/.config/git"
 id_space_rc=0
 id_space_out="$(HOME="$id_space_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || id_space_rc=$?
-if [[ "$id_space_rc" -eq 0 ]] && reset_steps_in "$id_space_out" "$id_space_home"; then
-  ok "test passed: reset absent -> home path with a space: doctor exit 0, steps are mkdir then apply, consecutive and %q-escaped"
+if [[ "$id_space_rc" -eq 0 ]] && reset_step_in "$id_space_out" "$id_space_home" -P; then
+  ok "test passed: reset absent -> home path with a space: doctor exit 0, the apply step is %q-escaped"
 else
   printf '%s\n' "$id_space_out" >&2
-  fail "test failed: reset absent -> home path with a space: expected exit 0 (got $id_space_rc) and the mkdir step immediately followed by the apply step"
+  fail "test failed: reset absent -> home path with a space: expected exit 0 (got $id_space_rc) and the apply step"
   status=1
 fi
 rm -rf "$id_space_home"
@@ -5897,7 +5900,7 @@ rm -f "$oc_floor"
 if oc_out="$(HOME="$fixture_home" PATH="$oc_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
   if grep -Fxq "[ok] opencode: $oc_fakebin/opencode" <<< "$oc_out" \
     && grep -Fq "[warn] opencode-settings module active but the managed floor is missing: $oc_floor" <<< "$oc_out" \
-    && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "${oc_floor%/*}") $(printf '%q' "$oc_floor")" <<< "$oc_out" \
+    && grep -Fxq -- "        \$ chezmoi apply -P $(printf '%q' "$oc_floor")" <<< "$oc_out" \
     && grep -Fxq "[info] - opencode credential store present: $oc_auth (existence only; contents never read)" <<< "$oc_out" \
     && ! grep -Fq "$oc_canary_provider" <<< "$oc_out" && ! grep -Fq "$oc_canary_key" <<< "$oc_out"; then
     ok "test passed: OpenCode floor missing on personal is an action with the apply step for the directory and the file; credential store reported by existence only (canaries absent)"
@@ -6415,7 +6418,7 @@ hg_setup 1 "${hg_all[@]}"
 rm -f "$hg_shims/pre-push"
 hg_expect "wired + one pass-through shim missing -> named" -- \
   "[warn] shim missing, not a regular file, or not executable: pre-push in $hg_shims" \
-  "        \$ chezmoi apply -P $(printf '%q' "$hg_shims/pre-push")   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)" \
+  "        \$ chezmoi apply $(printf '%q' "$hg_shims/pre-push")   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)" \
   ! "shims present, executable and managed"
 # HG-1c) a hook installer followed core.hooksPath into the shared directory
 #        and replaced the pre-push and post-merge shims with LFS-like hooks

@@ -250,7 +250,7 @@ if [[ "$npmrc_secret_lines" -gt 0 ]]; then
     # one, whose token may be none of these, and a registry is not shown.
     npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
   fi
-  npmrc_steps+=("\$ chezmoi apply $(shell_quote_safe "$HOME/.npmrc")")
+  npmrc_steps+=("$(chezmoi_apply_step "$HOME/.npmrc")")
   action "npmrc has $npmrc_secret_lines line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \
     "${npmrc_steps[@]}"
 fi
@@ -493,8 +493,7 @@ if command -v git >/dev/null 2>&1; then
     esac
     if [[ ! -f "$managed_ignore" ]]; then
       action "global gitignore missing: $managed_ignore (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" \
-        "\$ mkdir -p $(shell_quote_safe "$HOME/.config")" \
-        "\$ chezmoi apply $(shell_quote_safe "$HOME/.config/git") $(shell_quote_safe "$managed_ignore")"
+        "$(chezmoi_apply_step "$managed_ignore")"
     elif [[ "$excludes_setting" == error ]]; then
       warn "global gitignore: git cannot read its global/system config (core.excludesFile lookup failed), so whether the managed $managed_ignore is in effect is unknown — fix the config error first (git config --global --list / git config --system --list)"
     elif [[ "$excludes_setting" == empty ]]; then
@@ -511,7 +510,7 @@ if command -v git >/dev/null 2>&1; then
         ok "global gitignore: managed $managed_ignore is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo"
       else
         action "global gitignore: $managed_ignore lacks: $missing_ignore_patterns (drifted from the managed file)" \
-          "\$ chezmoi apply $(shell_quote_safe "$managed_ignore")"
+          "$(chezmoi_apply_step "$managed_ignore")"
       fi
     fi
   else
@@ -578,9 +577,9 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     # stage names. A shim it cannot read is reported as such, not as
     # overwritten.
     hook_gates_missing=""
-    hook_gates_missing_steps=""
+    hook_gates_missing_files=()
     hook_gates_overwritten=""
-    hook_gates_overwritten_steps=""
+    hook_gates_overwritten_files=()
     hook_gates_unreadable=""
     for hook_stage in ${hook_gates_stages[@]+"${hook_gates_stages[@]}"}; do
       if [[ -f "$hook_gates_dir/hooks/$hook_stage" && -x "$hook_gates_dir/hooks/$hook_stage" ]]; then
@@ -595,23 +594,23 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
             ;;
           1)
             hook_gates_overwritten+=" $hook_stage"
-            hook_gates_overwritten_steps+=" $(shell_quote_safe "$hook_gates_dir/hooks/$hook_stage")"
+            hook_gates_overwritten_files+=("$hook_gates_dir/hooks/$hook_stage")
             ;;
           *) hook_gates_unreadable+=" $hook_stage" ;;
         esac
       else
         hook_gates_missing+=" $hook_stage"
-        hook_gates_missing_steps+=" $(shell_quote_safe "$hook_gates_dir/hooks/$hook_stage")"
+        hook_gates_missing_files+=("$hook_gates_dir/hooks/$hook_stage")
       fi
     done
     if [[ -n "$hook_gates_missing" ]]; then
       action "shim missing, not a regular file, or not executable:$hook_gates_missing in $hook_gates_dir/hooks" \
-        "\$ chezmoi apply -P$hook_gates_missing_steps   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)"
+        "$(chezmoi_apply_step "${hook_gates_missing_files[@]}")   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)"
       hook_gates_all_shims_ok=0
     fi
     if [[ -n "$hook_gates_overwritten" ]]; then
       action "shim overwritten or edited (not just #!/bin/sh, comments and the one dispatcher exec line; body not shown):$hook_gates_overwritten in $hook_gates_dir/hooks — likely a hook installer that wrote into the shared core.hooksPath directory (git lfs install --force, for one), or a hand edit; these stages may no longer run the gates and the chain to each repo's own .git/hooks" \
-        "\$ chezmoi apply$hook_gates_overwritten_steps   # restores the managed shims" \
+        "$(chezmoi_apply_step "${hook_gates_overwritten_files[@]}")   # restores the managed shims" \
         "then put that tool's hook in each repo's own .git/hooks/<stage>, which the shim chains to, and never --force it into the shared directory (docs/git-hook-gates.md; the per-tool steps there are unverified)"
       hook_gates_all_shims_ok=0
     fi
@@ -766,8 +765,7 @@ if module_active_for_profile "$profile" git-profile; then
     # on a home without ~/.config the apply alone fails (README Quickstart
     # step 3 has the same mkdir for the same reason).
     action "identity reset file missing: $identity_reset_file — the fail-closed boundary of #202 is NOT in place: in a non-personal repo without its context file, a remote matching the personal patterns (hasconfig in ~/.gitconfig) inherits the personal identity instead of refusing to commit (other repos are still refused by useConfigOnly)" \
-      "\$ mkdir -p $(shell_quote_safe "$HOME/.config")" \
-      "\$ chezmoi apply $(shell_quote_safe "${identity_reset_file%/*}") $(shell_quote_safe "$identity_reset_file")"
+      "$(chezmoi_apply_step "$identity_reset_file")"
   fi
 else
   item "identity reset not managed for this profile (git-profile module inactive)"
@@ -1170,7 +1168,7 @@ report_go_install_target() {
     # installer judges "installed" by this same target and would skip a
     # tool already sitting in the old one.
     action "go install target is $(display_safe "$target"), not ~/go/bin — catalog go_install tools (e.g. tacho for the statusLine and the usage reader) land outside the managed path, and install-packages.sh judges them installed there" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$home_dir/.config/mise/config.toml") $(shell_quote_safe "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
+      "$(chezmoi_apply_step "$home_dir/.config/mise/config.toml" "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
       "\$ exec env -u GOBIN -u GOPATH zsh -l   # a new shell: an exported GOBIN / GOPATH is inherited otherwise (go.set_gobin only stops mise from setting it)" \
       "# and do not set GOBIN / GOPATH elsewhere (e.g. ~/.zshrc.local); then re-run doctor"
   fi
@@ -1623,14 +1621,14 @@ if module_active_for_profile "$profile" private-backup-auto; then
   else
     pba_missing=1
     action "private-backup auto plist missing: $pba_plist (private-backup-auto module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$pba_plist")"
+      "$(chezmoi_apply_step "$pba_plist")"
   fi
   if [[ -f "$pba_wrapper" && -x "$pba_wrapper" ]]; then
     ok "private-backup auto: managed wrapper $pba_wrapper present and executable"
   else
     pba_missing=1
     action "private-backup auto wrapper missing or not executable: $pba_wrapper (private-backup-auto module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$pba_wrapper")"
+      "$(chezmoi_apply_step "$pba_wrapper")"
   fi
   # The destination file: its form only, the same check as the wrapper's.
   pba_configured=0
@@ -1774,7 +1772,7 @@ else
     # (" M x" / "MM x"), so the path starts at offset 3 — a split on the
     # first space would keep the second column (Codex review, PR #228).
     action "drift: $line (inspect with: chezmoi diff)" \
-      "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target, or absorb the live key into the template (docs/claude-settings.md)"
+      "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
     warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
@@ -2561,7 +2559,7 @@ report_agent_launch_guard() {
   marker_order="$(awk '/^# --- agent-launch-guard begin ---$/ { b = NR } /^# --- agent-launch-guard end ---$/ { e = NR } END { print ((b && e && b < e) ? "ok" : "bad") }' "$zshrc" 2>/dev/null)" || marker_order=bad
   if [[ "$begin_count" != 1 || "$end_count" != 1 || "$marker_order" != ok ]]; then
     action "agent launch guard missing from ~/.zshrc (or its markers are not one pair, begin before end): claude / codex / opencode start in any directory, ~/Downloads included" \
-      "\$ chezmoi apply $(shell_quote_safe "$zshrc")   # then open a new shell"
+      "$(chezmoi_apply_step "$zshrc")   # then open a new shell"
     return 0
   fi
   if ! command -v zsh >/dev/null 2>&1; then
@@ -2634,7 +2632,7 @@ done' zsh "$block" "${dirs[@]}"
   fi
   if [[ "$probe_rc" == 91 ]]; then
     action "agent launch guard in ~/.zshrc is incomplete (a function it needs, or a wrapper of claude / codex / opencode that calls it, is missing): those commands may start in any directory" \
-      "\$ chezmoi apply $(shell_quote_safe "$zshrc")   # then open a new shell"
+      "$(chezmoi_apply_step "$zshrc")   # then open a new shell"
     return 0
   fi
   if [[ "$probe_rc" != 0 || "$bad" != 0 || -z "$roots_from" || "$seen" != "${#dirs[@]}" ]]; then
@@ -2679,7 +2677,7 @@ if module_active_for_profile "$profile" opencode-settings; then
     ok "managed permission floor present: $opencode_floor (secret-floor deny, outward/escalation ask, autoupdate off, share disabled; drift shows in the managed drift section)"
   else
     action "opencode-settings module active but the managed floor is missing: $opencode_floor — OpenCode defaults to allow-all without it; run chezmoi apply for the directory and the file" \
-      "\$ chezmoi apply $(shell_quote_safe "${opencode_floor%/*}") $(shell_quote_safe "$opencode_floor")"
+      "$(chezmoi_apply_step "$opencode_floor")"
   fi
 else
   ok "OpenCode permission floor not managed for this profile (opencode-settings module inactive)"
@@ -3653,8 +3651,7 @@ if module_active_for_profile "$profile" herdr-config; then
       herdr_config_missing_effect="restoring it takes effect only once the redirect above is gone"
     fi
     action "herdr config missing: $herdr_config (herdr-config module) — $herdr_config_missing_effect" \
-      "\$ mkdir -p $(shell_quote_safe "$HOME/.config")" \
-      "\$ chezmoi apply $(shell_quote_safe "$HOME/.config/herdr") $(shell_quote_safe "$herdr_config")"
+      "$(chezmoi_apply_step "$herdr_config")"
   elif [[ "$herdr_config_redirected" -eq 1 ]]; then
     # herdr config check would validate the other file, not the managed one.
     item "herdr config: managed $herdr_config present (validity not checked: herdr reads another file here)"
@@ -4190,8 +4187,7 @@ if module_active_for_profile "$profile" otel-backend; then
     report_otel_backend_up_actions
   else
     action "otel backend definition missing: $otel_compose (otel-backend module) — the container cannot be created or updated from the pinned definition (a container already running keeps running)" \
-      "\$ mkdir -p $(shell_quote_safe "$HOME/.config")" \
-      "\$ chezmoi apply $(shell_quote_safe "$HOME/.config/otel-lgtm") $(shell_quote_safe "$otel_compose")"
+      "$(chezmoi_apply_step "${otel_compose%/*}")"
     # A VM (the CI runner's among them) can forward the port without the
     # definition.
     report_otel_backend_dns_forward
@@ -4223,8 +4219,7 @@ section "CI runner VM (report-only)"
 # section's job. The login service comes with the autostart (#656 part 2,
 # after agent-tools#803 PR 2).
 ci_vm_profile="ci"
-ci_vm_dir="$HOME/.colima/ci"
-ci_vm_config="$ci_vm_dir/colima.yaml"
+ci_vm_config="$HOME/.colima/ci/colima.yaml"
 ci_vm_table="dotfiles_ci_guard"
 # Stop, put the managed file back, start from it: each start applies the
 # file's mounts (measured: a VM started from another share list keeps none
@@ -4243,11 +4238,10 @@ ci_autostart_label="local.dotfiles.ci-runner"
 ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
 ci_autostart_wrapper="$HOME/.config/dotfiles/ci-runner-autostart"
 ci_vm_restart_action() {
-  local reason="$1" domain plist="" targets step steps=()
+  local reason="$1" domain plist="" step steps=() targets=("$ci_vm_config")
   domain="gui/$(id -u)"
-  targets="$(shell_quote_safe "$ci_vm_config")"
   if module_active_for_profile "$profile" ci-runner-autostart; then
-    targets+=" $(shell_quote_safe "$ci_autostart_wrapper")"
+    targets+=("$ci_autostart_wrapper")
   fi
   if [[ -f "$ci_autostart_plist" ]]; then
     bounded_probe launchctl print "$domain/$ci_autostart_label"
@@ -4267,7 +4261,7 @@ ci_vm_restart_action() {
   while IFS= read -r step; do
     steps+=("$step")
     if [[ "$step" == "\$ colima stop --profile $ci_vm_profile" ]]; then
-      steps+=("\$ chezmoi apply $targets")
+      steps+=("$(chezmoi_apply_step "${targets[@]}")")
     fi
   done < <(lima_vm_restart_steps "colima-$ci_vm_profile" 0 "$plist" "$domain")
   action "$reason" "${steps[@]}"
@@ -4445,8 +4439,7 @@ if module_active_for_profile "$profile" ci-runner-vm; then
     report_ci_vm_runtime
   else
     action "CI runner VM definition missing: $ci_vm_config (ci-runner-vm module) — colima start --profile $ci_vm_profile without it makes a VM on Colima's defaults: \$HOME shared writable, ~/.ssh/config rewritten, the docker context switched, and no guard" \
-      "\$ mkdir -p $(shell_quote_safe "$HOME/.colima")" \
-      "\$ chezmoi apply $(shell_quote_safe "$ci_vm_dir") $(shell_quote_safe "$ci_vm_config")"
+      "$(chezmoi_apply_step "$ci_vm_config")"
   fi
 else
   ok "CI runner VM not managed (ci-runner-vm module inactive for profile $profile)"
@@ -4518,14 +4511,14 @@ if module_active_for_profile "$profile" ci-runner-autostart; then
   else
     ci_autostart_missing=1
     action "CI runner autostart plist missing: $ci_autostart_plist (ci-runner-autostart module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$ci_autostart_plist")"
+      "$(chezmoi_apply_step "$ci_autostart_plist")"
   fi
   if [[ -f "$ci_autostart_wrapper" && -x "$ci_autostart_wrapper" ]]; then
     ok "CI runner autostart: managed wrapper $ci_autostart_wrapper present and executable"
   else
     ci_autostart_missing=1
     action "CI runner autostart wrapper missing or not executable: $ci_autostart_wrapper (ci-runner-autostart module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$ci_autostart_wrapper")"
+      "$(chezmoi_apply_step "$ci_autostart_wrapper")"
   fi
   if ! module_active_for_profile "$profile" ci-runner-vm; then
     warn "CI runner autostart without the ci-runner-vm module: the wrapper refuses to start without ~/.colima/ci/colima.yaml (list ci-runner-vm for profile $profile)"
@@ -4677,14 +4670,14 @@ if module_active_for_profile "$profile" streamdeck-heal; then
   else
     streamdeck_heal_missing=1
     action "Stream Deck heal plist missing: $streamdeck_heal_plist (streamdeck-heal module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$streamdeck_heal_plist")"
+      "$(chezmoi_apply_step "$streamdeck_heal_plist")"
   fi
   if [[ -f "$streamdeck_heal_wrapper" && -x "$streamdeck_heal_wrapper" ]]; then
     ok "Stream Deck heal: managed wrapper $streamdeck_heal_wrapper present and executable"
   else
     streamdeck_heal_missing=1
     action "Stream Deck heal wrapper missing or not executable: $streamdeck_heal_wrapper (streamdeck-heal module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$streamdeck_heal_wrapper")"
+      "$(chezmoi_apply_step "$streamdeck_heal_wrapper")"
   fi
   # As the CI runner autostart section: the job is asked about only when both
   # managed files are in place (the actions above come first otherwise).
@@ -4731,7 +4724,7 @@ for codex_profile_kind in review worker; do
     if [[ -z "$codex_profile_set" ]]; then
       if [[ -e "$codex_profile_file" ]]; then
         action "$codex_profile_state but $codex_profile_file exists — agent-tools still reads it; chezmoi apply removes it (the managed target renders empty)" \
-          "\$ chezmoi apply $(shell_quote_safe "$codex_profile_file")"
+          "$(chezmoi_apply_step "$codex_profile_file")"
       else
         ok "$codex_profile_state; no $codex_profile_kind profile file (personal-codex-$codex_profile_kind uses the config.toml defaults)"
       fi
@@ -4739,7 +4732,7 @@ for codex_profile_kind in review worker; do
       ok "$codex_profile_state; $codex_profile_file present (read by personal-codex-$codex_profile_kind)"
     else
       action "$codex_profile_state but $codex_profile_file is missing — personal-codex-$codex_profile_kind falls back to the config.toml defaults" \
-        "\$ chezmoi apply -P $(shell_quote_safe "$codex_profile_file")"
+        "$(chezmoi_apply_step "$codex_profile_file")"
     fi
   else
     if [[ -n "$codex_profile_set" ]]; then
@@ -4817,8 +4810,7 @@ if module_active_for_profile "$profile" agent-tools-usage-reader; then
   fi
   # Restores a missing file; also where --check finds none (exit 3).
   usage_reader_restore_steps=(
-    "\$ mkdir -p $(shell_quote_safe "$HOME/.config")"
-    "\$ chezmoi apply $(shell_quote_safe "$HOME/.config/agent-tools") $(shell_quote_safe "$usage_reader_config")"
+    "$(chezmoi_apply_step "$usage_reader_config")"
   )
   if [[ ! -e "$usage_reader_config" && ! -L "$usage_reader_config" ]]; then
     action "usage reader config missing: $usage_reader_config (agent-tools-usage-reader module) — $usage_reader_missing_effect" \
@@ -4828,11 +4820,11 @@ if module_active_for_profile "$profile" agent-tools-usage-reader; then
     # the config as absent (exit 3), not as invalid (Codex review R3, PR #302).
     action "usage reader config $usage_reader_config is a symlink to nothing — $usage_reader_missing_effect" \
       "\$ rm -i $(shell_quote_safe "$usage_reader_config")   # the dangling link" \
-      "\$ chezmoi apply $(shell_quote_safe "$usage_reader_config")"
+      "$(chezmoi_apply_step "$usage_reader_config")"
   elif [[ ! -f "$usage_reader_config" ]]; then
     action "usage reader config $usage_reader_config is not a regular file — $usage_reader_broken_effect" \
       "\$ mv -i $(shell_quote_safe "$usage_reader_config") $(shell_quote_safe "$usage_reader_config.bak")   # keep it aside" \
-      "\$ chezmoi apply $(shell_quote_safe "$usage_reader_config")"
+      "$(chezmoi_apply_step "$usage_reader_config")"
   else
     usage_reader_unchecked="usage reader config $usage_reader_config present; contract not checked"
     usage_reader_sync_step="re-run the agent-tools sync (see the agent-tools README) so the current personal-usage-reader is deployed"
@@ -4867,7 +4859,7 @@ if module_active_for_profile "$profile" agent-tools-usage-reader; then
               usage_reader_reason=" ($usage_reader_reason)"
             fi
             action "usage reader config $usage_reader_config rejected by personal-usage-reader --check$usage_reader_reason — $usage_reader_broken_effect" \
-              "\$ chezmoi apply $(shell_quote_safe "$usage_reader_config")   # restores the managed content" \
+              "$(chezmoi_apply_step "$usage_reader_config")   # restores the managed content" \
               "\$ ./scripts/install-packages.sh   # when the reason is the executable: dry-run first; --apply installs the catalog's tacho, the managed argv[0] under ~/go/bin"
             ;;
           3)
@@ -5096,7 +5088,7 @@ if module_active_for_profile "$profile" dev-tunnel; then
     ok "dev-tunnel: managed $dt_cmd present and executable"
   else
     action "dev-tunnel missing or not executable: $dt_cmd (dev-tunnel module)" \
-      "\$ chezmoi apply -P $(shell_quote_safe "$dt_cmd")"
+      "$(chezmoi_apply_step "$dt_cmd")"
   fi
   if [[ -f "$dt_config" && ! -L "$dt_config" ]]; then
     ok "dev-tunnel: configuration $dt_config present (dev-tunnel checks its contents when it runs)"

@@ -177,9 +177,15 @@ chezmoi apply --source ~/dotfiles          # 反映(target を絞るなら末尾
 ```
 
 managed file が手元で変わっていると、`apply` は上書きの前に答えを求める。端末の無い session(AI agent など)では答えられず、
-そこで失敗して、残りの target は反映されない。そのときは、`chezmoi diff <path>` で差を読んだ file だけを
-`chezmoi apply --force <path>` で反映してから、全体をもう一度 `apply` する。path を絞らない `--force` は、読んでいない手元の
-変更も消すので使わない。target を 1 つだけ反映するときは `-P` も付ける。親の directory が無ければ作られる。
+そこで失敗して、残りの target は反映されない。そのときは、`chezmoi diff <file>` で差を読んだ file だけを
+`chezmoi apply --force <file>` で反映してから、全体をもう一度 `apply` する。file を絞らない `--force`、directory を渡す `--force`、
+`-P` を付けた `--force` は、読んでいない手元の変更も消すので使わない。
+
+target を絞って反映するときは、先に読む差を、反映する範囲に合わせる。
+
+- 親の directory がまだ無い target は、`apply` が失敗する。`chezmoi diff -P <path>` で読んでから、`chezmoi apply -P <path>` で
+  反映する。`-P` は、既にある親の directory の権限も、管理側の値に変える。
+- directory を target にすると、`apply` は中の file まで書くが、`diff` は中の file を出さない。`chezmoi diff -r <directory>` で読む。
 
 profile を変更するマシン(profile の改名・統合への追従や、別 profile への切り替え。例: 会社 Mac)では、**先に `git -C ~/dotfiles pull` してから** profile を更新する(古い profile 値のまま apply すると `require-profile` が fail-closed で止まる=設計どおり)。config に profile が既にあると `promptStringOnce` は既存値を返し `--promptString` を使わない(黙って切り替わらない)ため、`--prompt` を付けて既存値を上書きさせる。更新後の値を確かめてから diff / apply に進む。
 

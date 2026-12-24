@@ -38,8 +38,7 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
 1. file を置く(全体の `chezmoi apply` でもよい)。
 
    ```sh
-   mkdir -p ~/.colima
-   chezmoi apply ~/.colima/ci ~/.colima/ci/colima.yaml
+   chezmoi apply -P ~/.colima/ci/colima.yaml
    ```
 
 2. VM を作る。**flag は `--save-config=false` だけを付ける**(下の「Colima の動き」)。
@@ -139,7 +138,7 @@ disk は増やすことしかできない。memory と CPU は、起動し直す
 ```sh
 launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner
 colima stop --profile ci
-chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+chezmoi apply -P ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist
 ```
 
@@ -149,7 +148,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner
 
 ```sh
 colima stop --profile ci
-chezmoi apply ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
+chezmoi apply -P ~/.colima/ci/colima.yaml ~/.config/dotfiles/ci-runner-autostart
 colima start --profile ci --save-config=false
 ```
 

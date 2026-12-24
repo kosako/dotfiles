@@ -825,7 +825,7 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
 ## doctor
 
 「otel backend」section(report-only)。module が active な profile で、まず compose file の presence を見る。無ければ
-action(`mkdir -p ~/.config` と `chezmoi apply` の手順)で、ほかは見ない。managed file の drift は managed drift section が
+action(`chezmoi apply` の手順)で、ほかは見ない。managed file の drift は managed drift section が
 出す。
 
 compose file があるときは、実行時の状態と保管の directory を**読むだけ**で確かめる(何も起動せず、何も変えない)。
