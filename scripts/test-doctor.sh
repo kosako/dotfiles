@@ -2790,14 +2790,14 @@ ca_healthy
 rm -f "$ca_plist"
 ca_expect "plist missing -> action naming the apply" -- \
   "[warn] CI runner autostart plist missing: $ca_plist (ci-runner-autostart module)" \
-  "        \$ chezmoi apply $(printf '%q' "$ca_plist")" \
+  "        \$ chezmoi apply -P $(printf '%q' "$ca_plist")" \
   "$ca_wrapper_ok" ! "$ca_running" "not loaded"
 ca_healthy
 chmod 644 "$ca_wrapper"
 : > "$ca_state/calls"
 ca_expect "wrapper not executable -> action naming the apply" -- \
   "[warn] CI runner autostart wrapper missing or not executable: $ca_wrapper (ci-runner-autostart module)" \
-  "        \$ chezmoi apply $(printf '%q' "$ca_wrapper")" \
+  "        \$ chezmoi apply -P $(printf '%q' "$ca_wrapper")" \
   "$ca_plist_ok" ! "$ca_running"
 if [[ -s "$ca_state/calls" ]]; then
   cat "$ca_state/calls" >&2
@@ -2972,6 +2972,7 @@ sdh_ready "not running" 0
 rm -f "$sdh_wrapper"
 sdh_expect "wrapper missing -> action naming the apply" -- \
   "[warn] Stream Deck heal wrapper missing or not executable: $sdh_wrapper (streamdeck-heal module)" \
+  "        \$ chezmoi apply -P $(printf '%q' "$sdh_wrapper")" \
   ! "Stream Deck heal: job" "Stream Deck heal job"
 if [[ ! -s "$sdh_state/calls" ]]; then
   ok "test passed: Stream Deck heal with a managed file missing asks launchctl nothing"
@@ -3256,7 +3257,7 @@ pa_healthy
 rm -f "$pa_plist"
 pa_expect "plist missing -> action naming the apply" -- \
   "[warn] private-backup auto plist missing: $pa_plist (private-backup-auto module)" \
-  "        \$ chezmoi apply $(printf '%q' "$pa_plist")" \
+  "        \$ chezmoi apply -P $(printf '%q' "$pa_plist")" \
   "$pa_wrapper_ok" ! "$pa_loaded" "not loaded"
 if [[ -s "$pa_state/calls" ]]; then
   cat "$pa_state/calls" >&2
@@ -5992,7 +5993,8 @@ rm -f "$cx_review" "$cx_worker"
 if cx_out="$(cx_run "$cx_root/scripts/doctor.sh" personal)"; then
   cx_expect "profile files missing on personal are actions" "$cx_out" \
     "[warn] codexReviewEffort=xhigh but $cx_review is missing — personal-codex-review falls back to the config.toml defaults" \
-    "[warn] codexWorkerEffort=high but $cx_worker is missing — personal-codex-worker falls back to the config.toml defaults"
+    "[warn] codexWorkerEffort=high but $cx_worker is missing — personal-codex-worker falls back to the config.toml defaults" \
+    "        \$ chezmoi apply -P $(printf '%q' "$cx_review")" "        \$ chezmoi apply -P $(printf '%q' "$cx_worker")"
   cx_unflagged "CODEX_HOME unset" "$cx_out"
 else
   doctor_exit_fail "Codex profiles, missing" "$?" "$cx_out"
@@ -8925,7 +8927,7 @@ for go_case in default-gopath elsewhere no-path query-fails query-fails-no-path 
         grep -Fq "[warn] go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_out" \
           && ! grep -Fq "[ok] go install target" <<< "$go_out" \
           && grep -Fq "go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_only" \
-          && grep -Fq "chezmoi apply $fixture_home/.config/mise/config.toml $fixture_home/.zshenv" <<< "$go_only" \
+          && grep -Fq "chezmoi apply -P $fixture_home/.config/mise/config.toml $fixture_home/.zshenv" <<< "$go_only" \
           && grep -Fq "\$ exec env -u GOBIN -u GOPATH zsh -l" <<< "$go_only" && go_ok=1
         ;;
       no-path)
@@ -10086,6 +10088,7 @@ nt_dt_cfg="$nt_home/.config/dotfiles/dev-tunnel.local"
 nt_dt_state="$nt_home/.local/state/dotfiles/dev-tunnel"
 if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq "[warn] dev-tunnel missing or not executable: $nt_dt_cmd (dev-tunnel module)" <<< "$nt_out" \
+  && grep -Fxq "        \$ chezmoi apply -P $(printf '%q' "$nt_dt_cmd")" <<< "$nt_out" \
   && grep -Fxq "[info] - dev-tunnel: not configured: write \"host <ssh alias>\" and \"ports <port> ...\" to $nt_dt_cfg to use it (docs/dev-tunnel.md)" <<< "$nt_out" \
   && ! grep -Fq "dev-tunnel: its control socket" <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
   ok "test passed: dev-tunnel absent (personal): the command is an action, the configuration not configured, ssh never run"

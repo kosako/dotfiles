@@ -93,7 +93,7 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
    在る必要がある。override (VM の 53 番を host に転送しない規則。下の「Colima の動き」) も、VM を起動する前に置く。
 
    ```sh
-   chezmoi apply ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
+   chezmoi apply -P ~/.config/otel-lgtm ~/.colima/_lima/_config/override.yaml
    mkdir -p ~/.local/share/otel-lgtm/archive
    chmod 700 ~/.local/share/otel-lgtm ~/.local/share/otel-lgtm/archive
    ```

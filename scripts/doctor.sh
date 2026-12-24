@@ -1170,7 +1170,7 @@ report_go_install_target() {
     # installer judges "installed" by this same target and would skip a
     # tool already sitting in the old one.
     action "go install target is $(display_safe "$target"), not ~/go/bin — catalog go_install tools (e.g. tacho for the statusLine and the usage reader) land outside the managed path, and install-packages.sh judges them installed there" \
-      "\$ chezmoi apply $(shell_quote_safe "$home_dir/.config/mise/config.toml") $(shell_quote_safe "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
+      "\$ chezmoi apply -P $(shell_quote_safe "$home_dir/.config/mise/config.toml") $(shell_quote_safe "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
       "\$ exec env -u GOBIN -u GOPATH zsh -l   # a new shell: an exported GOBIN / GOPATH is inherited otherwise (go.set_gobin only stops mise from setting it)" \
       "# and do not set GOBIN / GOPATH elsewhere (e.g. ~/.zshrc.local); then re-run doctor"
   fi
@@ -1623,14 +1623,14 @@ if module_active_for_profile "$profile" private-backup-auto; then
   else
     pba_missing=1
     action "private-backup auto plist missing: $pba_plist (private-backup-auto module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$pba_plist")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$pba_plist")"
   fi
   if [[ -f "$pba_wrapper" && -x "$pba_wrapper" ]]; then
     ok "private-backup auto: managed wrapper $pba_wrapper present and executable"
   else
     pba_missing=1
     action "private-backup auto wrapper missing or not executable: $pba_wrapper (private-backup-auto module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$pba_wrapper")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$pba_wrapper")"
   fi
   # The destination file: its form only, the same check as the wrapper's.
   pba_configured=0
@@ -4518,14 +4518,14 @@ if module_active_for_profile "$profile" ci-runner-autostart; then
   else
     ci_autostart_missing=1
     action "CI runner autostart plist missing: $ci_autostart_plist (ci-runner-autostart module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$ci_autostart_plist")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$ci_autostart_plist")"
   fi
   if [[ -f "$ci_autostart_wrapper" && -x "$ci_autostart_wrapper" ]]; then
     ok "CI runner autostart: managed wrapper $ci_autostart_wrapper present and executable"
   else
     ci_autostart_missing=1
     action "CI runner autostart wrapper missing or not executable: $ci_autostart_wrapper (ci-runner-autostart module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$ci_autostart_wrapper")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$ci_autostart_wrapper")"
   fi
   if ! module_active_for_profile "$profile" ci-runner-vm; then
     warn "CI runner autostart without the ci-runner-vm module: the wrapper refuses to start without ~/.colima/ci/colima.yaml (list ci-runner-vm for profile $profile)"
@@ -4677,14 +4677,14 @@ if module_active_for_profile "$profile" streamdeck-heal; then
   else
     streamdeck_heal_missing=1
     action "Stream Deck heal plist missing: $streamdeck_heal_plist (streamdeck-heal module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$streamdeck_heal_plist")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$streamdeck_heal_plist")"
   fi
   if [[ -f "$streamdeck_heal_wrapper" && -x "$streamdeck_heal_wrapper" ]]; then
     ok "Stream Deck heal: managed wrapper $streamdeck_heal_wrapper present and executable"
   else
     streamdeck_heal_missing=1
     action "Stream Deck heal wrapper missing or not executable: $streamdeck_heal_wrapper (streamdeck-heal module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$streamdeck_heal_wrapper")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$streamdeck_heal_wrapper")"
   fi
   # As the CI runner autostart section: the job is asked about only when both
   # managed files are in place (the actions above come first otherwise).
@@ -4739,7 +4739,7 @@ for codex_profile_kind in review worker; do
       ok "$codex_profile_state; $codex_profile_file present (read by personal-codex-$codex_profile_kind)"
     else
       action "$codex_profile_state but $codex_profile_file is missing — personal-codex-$codex_profile_kind falls back to the config.toml defaults" \
-        "\$ chezmoi apply $(shell_quote_safe "$codex_profile_file")"
+        "\$ chezmoi apply -P $(shell_quote_safe "$codex_profile_file")"
     fi
   else
     if [[ -n "$codex_profile_set" ]]; then
@@ -5096,7 +5096,7 @@ if module_active_for_profile "$profile" dev-tunnel; then
     ok "dev-tunnel: managed $dt_cmd present and executable"
   else
     action "dev-tunnel missing or not executable: $dt_cmd (dev-tunnel module)" \
-      "\$ chezmoi apply $(shell_quote_safe "$dt_cmd")"
+      "\$ chezmoi apply -P $(shell_quote_safe "$dt_cmd")"
   fi
   if [[ -f "$dt_config" && ! -L "$dt_config" ]]; then
     ok "dev-tunnel: configuration $dt_config present (dev-tunnel checks its contents when it runs)"

@@ -230,7 +230,7 @@ check_report "the default VM forwarding is an action with its restart steps" $'f
   "[info] == next actions (1) ==" '        $ colima stop' '        $ colima start' ! "chezmoi apply" "brew services"
 check_report "a missing override comes first, then the CI runner VM's steps" $'forwarded\n5151 127.0.0.1:53' 0 "$missing_override" 1 "" \
   "[warn] Lima override not in effect: the Colima VM colima-ci forwards its DNS port 53 to this host (limactl pid 5151 listens on 127.0.0.1:53) — the Lima override that keeps the port in the VM ($missing_override) is missing; apply it, then start the VM again" \
-  "[info] == next actions (1) ==" "        \$ chezmoi apply $(shell_quote_safe "$missing_override")" \
+  "[info] == next actions (1) ==" "        \$ chezmoi apply -P $(shell_quote_safe "$missing_override")" \
   '        $ colima stop --profile ci' '        $ colima start --profile ci --save-config=false'
 out="$( { report_lima_dns_forward $'forwarded\n5151 127.0.0.1:53' 0 10 "$lima" "$missing_override" 1 "" gui/501; report_actions; } 2>&1)"
 if [[ "$(grep -n -F -e 'chezmoi apply' -e 'colima stop --profile ci' <<< "$out" | cut -d: -f1 | tr '\n' ' ')" =~ ^([0-9]+)\ ([0-9]+)\ $ ]] \

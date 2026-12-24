@@ -783,7 +783,7 @@ report_lima_dns_forward() {
         why="Lima reads the override that keeps the port in the VM ($override) only when a VM starts, so the VM must start again"
       else
         why="the Lima override that keeps the port in the VM ($override) is missing; apply it, then start the VM again"
-        lead=("\$ chezmoi apply $(shell_quote_safe "$override")")
+        lead=("\$ chezmoi apply -P $(shell_quote_safe "$override")")
       fi
       while IFS= read -r line; do
         [[ -n "$line" ]] || continue

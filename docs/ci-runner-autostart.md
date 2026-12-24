@@ -97,7 +97,7 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
 1. file を置く(全体の `chezmoi apply` でもよい)。
 
    ```sh
-   chezmoi apply ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist ~/.config/dotfiles/ci-runner-autostart
+   chezmoi apply -P ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist ~/.config/dotfiles/ci-runner-autostart
    ```
 
 2. 次の login から launchd が起動する。今すぐ起動するなら、人が bootstrap する。
