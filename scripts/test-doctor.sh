@@ -471,7 +471,7 @@ else
 fi
 if grep -Fxq "[warn] $at_missing" <<< "$at_out" \
   && steps_consecutive "$at_out" "$(grep -E '^\[info\] [0-9]+\. agent-tools sync targets not deployed' <<< "$at_out")" \
-    "        \$ $agent_dir/scripts/setup.sh   # shows what each one needs; add --apply to deploy"; then
+    "        \$ $(shell_quote_safe "$agent_dir/scripts/setup.sh")   # shows what each one needs; --apply deploys the ones that are ready"; then
   ok "test passed: targets that are not deployed are named, with the setup step in the next actions"
 else
   printf '%s\n' "$at_out" >&2
@@ -484,9 +484,9 @@ fi
 #     The fixture mixes tools and states, and every other value of the status
 #     is unhealthy (#761): each must be its own warning.
 write_root_pinned_status_sh "$agent_scripts/status.sh" \
-  '{"contract_version":3,"repo":{"present":true,"clean":false},"assets":{"total":1,"manifest_errors":2},"checks":{"manifest_validation":"fail","prompt_injection_static":"human_review"},"generated":{"total":4,"stale":3},"register":{"catalog_present":true,"registered":1,"human_review_required":1,"unsupported":0},"sync_targets":[{"tool":"opencode","name":"p","state":"stale"},{"tool":"codex","name":"c","state":"managed"},{"tool":"claude-code","name":"a","state":"stale"},{"tool":"codex","name":"d","state":"conflict"},{"tool":"claude-code","name":"e","state":"deployed_but_inactive"},{"tool":"codex","name":"u","state":"paused"},{"tool":"codex","name":"m1","state":"missing"},{"tool":"codex","name":"m2","state":"missing"},{"tool":"codex","name":"m3","state":"missing"},{"tool":"codex","name":"m4","state":"missing"},{"tool":"codex","name":"m5","state":"missing"},{"tool":"codex","name":"m6","state":"missing"}]}'
+  '{"contract_version":3,"repo":{"present":true,"clean":false},"assets":{"total":1,"manifest_errors":2},"checks":{"manifest_validation":"fail","prompt_injection_static":"human_review"},"generated":{"total":4,"stale":3},"register":{"catalog_present":true,"registered":1,"human_review_required":1,"unsupported":0},"sync_targets":[{"tool":"opencode","name":"p","state":"stale"},{"tool":"codex","name":"c","state":"managed"},{"tool":"claude-code","name":"a","state":"stale"},{"tool":"codex","name":"d","state":"conflict"},{"tool":"claude-code","name":"e","state":"deployed_but_inactive"},{"tool":"codex","name":"u","state":"paused"},{"tool":"codex","name":"v","state":""},{"tool":"codex","name":"m1","state":"missing"},{"tool":"codex","name":"m2","state":"missing"},{"tool":"codex","name":"m3","state":"missing"},{"tool":"codex","name":"m4","state":"missing"},{"tool":"codex","name":"m5","state":"missing"},{"tool":"codex","name":"m6","state":"missing"}]}'
 if at_out="$(HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fxq "[info] - sync targets: 12 (claude-code 2, codex 9, opencode 1; conflict 1, deployed_but_inactive 1, managed 1, missing 6, paused 1, stale 2)" <<< "$at_out" \
+  if grep -Fxq "[info] - sync targets: 13 (claude-code 2, codex 10, opencode 1; (empty) 1, conflict 1, deployed_but_inactive 1, managed 1, missing 6, paused 1, stale 2)" <<< "$at_out" \
     && grep -Fq "[warn] agent-tools has stale sync targets (generated artifact newer than target; tools: claude-code, opencode)" <<< "$at_out" \
     && grep -Fq "[warn] agent-tools sync conflicts (unmanaged same-name targets; tools: codex)" <<< "$at_out" \
     && grep -Fq "[warn] agent-tools has deployed-but-inactive sync targets (gated entries still on disk; tools: claude-code;" <<< "$at_out"; then
@@ -503,7 +503,7 @@ if at_out="$(HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal 2>&1)
     "[warn] check prompt_injection_static: human_review" \
     "[warn] agent-tools has stale generated artifacts" \
     "[warn] agent-tools assets require human review" \
-    "[warn] agent-tools sync targets in a state this doctor does not know: paused (not checked)" \
+    "[warn] agent-tools sync targets in a state this doctor does not know: (empty), paused (not checked)" \
     "[info] - agent-tools sync targets not deployed (state missing): 6 (codex/m1, codex/m2, codex/m3, codex/m4, codex/m5, and 1 more); some may wait for review or be unsupported (the register line above)"; do
     grep -Fxq "$at_line" <<< "$at_out" || at_unreported+="$at_line"$'\n'
   done
@@ -521,6 +521,17 @@ else
   fail "test failed: doctor must stay exit 0 (per-tool sync targets)"
   status=1
 fi
+
+# B3) A status without the sync_targets list (#761): every count of it would
+#     read as 0, so the targets are reported as not checked and the approved
+#     injection findings stay a warning (stale targets cannot be ruled out).
+write_root_pinned_status_sh "$agent_scripts/status.sh" \
+  '{"contract_version":3,"repo":{"present":true,"clean":true},"assets":{"total":1,"manifest_errors":0},"checks":{"manifest_validation":"pass","prompt_injection_static":"human_review"},"generated":{"total":1,"stale":0},"register":{"catalog_present":true,"registered":1,"human_review_required":0,"unsupported":0}}'
+doctor_expect "a status without sync_targets is not read as 0 targets (exit 0)" \
+  env HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal -- \
+  "[warn] agent-tools sync targets not checked: the status has no list of them (sync_targets)" \
+  "[warn] check prompt_injection_static: human_review" \
+  ! "sync targets: 0" "has stale sync targets" "in a state this doctor does not know"
 
 # C) Opt-in + unknown contract version: not interpreted, still exit 0.
 # Sentinel fields prove fail-closed: a doctor that warns but still interprets

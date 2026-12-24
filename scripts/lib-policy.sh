@@ -2981,20 +2981,23 @@ agent_tools_check_state() {
 # agent_tools_missing_state MISSING REVIEW UNSUPPORTED
 # The contract's `missing` also holds entries that no sync deploys (waiting
 # for review, or unsupported on that tool), and a row does not say which. So
-# the missing targets are called deployable only when the register counts
-# none of those.
+# the missing targets are called pending only when the register counts none
+# of those: each then needs a build, a register, a connect or a sync.
 # Prints one state:
 #   none         no target is missing
-#   deployable   every missing target can be deployed
+#   pending      no missing target is held back; agent-tools' setup deploys it
 #   mixed        some may be entries that are not deployed on purpose
+#   uncounted    targets are missing, and REVIEW or UNSUPPORTED is no number
 #   unreadable   MISSING is not a number
 agent_tools_missing_state() {
   if [[ ! "$1" =~ ^[0-9]+$ ]]; then
     printf 'unreadable\n'
   elif [[ "$1" == 0 ]]; then
     printf 'none\n'
+  elif [[ ! "$2" =~ ^[0-9]+$ || ! "$3" =~ ^[0-9]+$ ]]; then
+    printf 'uncounted\n'
   elif [[ "$2" == 0 && "$3" == 0 ]]; then
-    printf 'deployable\n'
+    printf 'pending\n'
   else
     printf 'mixed\n'
   fi

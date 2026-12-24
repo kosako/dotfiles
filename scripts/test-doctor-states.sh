@@ -48,11 +48,12 @@ check_state "human_review of another check needs attention" attention agent_tool
 section "unit: agent-tools targets that are not deployed (#761)"
 check_state "nothing missing" none agent_tools_missing_state 0 0 0
 check_state "nothing missing does not depend on the register" none agent_tools_missing_state 0 null 2
-check_state "missing with no held-back entry is deployable" deployable agent_tools_missing_state 3 0 0
+check_state "missing with no held-back entry is pending" pending agent_tools_missing_state 3 0 0
 check_state "an entry waiting for review makes it mixed" mixed agent_tools_missing_state 3 1 0
 check_state "an unsupported entry makes it mixed" mixed agent_tools_missing_state 3 0 1
-check_state "a missing review count is not 0 here either" mixed agent_tools_missing_state 3 null 0
-check_state "a missing unsupported count is not 0" mixed agent_tools_missing_state 3 0 null
+check_state "a missing review count is neither 0 nor more" uncounted agent_tools_missing_state 3 null 0
+check_state "a missing unsupported count is neither 0 nor more" uncounted agent_tools_missing_state 3 0 null
+check_state "an unreadable count comes before a held-back entry" uncounted agent_tools_missing_state 3 1 ""
 check_state "an empty count is unreadable" unreadable agent_tools_missing_state "" 0 0
 check_state "a null count is unreadable" unreadable agent_tools_missing_state null 0 0
 
