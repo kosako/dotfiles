@@ -6373,15 +6373,19 @@ hg_setup() {
 # hg_expect LABEL -- EXPECT_LINE... [! ABSENT_SUBSTRING...]
 # One doctor run on personal in $hg_home, checked by expect_report
 # (test-lib.sh): the "~" and "!" rules of doctor_expect apply, and an empty
-# ABSENT_SUBSTRING is not skipped (it matches any output).
+# ABSENT_SUBSTRING is not skipped (it matches any output). hg_listed=N in
+# front of it says how many warnings leave their steps to an action (none
+# otherwise); the report stays in hg_out.
+hg_out=""
 hg_expect() {
   local label="$1" out
   shift 2
+  hg_out=""
   if ! out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
     printf '%s\n' "$out" >&2
     fail "test failed: doctor must stay exit 0 (hook gates readiness $label)"
     status=1
-  elif expect_report "$out" "$@"; then
+  elif hg_out="$out" && expect_report "$out" "$@" && unlisted_count_ok "$out" "${hg_listed:-0}"; then
     ok "test passed: hook gates readiness $label"
   else
     fail "test failed: hook gates readiness $label"
@@ -6389,7 +6393,7 @@ hg_expect() {
   fi
 }
 hg_complete="[ok] agent-tools deploy complete: dispatcher + all three gates executable in $hg_deploy (bodies owned by agent-tools sync)"
-hg_wired_incomplete="[warn] agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hg_deploy — or set enableGitHookGates=false and apply"
+hg_wired_incomplete="[warn] agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hg_deploy"
 hg_both_incomplete="[warn] agent-tools deploy incomplete (dispatcher and/or a gate missing in $hg_deploy; agent-tools sync deploys them) and the wiring is also incomplete — commit behavior may be stage-dependent or blocked until sync and apply both complete"
 hg_all_ok="[ok] shims present, executable and managed (each execs the dispatcher): all 23 declared stages in $hg_shims"
 # HG-1) wired + all four deployed -> one ok for all 23 declared shims (#361),
@@ -6496,12 +6500,22 @@ case "$1" in
 esac
 SH
 chmod +x "$hg_fakecz/chezmoi"
-PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
+hg_listed=1 PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
   "[info] 1. ${hg_wired_incomplete#"[warn] "}" "${hg_redeploy_steps}personal-git-identity-gate" "$hg_disarms_step" \
   "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)" \
   "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff)" \
   "[warn] drift: MM .npmrc (inspect with: chezmoi diff)" \
-  ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply"
+  ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply" \
+  "enableGitHookGates=false"
+#        --actions-only ends with the same list and the same count.
+if hg_only="$(env -i PATH="$hg_fakecz:$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" \
+  && [[ -n "$hg_only" && "$hg_only" == "$(sed -n '/^\[info\] == next actions (/,$p' <<< "$hg_out")" ]]; then
+  ok "test passed: hook gates readiness under --actions-only, a missing gate: the list and the count of the full report"
+else
+  printf '%s\n' "${hg_only:-<no output>}" >&2
+  fail "test failed: hook gates readiness under --actions-only, a missing gate: want the list and the count of the full report"
+  status=1
+fi
 # HG-2c) with the deploy complete the same status is plain drift, file by file.
 hg_setup 1 "${hg_all[@]}"
 PATH="$hg_fakecz:$PATH" hg_expect "wired + complete deploy + the same chezmoi status -> each file its own drift action" -- \
@@ -6513,7 +6527,20 @@ rm -rf "$hg_fakecz"
 hg_setup 1 "${hg_all[@]}"
 chmod 644 "$hg_deploy/personal-public-safety-gate"
 hg_expect "wired + a non-executable gate -> BLOCKED warning" -- \
-  "$hg_wired_incomplete" ! "$hg_complete"
+  "$hg_wired_incomplete" "${hg_redeploy_steps}personal-public-safety-gate" ! "$hg_complete"
+#        With a dispatcher that has the owner-execute bit but that this user
+#        cannot read (0100), the first action names both: with the gate alone
+#        fixed, an apply arms the gates and every commit is blocked (Codex
+#        review on PR #769). Skipped under root (it reads a mode-0100 file).
+chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
+  ok "test skipped: hook gates readiness with a non-executable gate and an unreadable dispatcher (this user reads a mode-0100 file)"
+else
+  hg_expect "wired + a non-executable gate + an unreadable dispatcher (0100) -> both named in the first action" -- \
+    "[info] 1. ${hg_wired_incomplete#"[warn] "}" \
+    "${hg_redeploy_steps}personal-public-safety-gate; not readable and executable by this user: personal-git-hook-dispatcher" "$hg_disarms_step" \
+    ! "$hg_complete"
+fi
 # HG-3b) a searchable directory is not a deployed script, even with -x
 #        (before #392 doctor counted one as deployed); core.hooksPath in its
 #        absolute form is the managed directory too.
@@ -6553,7 +6580,7 @@ hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> ea
 #        Skipped where the host has no such file, and the read-bit cases
 #        under root (root reads a mode-0100 file).
 hg_unrunnable_wired() {
-  printf '[warn] agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry): %s in %s — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode) — or set enableGitHookGates=false and apply' "$1" "$hg_deploy"
+  printf '[warn] agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry): %s in %s — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode)' "$1" "$hg_deploy"
 }
 hg_unrunnable_unwired() {
   printf '[warn] agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry): %s in %s — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)' "$1" "$hg_deploy"
@@ -6573,7 +6600,8 @@ hg_fix_apply="        \$ chezmoi apply   # only after the agent-tools deploy is 
 # the caller's PATH) lists the fix of hg_fix_lines as one action with its
 # three steps in a row, the hooksPath action's apply waits for it, and every
 # chezmoi apply step of the whole list comes after the fix (two at least:
-# the signing file's and the hooksPath's).
+# the signing file's and the hooksPath's). It ends with the count of the
+# full report hg_expect just made.
 hg_fix_first_ok() {
   local out rc=0 line fix_end applies apply_first
   out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || rc=$?
@@ -6589,7 +6617,7 @@ hg_fix_first_ok() {
     && steps_consecutive "$out" "$hg_fix_lsl" "$hg_fix_how" \
     && grep -Fxq -- "$hg_fix_apply" <<< "$out" \
     && [[ -n "$fix_end" && -n "$apply_first" && "$apply_first" -gt "$fix_end" ]] \
-    && [[ "$(wc -w <<< "$applies" | tr -d ' ')" -ge 2 ]]; then
+    && [[ "$(wc -w <<< "$applies" | tr -d ' ')" -ge 2 && "${out##*$'\n'}" == "${hg_out##*$'\n'}" ]]; then
     ok "test passed: hook gates readiness under --actions-only, $1: the fix of owner and mode comes before every chezmoi apply in the list (applies on lines $applies, fix ending on line $fix_end)"
   else
     printf '%s\n' "${out:-<no output>}" >&2
@@ -6607,12 +6635,12 @@ if [[ -r "$hg_deploy/personal-git-hook-dispatcher" ]]; then
   ok "test skipped: hook gates readiness with an unreadable dispatcher (this user reads a mode-0100 file)"
 else
   hg_fix_lines personal-git-hook-dispatcher
-  hg_expect "wired + a dispatcher with the owner-execute bit but no read bit (0100) -> BLOCKED, not complete, and the fix comes first" -- \
+  hg_listed=1 hg_expect "wired + a dispatcher with the owner-execute bit but no read bit (0100) -> BLOCKED, not complete, and the fix comes first" -- \
     "$(hg_unrunnable_wired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" \
     ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
   hg_setup 0 "${hg_all[@]}"
   chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
-  hg_expect "not wired + an unreadable dispatcher (0100) -> apply would arm what cannot run, the fix is its own action and the hooksPath apply waits for it" -- \
+  hg_listed=1 hg_expect "not wired + an unreadable dispatcher (0100) -> apply would arm what cannot run, the fix is its own action and the hooksPath apply waits for it" -- \
     "$(hg_unrunnable_unwired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
     ! "$hg_complete" "$hg_both_incomplete" "after agent-tools has deployed the dispatcher"
   hg_fix_first_ok "not wired + an unreadable dispatcher (0100)"
@@ -6622,13 +6650,13 @@ if hg_other="$(other_owner_exec_file)"; then
   hg_setup 1 "${hg_all[@]}"
   rm -f "$hg_deploy/personal-ai-trailer-gate"
   ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
-  hg_expect "wired + a gate of another user this user cannot execute -> BLOCKED, not complete, and the fix comes first" -- \
+  hg_listed=1 hg_expect "wired + a gate of another user this user cannot execute -> BLOCKED, not complete, and the fix comes first" -- \
     "$(hg_unrunnable_wired personal-ai-trailer-gate)" "[warn] $hg_fix_reason" \
     ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
   hg_setup 0 "${hg_all[@]}"
   rm -f "$hg_deploy/personal-ai-trailer-gate"
   ln -s "$hg_other" "$hg_deploy/personal-ai-trailer-gate"
-  hg_expect "not wired + a gate of another user this user cannot execute -> apply would arm what cannot run, the fix is its own action" -- \
+  hg_listed=1 hg_expect "not wired + a gate of another user this user cannot execute -> apply would arm what cannot run, the fix is its own action" -- \
     "$(hg_unrunnable_unwired personal-ai-trailer-gate)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
     ! "$hg_complete" "$hg_wired_incomplete" "$hg_both_incomplete"
   hg_fix_first_ok "not wired + a gate of another user this user cannot execute"
@@ -9338,6 +9366,37 @@ else
   fail "test failed: doctor must stay exit 0 with a token line present"
   status=1
 fi
+
+#     With a chezmoi that reports ~/.npmrc as drifted, the token's action
+#     still comes before every chezmoi step of the list, and no step diffs
+#     the file: the diff would show the token, and an apply first would take
+#     away what npm logout needs (Codex review on PR #769).
+dr_fakecz="$fixture_home/dr-fakecz"
+mkdir -p "$dr_fakecz"
+cat > "$dr_fakecz/chezmoi" <<'SH'
+#!/bin/sh
+case "$1" in
+  --version) echo "chezmoi version v0.0.0-fake" ;;
+  status) printf '%s\n' "MM .npmrc" " M .zshrc" ;;
+esac
+SH
+chmod +x "$dr_fakecz/chezmoi"
+dr_rc=0
+dr_out="$(HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || dr_rc=$?
+dr_first_chezmoi="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$dr_out" | grep -F '        $ chezmoi ' | head -n 1 || true)"
+if [[ "$dr_rc" -eq 0 && "$dr_first_chezmoi" == "        \$ chezmoi apply $dr_home/.npmrc" ]] \
+  && expect_report "$dr_out" \
+    "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the token; the npmrc token action has the steps" \
+    "[warn] drift:  M .zshrc (inspect with: chezmoi diff)" \
+    ! "chezmoi diff $dr_home/.npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
+  && unlisted_count_ok "$dr_out" 1; then
+  ok "test passed: a drifted npmrc with a token -> npm logout before every chezmoi step, and no diff of the file"
+else
+  printf '%s\n' "${dr_out:-<no output>}" >&2
+  fail "test failed: a drifted npmrc with a token -> want npm logout before every chezmoi step and no diff of the file (exit $dr_rc, first chezmoi step: ${dr_first_chezmoi:-none})"
+  status=1
+fi
+rm -rf "$dr_fakecz"
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the
 # headerless file is planted here and checked by DRIFT-C's clean-status run

@@ -379,6 +379,27 @@ expect_report() {
   return 1
 }
 
+# unlisted_count_ok OUTPUT LISTED — whether the last line of doctor's full
+# report OUTPUT counts the [warn] lines no next action answers (#763): all of
+# them less the actions and the LISTED ones whose steps another action has
+# (warn_listed). With none left there is no such line. Says why not on
+# stderr.
+unlisted_count_ok() {
+  local out="$1" warns actions want last
+  warns="$(sed '/^\[info\] == next actions (/,$d' <<< "$out" | grep -c '^\[warn\] ' || true)"
+  actions="$(sed -n 's/^\[info\] == next actions (\([0-9][0-9]*\)) ==$/\1/p' <<< "$out")"
+  want=$((warns - ${actions:-0} - $2))
+  last="$(grep -F '[warn] warnings with no step in this list: ' <<< "$out" || true)"
+  if [[ -n "$actions" && "$want" -eq 0 && -z "$last" ]] \
+    || [[ -n "$actions" && "$want" -gt 0 && "${out##*$'\n'}" == "$last" \
+      && "$last" == "[warn] warnings with no step in this list: $want (their [warn] lines are in the report without --actions-only)" ]]; then
+    return 0
+  fi
+  printf 'warnings without a step: want %s (%s warnings, %s actions, %s listed elsewhere), last line: %s\n' \
+    "$want" "$warns" "${actions:-no}" "$2" "${last:-none}" >&2
+  return 1
+}
+
 # kill_tree (KILL a PID and its descendants, stopping each before listing
 # its children) lives in lib-policy.sh, shared with doctor's probe cleanup
 # (#423).
