@@ -94,7 +94,7 @@ project ではそれらが承認なしに走る(managed の deny / ask は allow
 1 段下に置いた repo も。#445)の allow を外向きの probe で評価し、managed の floor と
 project 自身の deny / ask が止めないものを warn する(rule の
 中身は出さない。一致の規則は [scripts/README](../scripts/README.md) の doctor の AI policy)。対処はその file から
-該当の allow を外し、都度承認に戻すこと。
+該当の allow を外すこと。外した後に人に聞くかは mode で決まる([ai-policy](ai-policy.md) の「動かし方ごとの止まり方」)。
 
 ## apply の仕組み(modify script、#360)
 
@@ -193,7 +193,8 @@ default branch でなく、tip が merged の PR の head と一致すること�
 - 規則は deny → ask → allow の順に見る。`git branch -D` を直接打てば、今までどおり確認になる。
 - Bash の規則は command の文字列に当たるので、`~/` で書く。絶対 path や `$HOME` の形では当たらず、rule の無い command と同じ扱いになる
   (Manual は人に聞き、auto は分類器が判定する。[ai-policy](ai-policy.md) の「動かし方ごとの止まり方」)。
-- `&&` などでつないだ command は Claude Code が分けて照合し、つないだ先が allow に無ければ、上と同じ扱いになる。
+- `&&` などでつないだ command は Claude Code が分けて照合し、deny と ask はつないだ先にも効く。つないだ先がどの rule にも
+  当たらなければ、上と同じ扱いになる。
 - 手順の守りであって境界ではない。script は agent と同じ OS user が書き換えられる。
 
 **破壊的な git・hook の skip・参照先 note(#304)**: agent-tools#204 が hook を作らずに各 host の permission へ

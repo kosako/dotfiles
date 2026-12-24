@@ -35,10 +35,11 @@ AI tool の導入は software catalog の capability(`installPackages` / `instal
   Claude の床は gh の read を allow にしていない。`gh auth status` は prefix 一致の allow では
   token を表示する flag を除外できないため、引数なしも含めて allow から外し都度承認とする。
   `git clone` も allow に**入れない**
-  (任意 remote への network 取得で、URL 自体が injection 下では covert channel になる —
-  都度承認)。
+  (任意 remote への network 取得で、URL 自体が injection 下では covert channel になる)。allow に無い command が Codex で
+  どう止まるかは、下の「動かし方ごとの止まり方」。
 - **マシン外に出る操作(push・PR/issue/comment 作成・release・外部送信)と昇格系(sudo・auth login)は、tool の allow に
-  入れない**。allow に入れた操作は、人も分類器も見ないまま走る。例外は、Claude の allow に置いた次の 3 つだけ。
+  入れない**。allow だけに当たった操作は、人に聞かずに走る(deny か ask にも当たれば、そちらが優先される)。GitHub を読むだけの
+  command の allow は、上の read の規則で決める。それ以外で allow に入れている例外は、Claude の次の 3 つだけ。
   - `personal-merged-branch-cleanup` の 1 本(#505)。`--remote` で remote の branch を消すが、個人の repo で、merge 済みで、
     失う commit が無いことを script が確かめてから比較つきで消す。
   - 手元の file から足す `WebFetch(domain:<host>)`(#538)。読み取りだけで、host は人が 1 つずつ書いた先に限り(`*` は
@@ -50,11 +51,12 @@ AI tool の導入は software catalog の capability(`installPackages` / `instal
     tool の説明で確かめたもので、実際の送信は試していない。
 - **外向きの操作は、誰が決めてよいかで 2 つに分ける**(#758)。これは方針で、実際に止まるかは動かし方で違う(下の
   「動かし方ごとの止まり方」)。確認の画面が出ない動かし方では、agent が自分から人に聞く。
-  - 人の確認が要る操作: 下の「Prohibited By Default」と「Approval Required」の操作、昇格系、個人の repo でない先への
-    書き込み。どちらの一覧にも無い外向きの操作も、こちらとして扱う。
-  - 個人の repo で agent がしてよい操作: feature branch への push、Issue・PR・コメントの作成、別の AI の review と必須の
-    check を満たした PR の merge。条件の正本は、agent-tools が配る運用 instruction の「個人 project の GitHub の操作と
-    merge」。制限を緩める PR だけは、人が merge する(上の #738)。
+  - 個人の repo で agent がしてよい操作: agent-tools が配る運用 instruction の「個人 project の GitHub の操作と merge」が、
+    条件つきで認めるもの。例えば、feature branch への push、Issue・PR・コメントの作成、CI の再実行、別の AI の review と必須の
+    check を満たした PR の merge。制限を緩める PR と、緩めるかを見分けられない PR は、人が merge する
+    ([github-workflow](github-workflow.md) の「agent の制限を緩める PR」)。
+  - 人の確認が要る操作: それ以外の外向きの操作すべて。昇格系、個人の repo でない先への書き込み、下の「Prohibited By Default」と
+    「Approval Required」の操作を含む。
   - 将来は、write-gate hook(未実装。#131 はこれを実装せずに close。現在は追跡 issue なし)で、「untrusted がセッションに
     無ければ自律許可」の context-gated に置き換える(下記 #119 節の write 規則が目標形)。
 - **一時許可は堆積させず棚卸しする**。Codex rules はリセット操作を機械化済み
@@ -101,8 +103,9 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
   の allow はユーザー判断で残す)。複数の rule に一致すると最も厳しい判定が勝つので、forbidden / prompt は allow に
   優先する(`codex execpolicy check` で実測)。Codex の rules は command しか見ないので、note への書き込みの deny に
   相当するものは無い。どれも command の文字列への照合で、steering であって境界ではない。既にある branch の先端を付け替える
-  `git checkout -B`・`git switch -C`・`git branch -C` は、`branch -f` と結果が同じだが、どの床も確認の対象に入れていない
-  (新しい branch を作るときにも使う形で、消えた commit は reflog から戻せる。#758)。
+  `git checkout -B`・`git switch -C`・`git branch -C` は、`branch -f` と同じく commit を branch から外しうるが、どの床も
+  確認の対象に入れていない(新しい branch を作るときにも使う形。#758)。`git branch -C` は上書き先の branch の reflog も置き換えるので、
+  外れた commit をその reflog からは探せない。
 - 上の項目を除き、ローカルでの書き込みや破壊的な操作(`rm` など)の確認要否は原則では定めず、tool の既定に委ねる(OpenCode は
   bash を既定 ask にして local の command だけを allow に戻し、read / edit は allow all の上に床を置く形、Claude Code は managed settings に mode を置かず、起動時の mode に従う形、
   Codex は承認 rules の baseline と codex 所有の approval_policy に従う形)。
@@ -131,14 +134,16 @@ Claude Code(2.1.358、2026-12-24 に実測。personal の permissions)。端末�
 | deny に当たる(secret の表示と読み取り、`git commit --no-verify`) | 拒否 | 拒否 | 拒否 |
 | ask に当たる(作業を捨てる git、`op`、`aws`) | 人に聞く | 人に聞く | 拒否 |
 | rule の無い外向きと昇格(`git push`、PR の作成、`gh release create`、`npm publish`、`sudo`) | **限界**: 分類器の model だけが判定する | 人に聞く | 拒否 |
-| rule の無い、消す・付け替える操作(`rm`、`git checkout -B`) | **限界**: 作業 directory の中の `rm` は判定も無しに走り、`git checkout -B` は分類器だけが判定する | 人に聞く | 拒否 |
+| 確認の対象に入れていない、消す・付け替える操作(`rm`、`git checkout -B`) | **限界**: 作業 directory の中の `rm` は判定も無しに走り、`git checkout -B` は分類器だけが判定する | 人に聞く | 拒否 |
 
 - `-p` に `--permission-mode auto` を付けると、下の 2 行は対話の auto と同じになる。ask は拒否のまま。その中の
   subagent でも、上の 3 行は同じ結果だった。
 - 本物の分類器が何を止めるかは測っていない。模擬の分類器が「止める」と答えれば走らず、「許す」と答えれば人に聞かずに走る
   ことだけを確かめた。分類器が止めることを前提に rule を決めない。
-- 測り方: 使い捨ての home、この repo から描いた permissions、loopback の模擬の model、ダミーの command。`-p` では deny 27 形・
-  ask 22 形・外向き 12 形を打ち、対話では各欄 1〜5 形を打った。Bash と Read だけの結果で、WebFetch と MCP は測っていない。
+- 測り方: 使い捨ての home、この repo から描いた permissions、loopback の模擬の model、ダミーの command。`-p` の auto と
+  Manual では、deny 27 形・ask 22 形・外向きと昇格 12 形と、4 行目の形(auto は 4 形、Manual は 2 形)を打った。mode の指定なしの
+  `-p` は Manual と同じ mode で始まり、4 行から選んだ 16 形の結果も Manual と同じだった。対話では各欄 1〜5 形を打った。
+  Bash と Read だけの結果で、WebFetch と MCP は測っていない。
 - この測り方は、分類器を手元に向ける `CLAUDE_CODE_AUTO_MODE_SERVER=0` に頼る。Claude Code は、2027-02-16 からこの指定が
   効かなくなると表示する。その後は、auto の欄を別の方法で測る。
 
@@ -151,11 +156,14 @@ sandbox)。「rules を読む無人」は、approval_policy が `never` の `cod
 | prompt に当たる command(作業を捨てる git、`op`、`security`) | 人に聞く | 拒否 | **限界**: sandbox の中で、聞かずに走る |
 | `~/.ssh` と `~/.aws` の file の読み取り | sandbox が止める | sandbox が止める | sandbox が止める |
 | rule の無い外向き(`git push`、PR の作成) | 聞かずに走るが、sandbox が network を止める | 対話と同じ | 対話と同じ |
-| rule の無い、消す・付け替える操作(`rm`、`git checkout -B`) | **限界**: 聞かずに走る。書ける先は sandbox が決める | 対話と同じ | 対話と同じ |
-| sandbox の制限を緩める要求(`require_escalated`) | 人に聞く | 拒否 | 拒否 |
+| 確認の対象に入れていない、消す・付け替える操作(rule の無い `rm`、`git checkout` の allow に当たる `git checkout -B`) | **限界**: 聞かずに走る。書ける先は sandbox が決める | 対話と同じ | 対話と同じ |
+| sandbox の制限を緩める要求(`require_escalated`) | 人に聞く。allow に当たる command は、聞かずに走る | 拒否 | 拒否 |
 
-- sandbox が書き込みを許す先は、`workspace-write`(worker と普段の設定)では作業 directory・`/tmp`・`$TMPDIR`。`read-only`
-  (review)では、どこにも書けなかった。
+- 書き込みは、作業 directory・`/tmp`・`$TMPDIR` の 3 か所で試した。`workspace-write`(worker と普段の設定)ではどれにも書け、
+  `read-only`(review)ではどれにも書けなかった。
+- allow に当たる command(`git checkout -B`、`gh pr view`)も、緩める要求を付けなければ sandbox の中で走り、network は閉じて
+  いた。緩める要求を認めた後に何ができるかは、この表では扱わない。
+- 3 列目は、agent-tools の起動と同じく `--ignore-user-config` も付けて測った。
 - 測り方は Claude Code と同じで、対話は app-server に client をつないで承認の要求を見た。network は、loopback への `curl` が
   つながらないことで確かめた。
 - requirements.toml の無い Mac では、`~/.ssh` と `~/.aws` の行は成り立たない(rules では file の読み取りを止められない)。

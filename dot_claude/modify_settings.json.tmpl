@@ -39,10 +39,9 @@
           secret floor (epic #119) live on personal WITHOUT enforceAiSandbox's
           egress block. Read() denies are the PRIMARY axis (they bind the Read
           tool regardless of which command would print the file); the Bash
-          matchers are bypassable steering (xxd / less / python open() slip
-          through; Claude Code applies the Read denies to the file commands
-          it knows, cat and head among them, measured on 2.1.358, #758), so
-          per-path Bash enumeration is deliberately NOT attempted (#136).
+          matchers are bypassable steering (docs/claude-settings.md lists what
+          slips through), so per-path Bash enumeration is deliberately NOT
+          attempted (#136).
        2. gateGitHubMcp: deny the github MCP server.
           gateUnusedClaudeMcp (#341): deny the MCP that Claude Code is
           connected to but does not use day to day — the claude.ai hosted
@@ -146,10 +145,8 @@
        five prompts coincided with one; four were in a form these rules match
        (the fifth named the home directory by a relative path). A search can
        start from the directory that can hold the answer (the repo, its
-       parent, ~/.claude), so deny rather than ask: an ask is rejected under
-       -p, which is a deny anyway, and waits forever in an interactive
-       session that nobody watches, while a denied agent can narrow the
-       search. Kept to the start point right after `find`.
+       parent, ~/.claude), so deny rather than ask (docs/claude-settings.md).
+       Kept to the start point right after `find`.
        Claude Code 2.1.332 was seen to read more than the text: the same four
        rules also denied the command behind cd / && / a pipe / $(...) / a
        subshell / a loop / a second line / LC_ALL=C / timeout / command, as
@@ -307,7 +304,7 @@
        Only WebFetch(domain:<host>) is accepted, with the host spelled
        out: a DNS name or IPv4 host of two or more labels, no * (a * widens
        the rule to subdomains or to every host). docs/ai-policy.md keeps
-       every other outbound action prompting, so one local file cannot turn
+       every other outbound action out of allow, so one local file cannot turn
        git push or Bash(*) into no-prompt. The deny and ask lists above
        still win: Claude Code evaluates deny, then ask, then allow, and an
        allow never carves an exception out of them. Any other line, or a file
