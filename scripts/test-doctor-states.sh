@@ -49,10 +49,10 @@ section "unit: the step that applies one target (#764)"
 step_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-states.XXXXXX")"
 trap 'rm -rf "$step_dir"' EXIT
 mkdir -p "$step_dir/there"
-check_state "the parent is there: no -P, which would change its mode" "\$ chezmoi apply $(printf '%q' "$step_dir/there/f")" chezmoi_apply_step "$step_dir/there/f"
-check_state "the parent is missing" "\$ chezmoi apply -P $(printf '%q' "$step_dir/none/f")" chezmoi_apply_step "$step_dir/none/f"
+check_state "the parent is there: no -P, which would change its mode" "\$ chezmoi apply $(shell_quote_safe "$step_dir/there/f")" chezmoi_apply_step "$step_dir/there/f"
+check_state "the parent is missing" "\$ chezmoi apply -P $(shell_quote_safe "$step_dir/none/f")" chezmoi_apply_step "$step_dir/none/f"
 check_state "the parent of one of two is missing: -P for that one only, and a space is quoted" \
-  "\$ chezmoi apply $(printf '%q' "$step_dir/there/a b") && chezmoi apply -P $(printf '%q' "$step_dir/none/f")" \
+  "\$ chezmoi apply $(shell_quote_safe "$step_dir/there/a b") && chezmoi apply -P $(shell_quote_safe "$step_dir/none/f")" \
   chezmoi_apply_step "$step_dir/none/f" "$step_dir/there/a b"
 # A targeted step written out by hand would miss the parents, so after
 # `$ chezmoi apply` only the end of the string or a comment may follow. The

@@ -1244,7 +1244,7 @@ gi_check personal "[ok] global gitignore: managed $gi_managed is what git reads;
 rm -f "$gi_managed"
 if out="$(env -i PATH="$PATH" HOME="$gi_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq -- "[warn] global gitignore missing: $gi_managed (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" <<< "$out" \
-  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$gi_managed")" <<< "$out"; then
+  && grep -Fxq -- "        \$ chezmoi apply $(shell_quote_safe "$gi_managed")" <<< "$out"; then
   ok "test passed: global gitignore missing -> action, and the apply step %q-escaped"
 else
   printf '%s\n' "${out:-<no output>}" >&2
@@ -1404,7 +1404,7 @@ rm -f "$hc_managed"
 if hc_run personal \
   && grep -Fxq -- "$hc_missing_defaults" <<< "$hc_out" \
   && ! grep -Fq "points herdr at" <<< "$hc_out" \
-  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$hc_managed")" <<< "$hc_out"; then
+  && grep -Fxq -- "        \$ chezmoi apply $(shell_quote_safe "$hc_managed")" <<< "$hc_out"; then
   ok "test passed: herdr config missing -> action with the apply step"
 else
   printf '%s\n' "${hc_out:-<no output>}" >&2
@@ -1670,7 +1670,7 @@ ob_rc=0
 ob_out="$(ob_doctor "$ob_path" personal 2>&1)" || ob_rc=$?
 if [[ "$ob_rc" -eq 0 ]] \
   && grep -Fxq -- "[warn] otel backend definition missing: $ob_managed (otel-backend module) — the container cannot be created or updated from the pinned definition (a container already running keeps running)" <<< "$ob_out" \
-  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$ob_home/.config/otel-lgtm")" <<< "$ob_out" \
+  && grep -Fxq -- "        \$ chezmoi apply $(shell_quote_safe "$ob_home/.config/otel-lgtm")" <<< "$ob_out" \
   && [[ ! -s "$ob_state/calls" ]]; then
   ok "test passed: otel backend definition missing -> action with the apply step, nothing probed"
 else
@@ -2290,7 +2290,7 @@ cv_running="[ok] CI runner VM: profile ci is running"
 cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
 cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
 cv_dns_ok="[ok] CI runner VM: the VM resolves github.com"
-cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(printf '%q' "$cv_managed") && chezmoi apply -P $(printf '%q' "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
+cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(shell_quote_safe "$cv_managed") && chezmoi apply -P $(shell_quote_safe "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
 cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
 # cv_calls_are LINE... — the call log holds exactly these lines, in order.
 cv_calls_are() {
@@ -2341,7 +2341,7 @@ cv_rc=0
 cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
 if [[ "$cv_rc" -eq 0 ]] \
   && grep -Fxq -- "[warn] CI runner VM definition missing: $cv_managed (ci-runner-vm module) — colima start --profile ci without it makes a VM on Colima's defaults: \$HOME shared writable, ~/.ssh/config rewritten, the docker context switched, and no guard" <<< "$cv_out" \
-  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$cv_managed")" <<< "$cv_out" \
+  && grep -Fxq -- "        \$ chezmoi apply $(shell_quote_safe "$cv_managed")" <<< "$cv_out" \
   && [[ ! -s "$cv_state/calls" ]]; then
   ok "test passed: CI runner VM definition missing -> action with the apply step, nothing probed"
 else
@@ -2968,13 +2968,13 @@ sdh_ready "not running" 0
 rm -f "$sdh_plist"
 sdh_expect "plist missing -> action naming the apply" -- \
   "[warn] Stream Deck heal plist missing: $sdh_plist (streamdeck-heal module)" \
-  "        \$ chezmoi apply $(printf '%q' "$sdh_plist")" \
+  "        \$ chezmoi apply $(shell_quote_safe "$sdh_plist")" \
   ! "Stream Deck heal: job" "Stream Deck heal job"
 sdh_ready "not running" 0
 rm -f "$sdh_wrapper"
 sdh_expect "wrapper missing -> action naming the apply" -- \
   "[warn] Stream Deck heal wrapper missing or not executable: $sdh_wrapper (streamdeck-heal module)" \
-  "        \$ chezmoi apply $(printf '%q' "$sdh_wrapper")" \
+  "        \$ chezmoi apply $(shell_quote_safe "$sdh_wrapper")" \
   ! "Stream Deck heal: job" "Stream Deck heal job"
 if [[ ! -s "$sdh_state/calls" ]]; then
   ok "test passed: Stream Deck heal with a managed file missing asks launchctl nothing"
@@ -3270,7 +3270,7 @@ pa_healthy
 rm -rf "${pa_wrapper%/*}"
 pa_expect "wrapper and its directory missing -> action naming the apply with the parents" -- \
   "[warn] private-backup auto wrapper missing or not executable: $pa_wrapper (private-backup-auto module)" \
-  "        \$ chezmoi apply -P $(printf '%q' "$pa_wrapper")" \
+  "        \$ chezmoi apply -P $(shell_quote_safe "$pa_wrapper")" \
   ! "$pa_loaded" "not loaded"
 mkdir -p "${pa_wrapper%/*}"
 # PA-7) work does not list the module: a plist left in place -> action
@@ -3408,7 +3408,7 @@ ur_fake 0 "$ur_usage" 0
 if ur_out="$(env -i PATH="$PATH" HOME="$ur_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq -- "$ur_missing" <<< "$ur_out" \
   && ! grep -Fq "points agent-tools at" <<< "$ur_out" \
-  && grep -Fxq -- "        \$ chezmoi apply -P $(printf '%q' "$ur_config")" <<< "$ur_out"; then
+  && grep -Fxq -- "        \$ chezmoi apply -P $(shell_quote_safe "$ur_config")" <<< "$ur_out"; then
   ok "test passed: usage reader missing -> action with the apply step"
 else
   printf '%s\n' "${ur_out:-<no output>}" >&2
@@ -3487,7 +3487,7 @@ ur_asked_check "rejected + XDG_CONFIG_HOME elsewhere -> --check run" yes
 ur_fake 0 "$ur_usage" 3 "personal-usage-reader: no config file"
 if ur_out="$(env -i PATH="$PATH" HOME="$ur_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq -- "[warn] usage reader config $ur_config absent per personal-usage-reader --check (exit 3), though doctor found it a moment earlier — agent-tools runs with no usage reader (assignment ignores the remaining budget; the maintenance sweep stays small)" <<< "$ur_out" \
-  && grep -Fxq -- "        \$ chezmoi apply $(printf '%q' "$ur_config")" <<< "$ur_out" \
+  && grep -Fxq -- "        \$ chezmoi apply $(shell_quote_safe "$ur_config")" <<< "$ur_out" \
   && ! grep -Fq "contract not checked" <<< "$ur_out"; then
   ok "test passed: usage reader --check exit 3 -> missing action with the apply step"
 else
@@ -5791,7 +5791,7 @@ id_expect() {
 # reset_step_in OUTPUT HOME_DIR [-P] — OUTPUT has the step that applies the
 # reset of HOME_DIR, with -P where its directory is missing too.
 reset_step_in() {
-  grep -Fxq -- "        \$ chezmoi apply${3:+ $3} $(printf '%q' "$2/.config/git-profile/identity-reset.gitconfig")" <<< "$1"
+  grep -Fxq -- "        \$ chezmoi apply${3:+ $3} $(shell_quote_safe "$2/.config/git-profile/identity-reset.gitconfig")" <<< "$1"
 }
 id_partial_tail="— commits under @R@ get an empty ident (a missing name is refused; a missing email is accepted as <> and shows as no-identity in the prompt)"
 id_bare_tail="— git rejects the whole identity (fatal: missing value), so commits under @R@ fail until it is fixed"
@@ -5900,7 +5900,7 @@ rm -f "$oc_floor"
 if oc_out="$(HOME="$fixture_home" PATH="$oc_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
   if grep -Fxq "[ok] opencode: $oc_fakebin/opencode" <<< "$oc_out" \
     && grep -Fq "[warn] opencode-settings module active but the managed floor is missing: $oc_floor" <<< "$oc_out" \
-    && grep -Fxq -- "        \$ chezmoi apply -P $(printf '%q' "$oc_floor")" <<< "$oc_out" \
+    && grep -Fxq -- "        \$ chezmoi apply -P $(shell_quote_safe "$oc_floor")" <<< "$oc_out" \
     && grep -Fxq "[info] - opencode credential store present: $oc_auth (existence only; contents never read)" <<< "$oc_out" \
     && ! grep -Fq "$oc_canary_provider" <<< "$oc_out" && ! grep -Fq "$oc_canary_key" <<< "$oc_out"; then
     ok "test passed: OpenCode floor missing on personal is an action with the apply step; credential store reported by existence only (canaries absent)"
@@ -5998,7 +5998,7 @@ if cx_out="$(cx_run "$cx_root/scripts/doctor.sh" personal)"; then
   cx_expect "profile files missing on personal are actions" "$cx_out" \
     "[warn] codexReviewEffort=xhigh but $cx_review is missing — personal-codex-review falls back to the config.toml defaults" \
     "[warn] codexWorkerEffort=high but $cx_worker is missing — personal-codex-worker falls back to the config.toml defaults" \
-    "        \$ chezmoi apply -P $(printf '%q' "$cx_review")" "        \$ chezmoi apply -P $(printf '%q' "$cx_worker")"
+    "        \$ chezmoi apply -P $(shell_quote_safe "$cx_review")" "        \$ chezmoi apply -P $(shell_quote_safe "$cx_worker")"
   cx_unflagged "CODEX_HOME unset" "$cx_out"
 else
   doctor_exit_fail "Codex profiles, missing" "$?" "$cx_out"
@@ -6419,7 +6419,7 @@ hg_setup 1 "${hg_all[@]}"
 rm -f "$hg_shims/pre-push"
 hg_expect "wired + one pass-through shim missing -> named" -- \
   "[warn] shim missing, not a regular file, or not executable: pre-push in $hg_shims" \
-  "        \$ chezmoi apply $(printf '%q' "$hg_shims/pre-push")   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)" \
+  "        \$ chezmoi apply $(shell_quote_safe "$hg_shims/pre-push")   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)" \
   ! "shims present, executable and managed"
 # HG-1c) a hook installer followed core.hooksPath into the shared directory
 #        and replaced the pre-push and post-merge shims with LFS-like hooks
@@ -8931,7 +8931,7 @@ for go_case in default-gopath elsewhere no-path query-fails query-fails-no-path 
         grep -Fq "[warn] go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_out" \
           && ! grep -Fq "[ok] go install target" <<< "$go_out" \
           && grep -Fq "go install target is $fixture_home/toolchain/bin, not ~/go/bin" <<< "$go_only" \
-          && grep -Fq "chezmoi apply $(printf '%q' "$fixture_home/.zshenv") && chezmoi apply -P $(printf '%q' "$fixture_home/.config/mise/config.toml")" <<< "$go_only" \
+          && grep -Fq "chezmoi apply $(shell_quote_safe "$fixture_home/.zshenv") && chezmoi apply -P $(shell_quote_safe "$fixture_home/.config/mise/config.toml")" <<< "$go_only" \
           && grep -Fq "\$ exec env -u GOBIN -u GOPATH zsh -l" <<< "$go_only" && go_ok=1
         ;;
       no-path)
@@ -10092,7 +10092,7 @@ nt_dt_cfg="$nt_home/.config/dotfiles/dev-tunnel.local"
 nt_dt_state="$nt_home/.local/state/dotfiles/dev-tunnel"
 if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
   && grep -Fxq "[warn] dev-tunnel missing or not executable: $nt_dt_cmd (dev-tunnel module)" <<< "$nt_out" \
-  && grep -Fxq "        \$ chezmoi apply -P $(printf '%q' "$nt_dt_cmd")" <<< "$nt_out" \
+  && grep -Fxq "        \$ chezmoi apply -P $(shell_quote_safe "$nt_dt_cmd")" <<< "$nt_out" \
   && grep -Fxq "[info] - dev-tunnel: not configured: write \"host <ssh alias>\" and \"ports <port> ...\" to $nt_dt_cfg to use it (docs/dev-tunnel.md)" <<< "$nt_out" \
   && ! grep -Fq "dev-tunnel: its control socket" <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
   ok "test passed: dev-tunnel absent (personal): the command is an action, the configuration not configured, ssh never run"
