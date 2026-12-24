@@ -98,7 +98,8 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
   ([claude-settings](claude-settings.md))、OpenCode は `permission` の床の `bash` と `edit`
   ([opencode-settings](opencode-settings.md))、Codex は承認 rules の `prompt` / `forbidden` で実装している。Codex の
   rules は argv の **prefix** にしか一致しないので、option が subcommand の直後にある形だけを拾う(`git commit -m x
-  --no-verify`、`git reset HEAD --hard`、`git -C dir ...`、`+refspec` の push は拾わない。merge / rebase / am / pull の
+  --no-verify`、`git reset HEAD --hard`、`git -C dir ...`、`+refspec` の push は拾わない。直後にあっても、引数に `~` などを
+  含む形は拾わない。下の「動かし方ごとの止まり方」。merge / rebase / am / pull の
   直後の `--no-verify` は prompt。`git commit` / `git checkout`
   の allow はユーザー判断で残す)。複数の rule に一致すると最も厳しい判定が勝つので、forbidden / prompt は allow に
   優先する(`codex execpolicy check` で実測)。Codex の rules は command しか見ないので、note への書き込みの deny に
@@ -159,9 +160,10 @@ sandbox)。「rules を読む無人」は、approval_policy が `never` の `cod
 | 確認の対象に入れていない、消す・付け替える操作(rule の無い `rm`、`git checkout` の allow に当たる `git checkout -B`) | **限界**: 聞かずに走る。書ける先は sandbox が決める | 対話と同じ | 対話と同じ |
 | sandbox の制限を緩める要求(`require_escalated`) | 人に聞く。allow だけに当たる command は、聞かずに走る | 拒否 | 拒否 |
 
-- 表の「`~` などを含む」は、`~`・`^`・`$` か `>` の redirect が command に入る形のこと。試した形ではどの rule も当たらなかった(#760)。`git reset --hard main` は
-  聞かれるが、`git reset --hard HEAD~2` は聞かれずに sandbox の中で走る。`git commit --no-verify -m a~b` も同じで、対話でも無人でも
-  走る。allow も当たらないので、`git checkout -B work HEAD~2` で sandbox を緩める要求は人に聞かれる。`codex execpolicy check` は
+- 表の「`~` などを含む」は、引数に `~` か `^`、変数の展開 `"$X"` が入る形と、`>` の redirect を付けた形のこと。試した形では
+  どの rule も当たらなかった(#760)。`git reset --hard main` は、対話では人に聞き、無人では拒否する。`git reset --hard HEAD~2` と
+  `git commit --no-verify -m a~b` は、対話でも無人でも、聞かずに sandbox の中で走る。allow も当たらないので、
+  `git checkout -B work HEAD~2` で sandbox を緩める要求は、対話では人に聞き、無人では拒否する。`codex execpolicy check` は
   この違いを示さず、当たると答える。
 - 書き込みは、作業 directory・`/tmp`・`$TMPDIR` の 3 か所で試した。`workspace-write`(worker と普段の設定)ではどれにも書け、
   `read-only`(review)ではどれにも書けなかった。
