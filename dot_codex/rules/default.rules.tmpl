@@ -56,8 +56,10 @@
        right after the subcommand are caught: `git commit -m x --no-verify`,
        `git reset HEAD --hard`, `git checkout HEAD -- a`, `git -C dir ...`
        and a +refspec push are not (the user kept the allows rather than
-       prompting every commit / checkout). The hook skips are forbidden in
-       that one position, like the Claude / OpenCode deny; --no-verify right
+       prompting every commit / checkout). In real runs a command with
+       ~, ^, $ or a redirect in it matched no rule at all, which
+       execpolicy check does not show (docs/ai-policy.md, #760). The
+       hook skips are forbidden in that one position, like the Claude / OpenCode deny; --no-verify right
        after merge / rebase / am / pull is prompt, as the other floors ask
        for it (Codex review R1, PR #328); other placements cannot be
        expressed here. Codex rules see commands only,
@@ -90,9 +92,9 @@
        credential display behind an option (`aws --profile x configure
        export-credentials`) is caught by the program-level "prompt"
        instead. That is enough here, unlike the gh case above: there is no
-       aws allow for the prompt to override, so no aws command runs
-       without approval (checked with `codex execpolicy check` on
-       0.171.0). doctor probes the two credential displays. So the Codex
+       aws allow for the prompt to override, so no aws command that a
+       rule matches runs without approval (checked with
+       `codex execpolicy check` on 0.171.0). doctor probes the two credential displays. So the Codex
        side covers these commands only (the two forbidden displays and the
        aws prompt): reading a file under ~/.aws from the shell is NOT
        stopped by these rules. A prefix rule matches fixed tokens (or a

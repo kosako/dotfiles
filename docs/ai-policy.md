@@ -116,7 +116,7 @@ AI agent の既定は、上記「原則」(#139)と secret floor(#119)に従う:
 その他の既定:
 
 - secret store は直接読ませない。Claude と OpenCode の床で、keychain の password の読み出し・dump・export と gh token の表示は deny、1Password の CLI(`op`。読み出し系の `op read` / `op item get` / `op run` などは global option の位置を問わないので program 単位)は ask にそろえている(#315)。Codex は rules の baseline で、env の一覧・gh token の表示(`gh auth token` と、表示の flag が `gh auth status` の直後にある形)・keychain の password の読み出し・dump・export(前に `-q` / `-v` を置く形を含む)を forbidden、`security` 全体・`gh auth` 全体・1Password の CLI を prompt にしている。prefix は固定の token にしか一致しないので、それ以外の option の置き方は program 単位の prompt で受け、`auth` より前に option を置いた `gh` は拾わない(`gh` 全体を prompt にすると読み取り系の `gh` の allow まで止まるため。#334)。
-- AWS の CLI(#639)は、SSO(`aws sso login`)の session がある間、agent が走らせる command が本人として account に効く。そこで、認証情報を表示する command は profile を問わず止める(Claude と OpenCode は deny、Codex は forbidden)。対象は `aws configure export-credentials` と `aws sso get-role-credentials` で、Claude と OpenCode では `~/.aws` の下の file の `cat` も止める。それ以外の `aws` の command は、すべて毎回の確認にする(Claude と OpenCode は ask、Codex は prompt)。`aws sts assume-role` などもこの確認に入る。AWS CLI は global option をどこにでも置けるので、Claude と OpenCode の deny は option を前や間に置く形も拾う。Codex の prefix は `--profile x` のような option を飛ばせないので、その形は `aws` 全体の prompt が受ける。`aws` の allow は無いので、rules を読む Codex では、どの形も確認なしには走らない(`--ignore-rules` で起動した Codex では走る。下の「動かし方ごとの止まり方」)。Codex の対象は command だけで、2 つの表示の forbidden と `aws` 全体の prompt に限る。prefix の rule は token ごとの固定の値にしか一致せず、path の wildcard を書けない。SSO の cache の file(`~/.aws/sso/cache/<hash>.json`)は名前が決まらず、path を並べても守りにならない。そのため Codex では、`~/.aws` の下の file を shell で読むことは rules では止まらない(`~/.ssh` と同じ)。personal の Mac では、Codex の managed requirements の `deny_read` が、Codex が sandbox の中で走らせる command からの読み取りを止める(#641。置き方と射程は [ai-environment-boundary](ai-environment-boundary.md))。
+- AWS の CLI(#639)は、SSO(`aws sso login`)の session がある間、agent が走らせる command が本人として account に効く。そこで、認証情報を表示する command は profile を問わず止める(Claude と OpenCode は deny、Codex は forbidden)。対象は `aws configure export-credentials` と `aws sso get-role-credentials` で、Claude と OpenCode では `~/.aws` の下の file の `cat` も止める。それ以外の `aws` の command は、すべて毎回の確認にする(Claude と OpenCode は ask、Codex は prompt)。`aws sts assume-role` などもこの確認に入る。AWS CLI は global option をどこにでも置けるので、Claude と OpenCode の deny は option を前や間に置く形も拾う。Codex の prefix は `--profile x` のような option を飛ばせないので、その形は `aws` 全体の prompt が受ける。`aws` の allow は無いので、rules に当たる形なら、どれも確認なしには走らない(当たらない形と、`--ignore-rules` で起動した Codex では走る。下の「動かし方ごとの止まり方」)。Codex の対象は command だけで、2 つの表示の forbidden と `aws` 全体の prompt に限る。prefix の rule は token ごとの固定の値にしか一致せず、path の wildcard を書けない。SSO の cache の file(`~/.aws/sso/cache/<hash>.json`)は名前が決まらず、path を並べても守りにならない。そのため Codex では、`~/.aws` の下の file を shell で読むことは rules では止まらない(`~/.ssh` と同じ)。personal の Mac では、Codex の managed requirements の `deny_read` が、Codex が sandbox の中で走らせる command からの読み取りを止める(#641。置き方と射程は [ai-environment-boundary](ai-environment-boundary.md))。
 - token は短命・scope限定にする。
 - work / client では会社・クライアントポリシーを優先する。
 - install / network tunnel / production access は明示承認が必要。
@@ -152,13 +152,17 @@ sandbox)。「rules を読む無人」は、approval_policy が `never` の `cod
 
 | 操作 | 対話(on-request) | rules を読む無人 | `--ignore-rules` の無人(agent-tools の review と worker) |
 | --- | --- | --- | --- |
-| forbidden に当たる command(環境変数の一覧、token の表示、`git commit --no-verify`) | 拒否 | 拒否 | **限界**: sandbox の中で、聞かずに走る |
-| prompt に当たる command(作業を捨てる git、`op`、`security`) | 人に聞く | 拒否 | **限界**: sandbox の中で、聞かずに走る |
+| forbidden に当たる command(環境変数の一覧、token の表示、`git commit --no-verify`) | 拒否。**限界**: `~` などを含むと当たらない(下) | 対話と同じ | **限界**: sandbox の中で、聞かずに走る |
+| prompt に当たる command(作業を捨てる git、`op`、`security`) | 人に聞く。**限界**: `~` などを含むと当たらない(下) | 拒否。**限界** は対話と同じ | **限界**: sandbox の中で、聞かずに走る |
 | `~/.ssh` と `~/.aws` の file の読み取り | sandbox が止める | sandbox が止める | sandbox が止める |
 | rule の無い外向き(`git push`、PR の作成) | 聞かずに走るが、sandbox が network を止める | 対話と同じ | 対話と同じ |
 | 確認の対象に入れていない、消す・付け替える操作(rule の無い `rm`、`git checkout` の allow に当たる `git checkout -B`) | **限界**: 聞かずに走る。書ける先は sandbox が決める | 対話と同じ | 対話と同じ |
 | sandbox の制限を緩める要求(`require_escalated`) | 人に聞く。allow だけに当たる command は、聞かずに走る | 拒否 | 拒否 |
 
+- 表の「`~` などを含む」は、`~`・`^`・`$` か `>` の redirect が command に入る形のこと。試した形ではどの rule も当たらなかった(#760)。`git reset --hard main` は
+  聞かれるが、`git reset --hard HEAD~2` は聞かれずに sandbox の中で走る。`git commit --no-verify -m a~b` も同じで、対話でも無人でも
+  走る。allow も当たらないので、`git checkout -B work HEAD~2` で sandbox を緩める要求は人に聞かれる。`codex execpolicy check` は
+  この違いを示さず、当たると答える。
 - 書き込みは、作業 directory・`/tmp`・`$TMPDIR` の 3 か所で試した。`workspace-write`(worker と普段の設定)ではどれにも書け、
   `read-only`(review)ではどれにも書けなかった。
 - allow に当たる command(`git checkout -B`、`gh pr view`)も、緩める要求を付けなければ sandbox の中で走り、network は閉じて
