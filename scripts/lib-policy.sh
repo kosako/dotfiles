@@ -2661,14 +2661,15 @@ backup_path_is_safe() {
 
 # chezmoi_data_profile JSON — the profile that `chezmoi data --format=json`
 # names, or nothing when it has no such key (or a null one). Non-zero when
-# JSON is empty, unreadable or no object, or the value is not a name: an
-# empty string or another type. yq writes the value as JSON and it is printed with its
+# JSON is not exactly one object, or the value is not a name: an empty string
+# or another type. yq writes the value as JSON and it is printed with its
 # escapes, so a name with a line break or a NUL is never the same as the name
 # without it, which a command substitution would make of it.
 chezmoi_data_profile() {
   local answer
   [[ -n "$1" ]] || return 1
-  answer="$(printf '%s\n' "$1" | yq -p json -o json -I 0 'select(tag == "!!map") | .profile' 2>/dev/null)" || return 1
+  answer="$(printf '%s\n' "$1" | yq eval-all -p json -o json -I 0 \
+    '[.] | select(length == 1) | .[0] | select(tag == "!!map") | .profile' 2>/dev/null)" || return 1
   case "$answer" in
     null) ;;
     \"?*\")
@@ -2701,32 +2702,6 @@ resolve_runtime_profile() {
   profile="$(chezmoi_data_profile "$data")" || return 1
   [[ -n "$profile" && "$profile" != "null" ]] || return 1
   printf '%s\n' "$profile"
-}
-
-# apply_source_state BRANCH COMMIT CHANGES — whether what a chezmoi apply
-# writes is main as committed (#764). BRANCH is empty on a detached HEAD;
-# CHANGES is the number of `git status --porcelain` lines, or "uncounted".
-# Prints one state:
-#   main         on main, nothing uncommitted
-#   dirty        on main, with uncommitted changes
-#   uncounted    on main, whose changes were not counted
-#   other        on another branch
-#   detached     on no branch
-#   unreadable   git could not say (no commit, or CHANGES is anything else)
-apply_source_state() {
-  if [[ -z "$2" || ! "$3" =~ ^([0-9]+|uncounted)$ ]]; then
-    printf 'unreadable\n'
-  elif [[ -z "$1" ]]; then
-    printf 'detached\n'
-  elif [[ "$1" != main ]]; then
-    printf 'other\n'
-  elif [[ "$3" == uncounted ]]; then
-    printf 'uncounted\n'
-  elif [[ "$3" != 0 ]]; then
-    printf 'dirty\n'
-  else
-    printf 'main\n'
-  fi
 }
 
 # Pure capability check for a named profile (no chezmoi dependency, so it

@@ -75,33 +75,27 @@ profile_capabilities "$profile" | while IFS= read -r capability; do
   item "$capability=$(capability_value "$profile" "$capability")"
 done
 
-# What the steps below rest on (#764): this Mac's own profile, and what a
-# chezmoi apply would write.
-#
-# chezmoi_ask ARG... — run `chezmoi ARG...` once. chezmoi_out is its stdout,
-# chezmoi_rc its exit status, or "locked" when it failed because another
-# chezmoi holds the state lock (an apply keeps it while it waits for an
-# answer; chezmoi itself gives up after a second). Its error text can quote
-# the config, so it is matched here and never shown. The lock is reported
-# once.
+# chezmoi_ask ARG... — run `chezmoi ARG...` once (#764). chezmoi_out is its
+# stdout, chezmoi_rc its exit status, or "locked" when it failed because
+# another chezmoi holds the state lock (an apply keeps it while it waits for
+# an answer; chezmoi itself gives up after a second). That error is the last
+# line of stderr, whole: another error can quote it. The text can hold what
+# the config holds, so it is compared here and never shown.
+chezmoi_lock_error="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
 chezmoi_out=""
 chezmoi_rc=0
-chezmoi_locked=0
 chezmoi_ask() {
   local raw nl=$'\n'
   raw="$({
     rc=0
     err="$(chezmoi "$@" 2>&1 >&3)" || rc=$?
-    if [[ "$rc" -ne 0 && "$nl$err" == *"${nl}chezmoi: timeout obtaining persistent state lock"* ]]; then
-      rc=locked
-    fi
+    [[ "$rc" -eq 0 || "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || rc=locked
     printf '\n%s' "$rc"
   } 3>&1)"
   chezmoi_rc="${raw##*"$nl"}"
   chezmoi_out="${raw%"$nl"*}"
   chezmoi_out="${chezmoi_out%"$nl"}"
-  if [[ "$chezmoi_rc" == locked && "$chezmoi_locked" -eq 0 ]]; then
-    chezmoi_locked=1
+  if [[ "$chezmoi_rc" == locked ]]; then
     action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
       "answer or stop that chezmoi, then run doctor again"
   fi
@@ -153,85 +147,18 @@ report_runtime_profile() {
   fi
 }
 
-# apply_source_git DIR ARG... — git on DIR and nothing else, reading only:
-# every GIT_* variable of the caller is dropped (some select another
-# repository, index or configuration), git writes no index, starts no
-# fsmonitor, and fetches no object a partial clone lacks.
-apply_source_env=()
-for name in "${!GIT_@}"; do apply_source_env+=(-u "$name"); done
-apply_source_git() {
-  local dir="$1"
-  shift
-  env ${apply_source_env[@]+"${apply_source_env[@]}"} GIT_NO_LAZY_FETCH=1 \
-    git --no-optional-locks -c core.fsmonitor=false -C "$dir" "$@" 2>/dev/null
-}
-# apply_source_count DIR — the number of changes `git status` shows there.
-# Non-zero when git fails, and when a count could start a program that is not
-# git: the repository has a submodule, which git enters with that one's own
-# configuration, or a file with a filter (git-lfs, say). The pathspec asks
-# git itself which files have none: check-attr prints a filter named "unset"
-# as it prints no filter. DIR may be below the top.
-apply_source_count() {
-  local dir="$1" entries changes
-  entries="$(apply_source_git "$dir" ls-files --stage -- ':(top)')" || return 1
-  [[ $'\n'"$entries" != *$'\n160000 '* ]] || return 1
-  entries="$(apply_source_git "$dir" ls-files -- ':(top)' ':(top,exclude,attr:-filter)' ':(top,exclude,attr:!filter)')" || return 1
-  [[ -z "$entries" ]] || return 1
-  changes="$(apply_source_git "$dir" status --untracked-files=normal --porcelain)" || return 1
-  grep -c . <<< "$changes" || true
-}
-report_apply_source() {
-  local dir="$1" branch commit changes at see
-  commit="$(apply_source_git "$dir" rev-parse --short HEAD)" || commit=""
-  branch="$(apply_source_git "$dir" symbolic-ref --quiet HEAD)" || branch=""
-  branch="${branch#refs/heads/}"
-  # The step shows what was counted, in this shell too.
-  see="\$ ${apply_source_env[*]+env ${apply_source_env[*]} }git -C $(shell_quote_safe "$dir") status --untracked-files=normal   # "
-  if changes="$(apply_source_count "$dir")"; then
-    at="$dir (${branch:-no branch} at $commit, uncommitted changes: $changes)"
-  else
-    changes=uncounted
-    at="$dir (${branch:-no branch} at $commit, uncommitted changes not counted: git failed, or it has a submodule or a file with a git filter, where a count can start another program)"
-    see="in that directory, "
-  fi
-  case "$(apply_source_state "$branch" "$commit" "$changes")" in
-    main) ok "chezmoi apply writes from $at" ;;
-    dirty)
-      action "chezmoi apply writes from $at — the changes would be applied too" \
-        "${see}commit them on a branch or put them aside before any chezmoi apply"
-      ;;
-    uncounted) warn "chezmoi apply writes from $at" ;;
-    other | detached)
-      action "chezmoi apply writes from $at, not from main — an apply now writes what is checked out there, merged or not" \
-        "${see}go back to main before any chezmoi apply, unless you mean to try this branch"
-      ;;
-    *) warn "chezmoi apply writes from $dir; its branch is not checked (not a git repository this user can read)" ;;
-  esac
-}
-
 section "chezmoi"
-profile_judged=1
-report_runtime_profile || profile_judged=0
-if command -v chezmoi >/dev/null 2>&1; then
-  ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
-  if chezmoi_ask source-path; then
-    if [[ ! -e "$chezmoi_out" && ! -L "$chezmoi_out" ]] && absence_confirmed "$chezmoi_out"; then
-      item "chezmoi has no source directory for this home yet"
-    else
-      report_apply_source "$chezmoi_out"
-    fi
-  elif [[ "$chezmoi_rc" != locked ]]; then
-    warn "apply source not checked: chezmoi source-path failed"
-  fi
-else
-  warn "chezmoi not found"
-fi
-ok "source directory: $(display_safe "$DOTFILES_ROOT")"
-if [[ "$profile_judged" -eq 0 ]]; then
+if ! report_runtime_profile; then
   item "the report ends here: every section after this one judges this home by profile $profile"
   report_actions
   exit 0
 fi
+if command -v chezmoi >/dev/null 2>&1; then
+  ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
+else
+  warn "chezmoi not found"
+fi
+ok "source directory: $(display_safe "$DOTFILES_ROOT")"
 
 # The commit gates' agent-tools deploy is read here, before any section can
 # name a chezmoi apply (the git hook gates section below reports it). Two
