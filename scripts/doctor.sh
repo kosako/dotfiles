@@ -1305,7 +1305,7 @@ report_launchd_definition() {
     return 0
   fi
   domain="gui/$(id -u)"
-  state="$(launchd_definition_state "$(launchd_plist_definition "$plist")" "$(launchd_loaded_definition <<< "$probe_lines")")"
+  state="$(launchd_definition_state "$(launchd_plist_definition "$plist" "$label")" "$(launchd_loaded_definition <<< "$probe_lines")")"
   case "$state" in
     same) ok "$name: the loaded definition is the plist's (program, PATH, times)" ;;
     "differs "*)
@@ -1313,7 +1313,7 @@ report_launchd_definition() {
         "\$ launchctl bootout $domain/$label   # stops a run in progress" \
         "\$ launchctl bootstrap $domain $(shell_quote_safe "$plist")"
       ;;
-    no-installed) warn "$name: the loaded definition is not compared with the plist: $plist could not be read, or holds a value of a form doctor does not compare" ;;
+    no-installed) warn "$name: the loaded definition is not compared with the plist: $plist could not be read, is not the plist of $label, or holds a value of a form doctor does not compare" ;;
     *) warn "$name: the loaded definition is not compared with the plist: the answer of launchctl print has not the form doctor reads" ;;
   esac
 }

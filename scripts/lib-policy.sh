@@ -486,32 +486,33 @@ utc_time_age() {
   fi
 }
 
-# launchd_plist_definition PLIST and launchd_loaded_definition (launchctl
-# print's output on stdin) — the parts of a job's definition that both a
-# plist and `launchctl print` show, in one form, so the two can be compared
-# (#765): `program X`, a line per argument (`argument N X`), `PATH X`,
-# `interval SECONDS` and `at KEY=N` for each key of the calendar time, sorted.
-# Each prints nothing for what it does not read for certain, so that two
-# definitions are never called the same, or different, by a guess: a plist
-# with a value of another type than launchd.plist(5) names, a control
-# character in a value (a line per value would hide it), more than one
-# calendar time, or a Program of its own; an answer without the program, the
-# arguments or the environment, with one of the lines read here in another
-# form or twice, cut short, or with blocks that do not close where they should
-# (a value with a line break). KeepAlive, RunAtLoad and the timeouts are not
-# compared: launchctl shows them in words of its own, or cut to a limit of
-# its own. launchctl escapes nothing, so a loaded value with line breaks and
-# tabs that look like this output is read as such.
+# launchd_plist_definition PLIST LABEL and launchd_loaded_definition
+# (launchctl print's output on stdin) — the parts of a job's definition that
+# both a plist and `launchctl print` show, in one form, so the two can be
+# compared (#765): `program X`, a line per argument (`argument N X`),
+# `PATH X`, `interval SECONDS` and `at KEY=N` for each key of the calendar
+# time, sorted. Each prints nothing for what it does not read for certain, so
+# that two definitions are never called the same, or different, by a guess.
+# A plist: one of another Label, a value of another type than
+# launchd.plist(5) names, a control character in a value (a line per value
+# would hide it), more than one calendar time, a Program of its own. An
+# answer: one that is not whole from its first line to its closing brace, a
+# block that does not close where it should, one of the lines read here twice
+# or in another form, and no program, arguments or environment. KeepAlive,
+# RunAtLoad and the timeouts are not compared: launchctl shows them in words
+# of its own, or cut to a limit of its own. launchctl escapes nothing, so a
+# loaded value with line breaks and tabs that look like this output is read
+# as such.
 launchd_plist_definition() {
   local xml json out
   xml="$(plutil -convert xml1 -o - "$1" 2>/dev/null)" || return 0
   # JSON has one kind of number: a <real> would pass for an <integer>.
   [[ "$xml" != *"<real>"* ]] || return 0
   json="$(plutil -convert json -o - "$1" 2>/dev/null)" || return 0
-  out="$(jq -r 'def bad: error("not read");
+  out="$(jq -r --arg label "${2-}" 'def bad: error("not read");
     def text: if type == "string" and (test("[[:cntrl:]]") | not) then . else bad end;
     def count: if type == "number" and . == floor and . >= 0 and . < 1000000000 then tostring else bad end;
-    if type != "object" or has("Program") then bad else . end
+    if type != "object" or .Label != $label or has("Program") then bad else . end
     | .ProgramArguments as $args
     | ("program " + ($args[0] | text | if startswith("/") then . else bad end)),
       ($args | to_entries[] | "argument \(.key) " + (.value | text)),
@@ -526,9 +527,25 @@ launchd_plist_definition() {
   LC_ALL=C sort <<< "$out"
 }
 launchd_loaded_definition() {
-  local line block="" seen="|" out="" n=0 paths=0 times=0 keys=0
-  local interval_re=$'^\t[a-z ]*interval' time_re=$'^\t\t"([A-Za-z]+)" => ([0-9]+)$'
+  local line value part=before block="" seen="|" out="" n=0 shape=""
+  local first_re=$'^[^\t ]+ = \\{$' env_re='^[^ ]+ => ' interval_re=$'^\t[a-z ]*interval'
+  local seconds_re=$'^\trun interval = (0|[1-9][0-9]*) seconds$'
+  local time_re='^"(Month|Day|Weekday|Hour|Minute)" => (0|[1-9][0-9]*)$'
   while IFS= read -r line; do
+    case "$part:$line" in
+      before:*)
+        [[ "$line" =~ $first_re ]] || return 0
+        part=body
+        continue
+        ;;
+      "body:}")
+        [[ -z "$block" ]] || return 0
+        part=after
+        continue
+        ;;
+      body: | after:) continue ;;
+      after:*) return 0 ;;
+    esac
     if [[ "$line" == $'\t}' ]]; then
       [[ -n "$block" ]] || return 0
       block=""
@@ -536,23 +553,40 @@ launchd_loaded_definition() {
       continue
     elif [[ -n "$block" ]]; then
       [[ "$line" == $'\t\t'* ]] || return 0
-      line="${line#$'\t\t'}"
-      case "$block:$line" in
-        arguments:*)
-          out+="argument $n $line"$'\n'
-          n=$((n + 1))
-          ;;
-        environment:"PATH => "*)
-          out+="PATH ${line#PATH => }"$'\n'
-          paths=$((paths + 1))
-          ;;
-        "event triggers:"$'\tdescriptor = {') times=$((times + 1)) ;;
-        "event triggers:"$'\t\t'*)
-          [[ "$line" =~ $time_re ]] || return 0
-          out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
-          keys=$((keys + 1))
-          ;;
-      esac
+      value="${line#$'\t\t'}"
+      if [[ "$block" == "event triggers" ]]; then
+        # shape: a letter per line that opens, closes or fills the one trigger.
+        case "$value" in
+          $'\t\t'*)
+            value="${value#$'\t\t'}"
+            [[ "$value" =~ $time_re && "$seen" != *"|${BASH_REMATCH[1]}|"* ]] || return 0
+            seen+="${BASH_REMATCH[1]}|"
+            out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
+            shape+=k
+            ;;
+          $'\tdescriptor = {') shape+=D ;;
+          $'\t}') shape+=d ;;
+          $'\tstream = com.apple.launchd.calendarinterval') shape+=s ;;
+          $'\tstream = '* | $'\t'*'{') return 0 ;;
+          $'\t'*' = '*) ;;
+          *' => {') shape+=T ;;
+          '}') shape+=t ;;
+          *) return 0 ;;
+        esac
+        continue
+      fi
+      [[ "$value" != *[[:cntrl:]]* ]] || return 0
+      if [[ "$block" == arguments ]]; then
+        out+="argument $n $value"$'\n'
+        n=$((n + 1))
+      else
+        [[ "$value" =~ $env_re ]] || return 0
+        if [[ "$value" == "PATH => "* ]]; then
+          [[ "$seen" != *"|PATH|"* ]] || return 0
+          seen+="PATH|"
+          out+="PATH ${value#PATH => }"$'\n'
+        fi
+      fi
     else
       case "$line" in
         $'\targuments = {' | $'\tenvironment = {' | $'\tevent triggers = {')
@@ -562,27 +596,26 @@ launchd_loaded_definition() {
           seen+="$block|"
           ;;
         $'\tprogram = '*)
-          [[ "$seen" != *"|program|"* ]] || return 0
+          value="${line#$'\tprogram = '}"
+          [[ "$seen" != *"|program|"* && "$value" != *[[:cntrl:]]* ]] || return 0
           seen+="program|"
-          out+="program ${line#$'\tprogram = '}"$'\n'
+          out+="program $value"$'\n'
           ;;
-        $'\trun interval = '[0-9]*' seconds')
-          line="${line#$'\trun interval = '}"
-          line="${line% seconds}"
-          [[ "$line" != *[!0-9]* && "$seen" != *"|interval|"* ]] || return 0
+        $'\t\t'* | [!$'\t']*) return 0 ;;
+        $'\tinherited environment = {' | $'\tdefault environment = {') block=other ;;
+        $'\t'*argument*' = {' | $'\t'*environment*' = {' | $'\t'*trigger*' = {') return 0 ;;
+        $'\t'*' = {') block=other ;;
+        *)
+          [[ "$line" =~ $interval_re ]] || continue
+          [[ "$line" =~ $seconds_re && "$seen" != *"|interval|"* ]] || return 0
           seen+="interval|"
-          out+="interval $line"$'\n'
+          out+="interval ${BASH_REMATCH[1]}"$'\n'
           ;;
-        $'\t\t'*) return 0 ;;
-        $'\t'*'= {') block=other ;;
-        *) [[ ! "$line" =~ $interval_re ]] || return 0 ;;
       esac
     fi
   done
-  [[ -z "$block" && "$n" -gt 0 && "$paths" -le 1 && "$seen" == *"|program|"* && "$seen" == *"|environment|"* ]] || return 0
-  if [[ "$seen" == *"|event triggers|"* ]]; then
-    [[ "$times" -eq 1 && "$keys" -gt 0 ]] || return 0
-  fi
+  [[ "$part" == after && "$n" -gt 0 && "$seen" == *"|program|"* && "$seen" == *"|environment|"* ]] || return 0
+  [[ "$seen" != *"|event triggers|"* || "$shape" =~ ^TsDk+dt$ ]] || return 0
   printf '%s' "$out" | LC_ALL=C sort
 }
 

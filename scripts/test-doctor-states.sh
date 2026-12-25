@@ -121,7 +121,7 @@ job_print() {
   printf 'gui/501/local.x = {\n\tpath = /x.plist\n\tstate = running\n\n\tprogram = /bin/sh\n'
   printf '\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\t%s\n\t}\n\n' "$1"
   printf '\tdefault environment = {\n\t\tPATH => /default\n\t}\n\n\tenvironment = {\n\t\tOSLogRateLimit => 64\n\t\tPATH => %s\n\t}\n' "$2"
-  [[ -z "$4" ]] || printf '\tevent triggers = {\n\t\tlocal.x.1 => {\n\t\t\tkeepalive = 0\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => %s\n\t\t\t}\n\t\t}\n\t}\n' "$4"
+  [[ -z "$4" ]] || printf '\tevent triggers = {\n\t\tlocal.x.1 => {\n\t\t\tkeepalive = 0\n\t\t\tstream = com.apple.launchd.calendarinterval\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => %s\n\t\t\t}\n\t\t}\n\t}\n' "$4"
   [[ -z "$3" ]] || printf '\trun interval = %s seconds\n' "$3"
   printf '\tresource coalition = {\n\t\tID = 1\n\t}\n}\n'
 }
@@ -142,10 +142,34 @@ check_state "an interval by another name is not left out" "" changed 's/run inte
 check_state "a calendar value in another form is not left out" "" changed 's/"Hour" => 12/"Hour" => noon/'
 check_state "a trigger without a time is not left out" "" changed '/"Hour"/d; /"Minute"/d'
 check_state "two calendar times are not one time with both keys" "" changed "s/^\\($tab*\\)\"Hour\"/${tab}${tab}${tab}}\\"$'\n'"${tab}${tab}${tab}descriptor = {\\"$'\n'"\\1\"Hour\"/"
+check_state "one key of a time twice" "" changed "s/^$tab*\"Hour\".*/&\\"$'\n'"&/"
+check_state "a key launchd does not have" "" changed 's/"Hour"/"Second"/'
+check_state "a trigger that is not a time" "" changed 's/calendarinterval/fsevents.matching/'
+check_state "a block by another name is not left out" "" changed 's/event triggers/event  triggers/'
+check_state "a PATH line in another form is not left out" "" changed 's/PATH => \/bin/PATH = \/bin/'
+for number in 's/run interval = 30/run interval = 030/' 's/"Minute" => 0/"Minute" => 00/' 's/"Hour" => 12/"Hour" => 08/'; do
+  check_state "a number with a leading zero is not read ($number)" "" changed "$number"
+done
+for value in "exec x" "PATH => .bin" "program = .bin.sh"; do
+  check_state "a control character in a value is not read ($value)" "" changed "s/^${tab}.*$value\$/&${tab}/"
+done
+check_state "an answer without its first line" "" changed 1d
+check_state "something before the answer" "" changed "1s/^/x\\"$'\n'"/"
+check_state "something after its end" "" changed '$s/$/\'$'\n''x/'
 check_state "a value with a line break does not end its block" "" changed "s/^${tab}${tab}exec x/${tab}${tab}exec\\"$'\n'"x/"
 check_state "nor does one that looks like the end of the block" "" changed "s/^${tab}${tab}-c/${tab}${tab}-c\\"$'\n'"${tab}}/"
 check_state "nor at the end of the last value" "" changed "s/^${tab}${tab}exec x/&\\"$'\n'"${tab}}/"
-check_state "an answer cut short has none" "" changed "/^${tab}environment/,\$d"
+# cut_read — the lines after which the answer, cut there, is still read.
+cut_read() {
+  local text n total
+  text="$(job_print "exec x" /bin 30 12)"
+  total="$(wc -l <<< "$text")"
+  for ((n = 1; n <= total; n++)); do
+    [[ -z "$(head -n "$n" <<< "$text" | launchd_loaded_definition)" ]] || printf '%s of %s\n' "$n" "$((total))"
+  done
+}
+last_line="$(job_print "exec x" /bin 30 12 | wc -l | tr -d ' ')"
+check_state "an answer cut short after any line but its last has none" "$last_line of $last_line" cut_read
 check_state "an answer cut short inside a block has none" "" changed "/^${tab}resource/,\$ { /^${tab}}/d; }"
 check_state "a second PATH line has none" "" changed "s/^\\(${tab}${tab}PATH => \\)\\/bin/&\\"$'\n'"\\1\\/usr/"
 # definition_of A B C D E F G H — job_print's four for the installed one, and
@@ -163,23 +187,27 @@ check_state "no loaded definition is not a difference" no-loaded launchd_definit
 if command -v plutil >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   brew_path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
   plist_state() {
-    launchd_definition_state "$(launchd_plist_definition "$DOTFILES_ROOT/private_Library/private_LaunchAgents/local.dotfiles.$1.plist")" \
+    launchd_definition_state "$(launchd_plist_definition "$DOTFILES_ROOT/private_Library/private_LaunchAgents/local.dotfiles.$1.plist" "local.dotfiles.$1")" \
       "$(job_print "exec \"\$HOME/.config/dotfiles/$2\"" "$3" "$4" "$5" | launchd_loaded_definition)"
   }
   check_state "ci-runner's plist" same plist_state ci-runner ci-runner-autostart "$brew_path" "" ""
   check_state "private-backup's plist" same plist_state private-backup private-backup-auto "$brew_path" "" 12
   check_state "streamdeck-heal's plist" same plist_state streamdeck-heal streamdeck-heal /usr/bin:/bin:/usr/sbin:/sbin 30 ""
-  check_state "a file that is no plist has no definition" "" launchd_plist_definition "$DOTFILES_ROOT/README.md"
-  # plist_of KEYS — the definition of a plist with KEYS as its content.
+  check_state "a file that is no plist has no definition" "" launchd_plist_definition "$DOTFILES_ROOT/README.md" local.x
+  # plist_of KEYS [LABEL] — the definition of local.x from a plist with KEYS
+  # as its content, whose Label is LABEL (local.x; "-" for none).
   plist_of() {
-    local file
+    local file label="<key>Label</key><string>${2:-local.x}</string>"
+    [[ "${2:-}" != - ]] || label=""
     file="$(mktemp "${TMPDIR:-/tmp}/doctor-states.XXXXXX")" || return 1
-    printf '<plist version="1.0"><dict>%b</dict></plist>\n' "$1" > "$file"
-    launchd_plist_definition "$file" | paste -s -d '|' -
+    printf '<plist version="1.0"><dict>%s%b</dict></plist>\n' "$label" "$1" > "$file"
+    launchd_plist_definition "$file" local.x | paste -s -d '|' -
     rm -f "$file"
   }
   one_argument='<key>ProgramArguments</key><array><string>/bin/sh</string></array>'
   a_time='<dict><key>Hour</key><integer>1</integer></dict>'
+  check_state "the plist of another job is not read" "" plist_of "$one_argument" local.y
+  check_state "a plist without a Label is not read" "" plist_of "$one_argument" -
   check_state "one calendar time is read" "argument 0 /bin/sh|at Hour=1|program /bin/sh" plist_of "$one_argument<key>StartCalendarInterval</key>$a_time"
   check_state "a list of calendar times is not read, never a difference" "" plist_of "$one_argument<key>StartCalendarInterval</key><array>$a_time$a_time</array>"
   check_state "a plist without arguments has no definition" "" plist_of "<key>StartInterval</key><integer>30</integer>"

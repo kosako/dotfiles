@@ -94,7 +94,7 @@ launchd_print() {
     *.ci-runner) wrapper=ci-runner-autostart ;;
     *.private-backup)
       wrapper=private-backup-auto
-      times=$'\tevent triggers = {\n\t\t'"$1"$'.1 => {\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => 12\n\t\t\t}\n\t\t}\n\t}\n'
+      times=$'\tevent triggers = {\n\t\t'"$1"$'.1 => {\n\t\t\tstream = com.apple.launchd.calendarinterval\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => 12\n\t\t\t}\n\t\t}\n\t}\n'
       ;;
     *.streamdeck-heal)
       path=/usr/bin:/bin:/usr/sbin:/sbin
@@ -3020,7 +3020,7 @@ if command -v plutil >/dev/null 2>&1; then
   sdh_ready "not running" 0
   sed -i.bak 's#<integer>30</integer>#<string>30</string>#' "$sdh_plist"
   sdh_expect "a plist with a value of another type -> the definition not compared" -- \
-    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: $sdh_plist could not be read, or holds a value of a form doctor does not compare" \
+    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: $sdh_plist could not be read, is not the plist of $sdh_label, or holds a value of a form doctor does not compare" \
     ! "older definition" "definition is the plist's"
 else
   ok "test skipped: comparing the loaded definition needs plutil (macOS)"

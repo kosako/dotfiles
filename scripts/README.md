@@ -197,7 +197,7 @@ launchd の job を見る 3 つの節(private-backup auto、CI runner autostart�
 - 答えない、ほかの失敗、状態の行が無いときは、未確認の warn。`launchctl` が無ければ item。
 - 読み込まれている定義を、置いた plist と比べる(program と引数、`PATH`、間隔、時刻)。launchd は読み込んだときの定義で動き
   続けるので、plist を変えて apply しただけでは効かない。違えば、違う項目の名前と、bootout と bootstrap の action を出す。
-  どちらかに読み切れない形があれば(型の違う値、改行を含む値、2 つ以上の時刻、知らない形の行)、同じとも違うとも
+  どちらかに読み切れない形があれば(別の job の `Label`、型の違う値、改行やタブを含む値、2 つ以上の時刻、知らない形の行、途中で切れた答え)、同じとも違うとも
   言わず、未確認の warn にする。`RunAtLoad`、`KeepAlive`、時間の上限は比べない(`launchctl` の出す形が plist と違うため)。
   wrapper の中身を変えたこともここでは分からない。
 - 状態と終わり方の意味は job で違うので、ok と warn の分け方はそれぞれの節が決める。動き続ける CI runner は、動いていなければ
