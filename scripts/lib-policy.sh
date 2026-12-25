@@ -486,7 +486,7 @@ utc_time_age() {
   fi
 }
 
-# launchd_plist_definition PLIST LABEL and launchd_loaded_definition
+# launchd_plist_definition PLIST LABEL and launchd_loaded_definition TARGET
 # (launchctl print's output on stdin) — the parts of a job's definition that
 # both a plist and `launchctl print` show, in one form, so the two can be
 # compared (#765): `program X`, a line per argument (`argument N X`),
@@ -495,9 +495,9 @@ utc_time_age() {
 # that two definitions are never called the same, or different, by a guess.
 # A plist: one of another Label, a value of another type than
 # launchd.plist(5) names, a control character in a value (a line per value
-# would hide it), more than one calendar time, a Program of its own. An
-# answer: only one whose every line, from the first to its closing brace, has
-# a name and a form listed here is read, because a line launchctl words anew
+# would hide it), more than one calendar time, a Program of its own, a key
+# twice. An answer: only one that is TARGET's, and whose every line, to its
+# closing brace, has a name and a form listed here for its block, is read, because a line launchctl words anew
 # may be a schedule. The names are those it shows for a job in any state (a
 # run in progress, a crash) that has the keys of the managed plists; a plist
 # with another key, or a macOS with another line, needs its name here.
@@ -506,15 +506,18 @@ utc_time_age() {
 # so a loaded value with line breaks and tabs that look like this output is
 # read as such.
 launchd_plist_definition() {
-  local xml json out
+  local xml json keys out
+  # plutil keeps one of two keys of the same name: the file must have as many
+  # as are left (a file that is no XML has none).
+  keys="$(LC_ALL=C awk '{ n += gsub(/<key/, "") } END { print n + 0 }' "$1" 2>/dev/null)" || return 0
   xml="$(plutil -convert xml1 -o - "$1" 2>/dev/null)" || return 0
   # JSON has one kind of number: a <real> would pass for an <integer>.
   [[ "$xml" != *"<real>"* ]] || return 0
   json="$(plutil -convert json -o - "$1" 2>/dev/null)" || return 0
-  out="$(jq -r --arg label "${2-}" 'def bad: error("not read");
+  out="$(jq -r --arg label "${2-}" --argjson keys "$keys" 'def bad: error("not read");
     def text: if type == "string" and (test("[[:cntrl:]]") | not) then . else bad end;
     def count: if type == "number" and . == floor and . >= 0 and . < 1000000000 then tostring else bad end;
-    if type != "object" or .Label != $label or has("Program") then bad else . end
+    if type != "object" or .Label != $label or has("Program") or ([.. | objects | length] | add) != $keys then bad else . end
     | .ProgramArguments as $args
     | ("program " + ($args[0] | text | if startswith("/") then . else bad end)),
       ($args | to_entries[] | "argument \(.key) " + (.value | text)),
@@ -530,11 +533,11 @@ launchd_plist_definition() {
 }
 launchd_loaded_definition() {
   local line name value part=before block="" seen="|" out="" n=0 shape=""
-  local first_re=$'^[^\t ]+ = \\{$' env_re='^[^ ]+ => ' seconds_re='^(0|[1-9][0-9]*) seconds$'
+  local env_re='^[^[:space:]]+ => ' seconds_re='^(0|[1-9][0-9]*) seconds$'
   local time_re='^"(Month|Day|Weekday|Hour|Minute)" => (0|[1-9][0-9]*)$'
   while IFS= read -r line; do
     if [[ "$part" == before ]]; then
-      [[ "$line" =~ $first_re ]] || return 0
+      [[ "$line" == "$1 = {" ]] || return 0
       part=body
     elif [[ -z "$line" ]]; then
       # launchctl leaves lines empty between its blocks, never in one.
@@ -587,9 +590,9 @@ launchd_loaded_definition() {
           out+="argument $n $value"$'\n'
           n=$((n + 1))
           ;;
-        environment)
+        environment | "inherited environment" | "default environment")
           [[ "$value" =~ $env_re && "$value" != *[[:cntrl:]]* ]] || return 0
-          if [[ "$value" == "PATH => "* ]]; then
+          if [[ "$block" == environment && "$value" == "PATH => "* ]]; then
             [[ "$seen" != *"|PATH|"* ]] || return 0
             seen+="PATH|"
             out+="PATH ${value#PATH => }"$'\n'
@@ -615,6 +618,20 @@ launchd_loaded_definition() {
             *) return 0 ;;
           esac
           ;;
+        "event channels")
+          case "$value" in
+            '"com.apple.launchd.calendarinterval" = {' | '}') ;;
+            $'\tport = '* | $'\tactive = '* | $'\tmanaged = '* | $'\treset = '* | $'\thide = '* | $'\twatching = '*) ;;
+            *) return 0 ;;
+          esac
+          ;;
+        *" coalition")
+          case "$value" in
+            'ID = '* | 'type = '* | 'state = '* | 'active count = '* | 'name = '*) ;;
+            *) return 0 ;;
+          esac
+          ;;
+        *) return 0 ;;
       esac
     fi
   done

@@ -1309,7 +1309,7 @@ report_launchd_definition() {
     return 0
   fi
   domain="gui/$(id -u)"
-  state="$(launchd_definition_state "$(launchd_plist_definition "$plist" "$label")" "$(printf '%s' "$probe_text" | launchd_loaded_definition)")"
+  state="$(launchd_definition_state "$(launchd_plist_definition "$plist" "$label")" "$(printf '%s' "$probe_text" | launchd_loaded_definition "$domain/$label")")"
   case "$state" in
     same) ok "$name: the loaded definition is the plist's (program, PATH, times)" ;;
     "differs "*)

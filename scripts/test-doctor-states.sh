@@ -123,14 +123,14 @@ job_print() {
   printf '\tdefault environment = {\n\t\tPATH => /default\n\t}\n\n\tenvironment = {\n\t\tOSLogRateLimit => 64\n\t\tPATH => %s\n\t}\n' "$2"
   [[ -z "$4" ]] || printf '\tevent triggers = {\n\t\tlocal.x.1 => {\n\t\t\tkeepalive = 0\n\t\t\tstream = com.apple.launchd.calendarinterval\n\t\t\tdescriptor = {\n\t\t\t\t"Minute" => 0\n\t\t\t\t"Hour" => %s\n\t\t\t}\n\t\t}\n\t}\n' "$4"
   [[ -z "$3" ]] || printf '\trun interval = %s seconds\n' "$3"
-  printf '\tresource coalition = {\n\t\tID = 1\n\t}\n}\n'
+  printf '\tresource coalition = {\n\t\tID = 1\n\t\tname = local.x\n\t}\n}\n'
 }
-loaded_form() { job_print "$@" | launchd_loaded_definition | paste -s -d '|' -; }
+loaded_form() { job_print "$@" | launchd_loaded_definition gui/501/local.x | paste -s -d '|' -; }
 check_state "arguments in order, PATH and interval" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|interval 30|program /bin/sh" loaded_form "exec x" /bin 30 ""
 check_state "the calendar time, sorted" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|at Hour=12|at Minute=0|program /bin/sh" loaded_form "exec x" /bin "" 12
 # changed SED... — the definition read from an answer with an interval and a
 # calendar time after sed changed it: "" for a form that is not known.
-changed() { job_print "exec x" /bin 30 12 | sed "$@" | launchd_loaded_definition; }
+changed() { job_print "exec x" /bin 30 12 | sed "$@" | launchd_loaded_definition gui/501/local.x; }
 known() { [[ -n "$(changed "$@")" ]] && echo read; }
 check_state "the answer the changes below are made to is read" read known -e ''
 tab=$'\t'
@@ -147,7 +147,7 @@ check_state "two calendar times are not one time with both keys" "" changed "s/^
 check_state "one key of a time twice" "" changed "s/^$tab*\"Hour\".*/&\\"$'\n'"&/"
 check_state "a key launchd does not have" "" changed 's/"Hour"/"Second"/'
 check_state "a trigger that is not a time" "" changed 's/calendarinterval/fsevents.matching/'
-for name in "event  triggers" "Event Triggers" "timers"; do
+for name in "event  triggers" "Event Triggers" "timers" "event channels" "inherited environment" "jetsam coalition"; do
   check_state "a block by another name is not left out ($name)" "" changed "s/event triggers/$name/"
 done
 check_state "a line doctor does not know is not left out" "" changed "s/^${tab}state = running/&\\"$'\n'"${tab}start calendar = noon/"
@@ -156,6 +156,13 @@ check_state "a line of a trigger doctor does not know" "" changed "s/^\\($tab*\\
 check_state "a line told twice" "" changed "s/^${tab}state = running/&\\"$'\n'"&/"
 check_state "a line where a block should open" "" changed 's/resource coalition = {/resource coalition = 1/'
 check_state "a block where a line should be" "" changed 's/state = running/state = {/'
+for line in "PATH => .default" "ID = 1"; do
+  check_state "a line of a block that is not compared, in a form it does not have ($line)" "" changed "s/^${tab}${tab}$line\$/&\\"$'\n'"${tab}${tab}start calendar = noon/"
+done
+channels="$(printf '\\\n\t%s' "event channels = {" "${tab}\"com.apple.launchd.calendarinterval\" = {" "${tab}${tab}port = 0x1" "${tab}${tab}active = 0" "${tab}${tab}managed = 1" "${tab}${tab}reset = 0" "${tab}${tab}hide = 0" "${tab}${tab}watching = 1" "${tab}}" "}")"
+check_state "the channel of a calendar time is known" read known "s/^${tab}state = running/&$channels/"
+check_state "another channel is not" "" changed "s/^${tab}state = running/&${channels/calendarinterval/other}/"
+check_state "nor another line in one" "" changed "s/^${tab}state = running/&${channels/watching/hour}/"
 check_state "a block not read must close too" "" changed "/^${tab}default/,/^${tab}}/ { /^${tab}}/d; }"
 for line in "exec x" "PATH => .bin" "PATH => .default" '.*"Hour" => 12' "ID = 1"; do
   check_state "an empty line in a block is a line break in a value ($line)" "" changed "s/^${tab}${tab}$line\$/&\\"$'\n'"/"
@@ -175,6 +182,7 @@ for value in "exec x" "PATH => .bin" "program = .bin.sh"; do
   check_state "a control character in a value is not read ($value)" "" changed "s/^${tab}.*$value\$/&${tab}/"
 done
 check_state "an answer without its first line" "" changed 1d
+check_state "the answer for another job" "" changed '1s/local.x/local.y/'
 check_state "something before the answer" "" changed "1s/^/x\\"$'\n'"/"
 check_state "something after its end" "" changed '$s/$/\'$'\n''x/'
 check_state "a value with a line break does not end its block" "" changed "s/^${tab}${tab}exec x/${tab}${tab}exec\\"$'\n'"x/"
@@ -186,7 +194,7 @@ cut_read() {
   text="$(job_print "exec x" /bin 30 12)"
   total="$(wc -l <<< "$text")"
   for ((n = 1; n <= total; n++)); do
-    [[ -z "$(head -n "$n" <<< "$text" | launchd_loaded_definition)" ]] || printf '%s of %s\n' "$n" "$((total))"
+    [[ -z "$(head -n "$n" <<< "$text" | launchd_loaded_definition gui/501/local.x)" ]] || printf '%s of %s\n' "$n" "$((total))"
   done
 }
 last_line="$(job_print "exec x" /bin 30 12 | wc -l | tr -d ' ')"
@@ -195,7 +203,7 @@ check_state "an answer cut short inside a block has none" "" changed "/^${tab}re
 check_state "a second PATH line has none" "" changed "s/^\\(${tab}${tab}PATH => \\)\\/bin/&\\"$'\n'"\\1\\/usr/"
 # definition_of A B C D E F G H — job_print's four for the installed one, and
 # the four for the loaded one.
-definition_of() { launchd_definition_state "$(job_print "$1" "$2" "$3" "$4" | launchd_loaded_definition)" "$(job_print "$5" "$6" "$7" "$8" | launchd_loaded_definition)"; }
+definition_of() { launchd_definition_state "$(job_print "$1" "$2" "$3" "$4" | launchd_loaded_definition gui/501/local.x)" "$(job_print "$5" "$6" "$7" "$8" | launchd_loaded_definition gui/501/local.x)"; }
 check_state "the same definition" same definition_of x /bin 30 "" x /bin 30 ""
 check_state "another interval" "differs interval" definition_of x /bin 30 "" x /bin 60 ""
 check_state "an interval that became a calendar time" "differs interval, at" definition_of x /bin "" 12 x /bin 30 ""
@@ -209,7 +217,7 @@ if command -v plutil >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   brew_path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
   plist_state() {
     launchd_definition_state "$(launchd_plist_definition "$DOTFILES_ROOT/private_Library/private_LaunchAgents/local.dotfiles.$1.plist" "local.dotfiles.$1")" \
-      "$(job_print "exec \"\$HOME/.config/dotfiles/$2\"" "$3" "$4" "$5" | launchd_loaded_definition)"
+      "$(job_print "exec \"\$HOME/.config/dotfiles/$2\"" "$3" "$4" "$5" | launchd_loaded_definition gui/501/local.x)"
   }
   check_state "ci-runner's plist" same plist_state ci-runner ci-runner-autostart "$brew_path" "" ""
   check_state "private-backup's plist" same plist_state private-backup private-backup-auto "$brew_path" "" 12
@@ -229,6 +237,8 @@ if command -v plutil >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   a_time='<dict><key>Hour</key><integer>1</integer></dict>'
   check_state "the plist of another job is not read" "" plist_of "$one_argument" local.y
   check_state "a plist without a Label is not read" "" plist_of "$one_argument" -
+  check_state "a key twice in a time is not read" "" plist_of "$one_argument<key>StartCalendarInterval</key><dict><key>Hour</key><integer>18</integer><key>Hour</key><integer>12</integer></dict>"
+  check_state "nor one twice in the plist" "" plist_of "<key>StartInterval</key><integer>30</integer>$one_argument<key>StartInterval</key><integer>60</integer>"
   check_state "one calendar time is read" "argument 0 /bin/sh|at Hour=1|program /bin/sh" plist_of "$one_argument<key>StartCalendarInterval</key>$a_time"
   check_state "a list of calendar times is not read, never a difference" "" plist_of "$one_argument<key>StartCalendarInterval</key><array>$a_time$a_time</array>"
   check_state "a plist without arguments has no definition" "" plist_of "<key>StartInterval</key><integer>30</integer>"
