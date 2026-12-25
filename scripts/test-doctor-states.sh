@@ -78,6 +78,164 @@ check_state "an unreadable count comes before a held-back entry" uncounted agent
 check_state "an empty count is unreadable" unreadable agent_tools_missing_state "" 0 0
 check_state "a null count is unreadable" unreadable agent_tools_missing_state null 0 0
 
+section "unit: whether settings.json turns every hook off (#766)"
+hooks_dir="$step_dir/hooks" # step_dir is removed at the end
+mkdir "$hooks_dir"
+# hooks_switch TEXT — claude_hooks_switch_state of a file holding TEXT.
+hooks_switch() {
+  printf '%s\n' "$1" > "$hooks_dir/settings.json"
+  claude_hooks_switch_state "$hooks_dir/settings.json"
+}
+check_state "no such key" on hooks_switch '{"hooks": {"Stop": [{"command": "disableAllHooks"}]}}'
+check_state "false keeps the hooks" on hooks_switch '{"disableAllHooks": false}'
+check_state "null keeps the hooks" on hooks_switch '{"disableAllHooks": null}'
+check_state "true turns them off" off hooks_switch '{"model": "x", "disableAllHooks": true}'
+check_state "a string is neither on nor off" unreadable hooks_switch '{"disableAllHooks": "true"}'
+check_state "nor is the string false" unreadable hooks_switch '{"disableAllHooks": "false"}'
+check_state "broken JSON is unreadable, never on" unreadable hooks_switch '{"disableAllHooks": true'
+check_state "an empty file is unreadable" unreadable hooks_switch ''
+check_state "a value that is no object is unreadable" unreadable hooks_switch '["disableAllHooks"]'
+# What jq's own parser takes and Claude Code's does not.
+check_state "NaN beside the key is no JSON" unreadable hooks_switch '{"disableAllHooks": false, "n": NaN}'
+check_state "nor is a number with a leading zero" unreadable hooks_switch '{"n": 01}'
+check_state "nor are two objects" unreadable hooks_switch '{} {"disableAllHooks": true}'
+check_state "nor a byte order mark" unreadable hooks_switch "$(printf '\357\273\277{}')"
+check_state "a string that says NaN, and valid numbers, are JSON" on hooks_switch '{"a": "NaN \" 01", "b": -0.5E+3}'
+check_state "a directory is unreadable" unreadable claude_hooks_switch_state "$hooks_dir"
+check_state "no file" absent claude_hooks_switch_state "$hooks_dir/none.json"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  mkdir "$hooks_dir/shut"
+  chmod 000 "$hooks_dir/shut"
+  check_state "under a directory that cannot be entered, not absent" unreadable claude_hooks_switch_state "$hooks_dir/shut/settings.json"
+  chmod 700 "$hooks_dir/shut"
+fi
+
+section "unit: whether a file registers a hook (#766)"
+# hook_left TEXT [PATH_DIR] — hook_registration_state of a file holding TEXT
+# for two bodies, with PATH set to PATH_DIR when given.
+hook_left() (
+  printf '%s\n' "$1" > "$hooks_dir/settings.json"
+  [[ $# -lt 2 ]] || PATH="$2"
+  hook_registration_state "$hooks_dir/settings.json" scripts/personal-a-hook scripts/personal-b-hook
+)
+hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}"; }
+# The form the templates render, for a home as it is and for one that needs
+# quotes (test-render.sh).
+check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
+check_state "the second body, quoted and with its errors dropped" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
+check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
+check_state "next to a command that only names it" registered hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true # /x/scripts/personal-a-hook"}, {"type": "command", "command": "/x/scripts/personal-b-hook"}]}]}}'
+# Any other form that holds the name is not judged, whether it runs the body
+# (the first ones) or not (the last ones).
+check_state "with an argument" mentioned hook_reg "/x/scripts/personal-a-hook --flag"
+check_state "in double quotes" mentioned hook_reg '\"$HOME/x/scripts/personal-a-hook\"'
+check_state "quotes in the middle of the path" mentioned hook_reg '/x/\"scripts\"/personal-a-hook'
+check_state "a line that goes on in the middle of the path" mentioned hook_reg '/x/scripts/\\\npersonal-a-hook'
+check_state "quotes in the middle of the name" mentioned hook_reg '/x/scripts/personal-\"a\"-hook'
+check_state "a backslash in the name" mentioned hook_reg '/x/scripts/personal-\\a-hook'
+check_state "a line that goes on in the middle of the name" mentioned hook_reg '/x/scripts/personal-a-\\\nhook'
+check_state "with a doubled slash" mentioned hook_reg "/x/scripts//personal-a-hook"
+check_state "with a dot directory" mentioned hook_reg "/x/scripts/./personal-a-hook"
+check_state "by way of another directory" mentioned hook_reg "/x/scripts/y/../personal-a-hook"
+check_state "in capitals, one file to the file system" mentioned hook_reg "/x/Scripts/Personal-A-Hook"
+check_state "also in a text that is not plain" mentioned hook_reg '$HOME/Scripts/Personal-A-Hook'
+check_state "by its name alone, found on PATH" mentioned hook_reg "personal-a-hook"
+check_state "after a cd to its directory" mentioned hook_reg "cd /x/scripts && ./personal-a-hook"
+check_state "with its directory in another field" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "$D/personal-a-hook", "env": {"D": "/x/scripts"}}]}]}}'
+check_state "a relative path" mentioned hook_reg "scripts/personal-a-hook"
+check_state "a relative path after another command" mentioned hook_reg "cd /x; scripts/personal-a-hook; true"
+check_state "on the second line" mentioned hook_reg 'true\n/x/scripts/personal-a-hook'
+check_state "in a script for a shell" mentioned hook_reg 'bash -ce \"exec \\\"/x/scripts/personal-a-hook\\\"\"'
+check_state "in a command substitution" mentioned hook_reg 'X=\"$(/x/scripts/personal-a-hook 2>&1)\"'
+check_state "as a variable's default" mentioned hook_reg 'cd /x && exec \"${HOOK:-scripts/personal-a-hook}\"'
+check_state "in the arguments" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-ec", "exec /x/scripts/personal-a-hook --flag"]}]}]}}'
+check_state "the body with arguments of its own" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/x/scripts/personal-a-hook", "args": ["--flag"]}]}]}}'
+check_state "in a hook that is no command" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"type": "prompt", "command": "/x/scripts/personal-a-hook"}]}]}}'
+check_state "in a hook of no type" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "/x/scripts/personal-a-hook"}]}]}}'
+check_state "in a hook where a list of them belongs" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": {"type": "command", "command": "/x/scripts/personal-a-hook"}}]}}'
+check_state "in hooks that are no object" mentioned hook_left '{"hooks": ["/x/scripts/personal-a-hook"]}'
+check_state "in a field doctor does not know" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "$HOOK", "env": {"HOOK": "/x/scripts/personal-a-hook"}}]}]}}'
+check_state "before a newline written as an escape" mentioned hook_reg "printf 'scripts/personal-a-hook\\\\n' | sh"
+check_state "after a newline written as an escape" mentioned hook_reg "printf 'cd /x\\\\nscripts/personal-a-hook --flag' | sh"
+check_state "a name that goes on after its quotes" mentioned hook_reg '\"/x/scripts/personal-a-hook\"-local'
+check_state "also when only the name is quoted" mentioned hook_reg '/x/scripts/\"personal-a-hook\"-local'
+check_state "a name that goes on with a variable" mentioned hook_reg '/x/scripts/personal-a-hook$SUFFIX'
+check_state "a name that goes on with a blank in quotes" mentioned hook_reg "'/x/scripts/personal-a-hook copy'"
+check_state "the same after a command substitution" mentioned hook_reg '\"$(pwd)/scripts/personal-a-hook copy\"'
+check_state "a name that goes on with an escaped blank" mentioned hook_reg '/x/scripts/personal-a-hook\\ copy'
+check_state "a name that goes on with a comma" mentioned hook_reg "/x/scripts/personal-a-hook,local"
+check_state "in a comment after another command" mentioned hook_reg "/usr/bin/true # /x/scripts/personal-a-hook"
+check_state "as what another command prints" mentioned hook_reg "'/bin/echo' '/x/scripts/personal-a-hook'"
+check_state "in a comment of a script for a shell" mentioned hook_reg "sh -c 'true # /x/scripts/personal-a-hook'"
+check_state "in a matcher that is no string" mentioned hook_left \
+  '{"hooks": {"Stop": [{"matcher": {"command": "/x/scripts/personal-a-hook"}}]}}'
+check_state "next to a text that is not read" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "a && b"}, {"command": "personal-a-hook"}]}]}}'
+# Where none holds the name, "none" is only for texts that are read in full.
+check_state "a pattern for the name" unread hook_reg "/x/scripts/personal-a-*"
+check_state "a pattern for one character of it" unread hook_reg "/x/scripts/personal-a-hoo?"
+check_state "a name put together from a variable" unread hook_reg 'A=personal-a; /x/scripts/$A-hook'
+check_state "a name another command prints" unread hook_reg '/x/scripts/personal-a-$(echo hook)'
+check_state "a name put together in a script for a shell" unread hook_reg "sh -c 'for f in a b; do personal-\$f-hook; done'"
+check_state "a name in escapes" unread hook_reg "printf '/x/scripts/personal-a-hoo\\\\153' | sh"
+check_state "any other shell syntax" unread hook_reg "true && true"
+check_state "in the arguments, too" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "/x/scripts/personal-?-hook"]}]}]}}'
+check_state "a second line" unread hook_reg 'true\ntrue'
+check_state "dropped errors before the end" unread hook_reg "true 2>/dev/null x"
+check_state "text that is not ASCII" unread hook_reg "/x/旧/hook"
+check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
+check_state "as the templates render it" none hook_reg "'/x y/scripts/personal-c-hook' 2>/dev/null"
+check_state "a word and an argument" none hook_reg "bash '/x/hook.sh' session"
+check_state "a matcher runs nothing" none hook_left \
+  '{"hooks": {"Stop": [{"matcher": "*|personal-a-hook", "hooks": [{"type": "command", "command": "true"}]}]}}'
+check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a-hook-local"
+check_state "also in quotes" none hook_reg '\"/x y/scripts/personal-a-hook-local\" --flag'
+check_state "but not judged with a variable in the text" mentioned hook_reg '$HOME/scripts/personal-a-hook-local'
+check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
+check_state "a directory whose name ends the same is not judged" mentioned hook_reg "/x/my-scripts/personal-a-hook"
+check_state "a status message naming the body is no registration" none hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
+check_state "nor is a permission rule" none hook_left \
+  '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}, "hooks": {}}'
+check_state "no hooks at all" none hook_left '{}'
+check_state "text that is no JSON but names the body" no-json hook_left '{"hooks": /x/scripts/personal-a-hook'
+check_state "text that is no JSON and does not" unreadable hook_left '{"hooks": '
+check_state "a value that is no object" unreadable hook_left '[]'
+check_state "null instead of an object" unreadable hook_left 'null'
+check_state "an empty file" unreadable hook_left ''
+mkdir "$hooks_dir/no-jq"
+ln -s "$(command -v grep)" "$hooks_dir/no-jq/grep"
+check_state "without jq a file that names the body is not judged" no-jq hook_left \
+  '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}}' "$hooks_dir/no-jq"
+check_state "nor is one that names none" no-jq hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
+check_state "a directory" unreadable hook_registration_state "$hooks_dir" scripts/personal-a-hook
+check_state "no file" unreadable hook_registration_state "$hooks_dir/none.json" scripts/personal-a-hook
+
+section "unit: whether a deployed script can run (#766)"
+# can_run PATH — deployed_executable's answer as a word.
+can_run() { if deployed_executable "$1"; then echo yes; else echo no; fi; }
+printf '#!/bin/sh\n' > "$hooks_dir/body"
+check_state "no execute bit" no can_run "$hooks_dir/body"
+chmod 700 "$hooks_dir/body"
+check_state "readable and executable" yes can_run "$hooks_dir/body"
+ln -s body "$hooks_dir/body-link"
+check_state "a link to it" yes can_run "$hooks_dir/body-link"
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  chmod 100 "$hooks_dir/body"
+  check_state "executable but not readable: the interpreter cannot open it" no can_run "$hooks_dir/body"
+fi
+check_state "a directory" no can_run "$hooks_dir"
+check_state "nothing there" no can_run "$hooks_dir/none"
+
 section "unit: how old a recorded UTC time is (#765)"
 check_state "three days and a bit" ", 3 days ago" utc_time_age 2026-06-19T00:00:00Z 1782090000
 check_state "under a day" ", 0 days ago" utc_time_age 2026-06-19T00:00:00Z 1781827200

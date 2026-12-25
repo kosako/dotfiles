@@ -19,7 +19,9 @@ unset AGENT_TOOLS
 # The cases give doctor a HOME of their own. chezmoi and doctor look for the
 # config in XDG_CONFIG_HOME first, so an exported one would lead them to this
 # Mac's (#764). A case about XDG_CONFIG_HOME sets it for its own command.
-unset XDG_CONFIG_HOME
+# An exported CLAUDE_CONFIG_DIR changes what doctor says of the Claude Code
+# settings under each fixture home, in the same way (#766).
+unset XDG_CONFIG_HOME CLAUDE_CONFIG_DIR
 
 # The suite runs in parts on CI (#456, #694): TEST_DOCTOR_PART=N runs the
 # shared setup below and part N only; unset or empty runs every part, as
@@ -2842,7 +2844,7 @@ fi
 ca_healthy
 rm -f "$ca_runner"
 ca_expect "runner missing -> warn" -- \
-  "[warn] CI runner autostart: runner body $ca_runner missing or not executable (agent-tools sync deploys it); the wrapper does not start without it" \
+  "[warn] CI runner autostart: runner body $ca_runner missing, or not a file this user can read and execute (agent-tools sync deploys it); the wrapper does not start without it" \
   ! "$ca_runner_ok"
 ca_healthy
 rm -f "$ca_config"
@@ -3929,7 +3931,7 @@ fi
 #     run stays exit 0 (report-only).
 ja_disable_item='[info] - a session that should answer in English sets AGENT_TOOLS_JA_GUARD_DISABLE (any non-empty value) to turn the guard off'
 #     JA-a) no body in the fixture HOME -> the body-absent warn naming the path.
-if grep -Fxq "[warn] enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent or not an executable file: $fixture_home/.claude/agent-tools/scripts/personal-ja-reply-guard (agent-tools sync deploys it) — fail-open no-op until deployed" <<< "$gh_out" \
+if grep -Fxq "[warn] enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent, or not a file this user can read and execute: $fixture_home/.claude/agent-tools/scripts/personal-ja-reply-guard (agent-tools sync deploys it) — fail-open no-op until deployed" <<< "$gh_out" \
   && grep -Fxq "$ja_disable_item" <<< "$gh_out"; then
   ok "test passed: enableJaReplyGuardHook=true with no deployed body warns body-absent (fail-open) and names the opt-out env"
 else
@@ -3960,7 +3962,7 @@ else
 fi
 chmod -x "$ja_body"
 if ja_out="$(HOME="$ja_home" "$gh_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fxq "[warn] enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent or not an executable file: $ja_body (agent-tools sync deploys it) — fail-open no-op until deployed" <<< "$ja_out" \
+  if grep -Fxq "[warn] enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent, or not a file this user can read and execute: $ja_body (agent-tools sync deploys it) — fail-open no-op until deployed" <<< "$ja_out" \
     && ! grep -Fxq "$ja_ok" <<< "$ja_out"; then
     ok "test passed: enableJaReplyGuardHook=true with a non-executable body warns like an absent one"
   else
@@ -3979,7 +3981,7 @@ rm -f "$ja_body"
 mkdir "$ja_body"
 chmod 755 "$ja_body"
 if ja_out="$(HOME="$ja_home" "$gh_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fxq "[warn] enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent or not an executable file: $ja_body (agent-tools sync deploys it) — fail-open no-op until deployed" <<< "$ja_out" \
+  if grep -Fxq "[warn] enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent, or not a file this user can read and execute: $ja_body (agent-tools sync deploys it) — fail-open no-op until deployed" <<< "$ja_out" \
     && ! grep -Fxq "$ja_ok" <<< "$ja_out"; then
     ok "test passed: enableJaReplyGuardHook=true with a directory in the body's place warns like an absent body"
   else
@@ -4014,6 +4016,63 @@ else
   status=1
 fi
 
+# HK) What the hook sections rest on (#766), on the committed data. HK-a)
+#     personal with every deployed body in place: the record hook's body is
+#     checked as the others' are, and a directory in a body's place is not a
+#     body. HK-b) disableAllHooks in the managed settings.json -> an action;
+#     CLAUDE_CONFIG_DIR at another directory -> a warn, at ~/.claude itself
+#     -> nothing. HK-c) work, where none of these hooks is on: each hook that
+#     still stands in ~/.claude/settings.json is an action, not "not active",
+#     and the file's switches are not checked (a person keeps it).
+hk_home="$fixture_home/hk"
+hk_live="$hk_home/.claude/settings.json"
+hk_bodies="$hk_home/.claude/agent-tools/scripts"
+mkdir -p "$hk_bodies"
+for hk_body in personal-tool-call-record-hook personal-safe-gh-hook personal-fast-edit-check personal-changed-scope-qa; do
+  printf '#!/bin/sh\n' > "$hk_bodies/$hk_body"
+  chmod +x "$hk_bodies/$hk_body"
+done
+printf '{"hooks": {}}\n' > "$hk_live"
+hk_doctor() { env -i PATH="$PATH" HOME="$hk_home" ${hk_dir:+CLAUDE_CONFIG_DIR="$hk_dir"} "$SCRIPT_DIR/doctor.sh" "$1"; }
+hk_record="enableToolCallRecordHook=true; managed ~/.claude/settings.json registers personal-tool-call-record-hook on SessionStart / PreToolUse / PostToolUse / PostToolUseFailure / PermissionDenied / PermissionRequest"
+hk_switch_on="[ok] no disableAllHooks in ~/.claude/settings.json: the hooks registered there are not turned off by it"
+hk_dir="$hk_home/.claude"
+doctor_expect "HK-a: every body in place -> ok, the record hook's too; CLAUDE_CONFIG_DIR at ~/.claude is no other directory" hk_doctor personal -- \
+  "$hk_switch_on" \
+  "[ok] $hk_record (record / fail-open, Claude Code only, not a boundary); body present" \
+  "[ok] enableGitHubIsolatedReader=true; managed settings.json registers the PreToolUse hook -> safe-gh steering (fail-open, not a boundary); hook body present" \
+  "~[ok] enableQualityLoopHooks=true; managed ~/.claude/settings.json registers " \
+  ! "CLAUDE_CONFIG_DIR is"
+for hk_body in personal-tool-call-record-hook personal-safe-gh-hook personal-fast-edit-check; do
+  rm -f "${hk_bodies:?}/$hk_body"
+  mkdir "$hk_bodies/$hk_body"
+done
+printf '{"hooks": {}, "disableAllHooks": true}\n' > "$hk_live"
+hk_dir="$hk_home/other"
+doctor_expect "HK-b: disableAllHooks is an action, another CLAUDE_CONFIG_DIR a warn; a directory is no hook body" hk_doctor personal -- \
+  "[warn] disableAllHooks is set in $hk_live, so no hook registered there runs" \
+  "        then edit $(shell_quote_safe "$hk_live") and delete disableAllHooks, keeping the rest of the file" \
+  "[warn] CLAUDE_CONFIG_DIR is $hk_dir in this shell: Claude Code started from here reads its settings there, so the deny rules and hooks the sections above report in ~/.claude/settings.json do not bind it (docs/local-overrides.md)" \
+  "[info] - Claude project-level allows were judged with the deny / ask of ~/.claude/settings.json; a session started from this shell reads those in $hk_dir instead (CLAUDE_CONFIG_DIR), and for it they are not checked" \
+  "[warn] $hk_record but the body is absent, or not a file this user can read and execute: $hk_bodies/personal-tool-call-record-hook (agent-tools sync deploys it) — no tool call is recorded until deployed" \
+  "~[warn] enableGitHubIsolatedReader=true; PreToolUse hook registered in managed settings.json but the body is absent, or not a file this user can read and execute ($hk_bodies/personal-safe-gh-hook; " \
+  "~[warn] enableQualityLoopHooks=true; managed ~/.claude/settings.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-fast-edit-check (in " \
+  ! "$hk_switch_on" "no project-level Claude allow rule covers"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "%s/personal-tool-call-record-hook"}, {"type": "command", "command": "%s/personal-ja-reply-guard"}, {"type": "command", "command": "%s/personal-instruction-update-notice"}, {"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin/permission-request"}]}]}}\n' \
+  "$hk_bodies" "$hk_bodies" "$hk_bodies" "$hk_home" > "$hk_live"
+hk_dir=""
+hk_left="registration lingers in $hk_live (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand"
+doctor_expect "HK-c: work with the four hooks still registered -> an action for each, never not active" hk_doctor work -- \
+  "[warn] enableToolCallRecordHook=false but a tool call record hook $hk_left" \
+  "[warn] enableJaReplyGuardHook=false but a Japanese reply guard $hk_left" \
+  "[warn] enableBridgeOneHook=false but a Bridge One hook $hk_left" \
+  "[warn] enableInstructionUpdateNoticeHook=false but a CLAUDE.md update notice $hk_left" \
+  "        edit $(shell_quote_safe "$hk_live") and delete the hook entries that run personal-ja-reply-guard, keeping the rest of the file" \
+  "[ok] quality loop hooks not wired (enableQualityLoopHooks=false)" \
+  "[info] - Claude Code settings.json not managed for this profile (claude-settings module inactive): disableAllHooks and CLAUDE_CONFIG_DIR are not checked" \
+  ! "rm -i $(shell_quote_safe "$hk_live")" "enableToolCallRecordHook not active" "enableJaReplyGuardHook not active" "enableBridgeOneHook not active" "enableInstructionUpdateNoticeHook not active"
+rm -rf "$hk_home"
+
 # UN) Instruction update notice (#547): committed personal has
 #     enableInstructionUpdateNoticeHook ON with claude-settings active. The
 #     section reports the registration and whether the deployed body is an
@@ -4022,7 +4081,7 @@ fi
 #     flipped off it reports the declared-off state. Every run stays exit 0
 #     (report-only).
 notice_item='[info] - it watches only the deployed ~/.claude/agent-tools/CLAUDE.md; a change to ~/.claude/CLAUDE.md or a project'"'"'s CLAUDE.md / AGENTS.md is not noticed'
-notice_warn_prefix='[warn] enableInstructionUpdateNoticeHook=true; managed ~/.claude/settings.json registers personal-instruction-update-notice on SessionStart and UserPromptSubmit but the body is absent or not an executable file: '
+notice_warn_prefix='[warn] enableInstructionUpdateNoticeHook=true; managed ~/.claude/settings.json registers personal-instruction-update-notice on SessionStart and UserPromptSubmit but the body is absent, or not a file this user can read and execute: '
 notice_warn_suffix=' (agent-tools sync deploys it) — fail-open no-op until deployed'
 #     UN-a) no body in the fixture HOME -> the body-absent warn naming the path.
 if grep -Fxq "${notice_warn_prefix}$fixture_home/.claude/agent-tools/scripts/personal-instruction-update-notice${notice_warn_suffix}" <<< "$gh_out" \
@@ -4141,6 +4200,40 @@ else
   fail "test failed: doctor must stay exit 0 (enableBridgeOneHook=false)"
   status=1
 fi
+#     BR-a1b) off, with its registration and disableAllHooks both still in
+#            the file: the next actions remove the registration first. The
+#            other order would let a hook that can answer an approval run in
+#            between (Codex review, PR #775).
+br_both_home="$fixture_home/bridge-both"
+br_both_live="$br_both_home/.claude/settings.json"
+mkdir -p "$br_both_home/.claude"
+printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin/permission-request"}]}]}}\n' "$br_both_home" > "$br_both_live"
+br_both_out="$(HOME="$br_both_home" "$br_off_root/scripts/doctor.sh" personal --actions-only 2>&1)" || br_both_out=""
+br_both_first="$(grep -Fn "enableBridgeOneHook=false but a Bridge One hook registration lingers in $br_both_live (this profile manages the file)" <<< "$br_both_out" | cut -d: -f1)"
+br_both_then="$(grep -Fn "disableAllHooks is set in $br_both_live, so no hook registered there runs" <<< "$br_both_out" | cut -d: -f1)"
+if [[ "$br_both_first" =~ ^[0-9]+$ && "$br_both_then" =~ ^[0-9]+$ && "$br_both_first" -lt "$br_both_then" ]] \
+  && steps_consecutive "$br_both_out" "        first do every step above about a hook in the file, then read the hooks that are left: without the key, each of them starts to run" \
+    "        then edit $(shell_quote_safe "$br_both_live") and delete disableAllHooks, keeping the rest of the file"; then
+  ok "test passed: a registration to remove comes before disableAllHooks in the next actions"
+else
+  printf '%s\n' "$br_both_out" >&2
+  fail "test failed: the next actions must remove a lingering registration before disableAllHooks"
+  status=1
+fi
+#     BR-a1c) the same with a path doctor does not judge: the step to look at
+#            the entry comes first too.
+printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin//permission-request"}]}]}}\n' "$br_both_home" > "$br_both_live"
+br_both_out="$(HOME="$br_both_home" "$br_off_root/scripts/doctor.sh" personal --actions-only 2>&1)" || br_both_out=""
+br_both_first="$(grep -Fn "look at each hook entry that names permission-request in any of its fields, and delete those that run it" <<< "$br_both_out" | cut -d: -f1)"
+br_both_then="$(grep -Fn "disableAllHooks is set in $br_both_live, so no hook registered there runs" <<< "$br_both_out" | cut -d: -f1)"
+if [[ "$br_both_first" =~ ^[0-9]+$ && "$br_both_then" =~ ^[0-9]+$ && "$br_both_first" -lt "$br_both_then" ]]; then
+  ok "test passed: an entry to look at comes before disableAllHooks in the next actions"
+else
+  printf '%s\n' "$br_both_out" >&2
+  fail "test failed: the next actions must have an entry looked at before disableAllHooks"
+  status=1
+fi
+rm -rf "$br_both_home"
 #     BR-a2) the shared run (the committed profile, no launcher in its home)
 #            reports the committed value: not active when false, and the
 #            registration with the hand-added-hook note when true.
@@ -4164,7 +4257,7 @@ copy_repo_fixture "$br_root"
 flip_personal_capability "$br_root" enableBridgeOneHook true
 br_home="$fixture_home/bridge"
 br_launcher="$br_home/.local/share/bridge-one/hook/current/bin/permission-request"
-br_warn="[warn] enableBridgeOneHook=true; managed ~/.claude/settings.json registers Bridge One's PermissionRequest hook but the launcher is absent or not an executable file: $br_launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
+br_warn="[warn] enableBridgeOneHook=true; managed ~/.claude/settings.json registers Bridge One's PermissionRequest hook but the launcher is absent, or not a file this user can read and execute: $br_launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
 # br_case LABEL WANT_LINE — doctor personal on br_root with HOME=br_home must
 # exit 0, print WANT_LINE and the hand-added-hook note, and print the other
 # of the ok / warn lines nowhere.
@@ -4262,7 +4355,7 @@ brw_case() {
   local launcher="$home/.local/share/bridge-one/hook/current/bin/permission-request"
   local reg_none="[warn] enableBridgeOneHook=true (work) but the unmanaged ~/.claude/settings.json has no PermissionRequest command naming Bridge One's launcher ($launcher) — register it there by hand with the string Bridge One's tools/hook-deploy/deploy.mjs prints; prompts stay in the terminal until then"
   local l_ok="[ok] Bridge One's launcher deployed: $launcher"
-  local l_warn="[warn] Bridge One's launcher is absent or not an executable file: $launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
+  local l_warn="[warn] Bridge One's launcher is absent, or not a file this user can read and execute: $launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
   local want_l other_l line others=""
   [[ "$want" == none ]] && want="$reg_none"
   if [[ "$launcher_state" == ok ]]; then want_l="$l_ok"; other_l="$l_warn"; else want_l="$l_warn"; other_l="$l_ok"; fi
@@ -4365,21 +4458,36 @@ brw_odd_home="$fixture_home/bridge work's home"
 brw_odd_launcher="$brw_odd_home/.local/share/bridge-one/hook/current/bin/permission-request"
 brw_settings "$brw_odd_home" "$(shell_single_quote "$brw_odd_launcher") 2>/dev/null"
 brw_case "with an unusual home and the single-quoted registration reports ok" "$brw_odd_home" "$brw_reg_one" warn
+#            The person's file registers the launcher and turns every hook
+#            off: the registration line stays ok, and the switch is an action
+#            (#766), though dotfiles does not manage the file.
+brw_settings "$brw_home" "$brw_launcher 2>/dev/null"
+yq -i -p=json -o=json '.disableAllHooks = true' "$brw_home/.claude/settings.json"
+doctor_expect "work with Bridge One's hook on and disableAllHooks in the person's file -> an action" \
+  env HOME="$brw_home" "$brw_root/scripts/doctor.sh" work -- \
+  "$brw_reg_one" \
+  "[warn] disableAllHooks is set in $brw_home/.claude/settings.json, so no hook registered there runs" \
+  "        then edit $(shell_quote_safe "$brw_home/.claude/settings.json") and delete disableAllHooks, keeping the rest of the file"
 #            Off, set explicitly in its own copy (the committed work value
-#            may change once Bridge One's step 2 is done): not active, even
-#            with the launcher registered in the unmanaged file.
+#            may change once Bridge One's step 2 is done), with the launcher
+#            still registered in the unmanaged file: it can still answer a
+#            prompt, so it is an action (#766; before, "not active").
 brw_off_root="$fixture_home/.dotfiles-bridge-work-off"
 copy_repo_fixture "$brw_off_root"
 flip_profile_capability "$brw_off_root" work enableBridgeOneHook false
 brw_settings "$brw_home" "$brw_launcher 2>/dev/null"
 if brw_off_out="$(HOME="$brw_home" "$brw_off_root/scripts/doctor.sh" work 2>&1)"; then
-  if grep -Fxq "[ok] enableBridgeOneHook not active (false)" <<< "$brw_off_out" \
+  brw_off_step="        edit $(shell_quote_safe "$brw_home/.claude/settings.json") and delete the hook entries that run bridge-one/hook/current/bin/permission-request, keeping the rest of the file"
+  if grep -Fxq "[warn] enableBridgeOneHook=false but a Bridge One hook registration lingers in $brw_home/.claude/settings.json (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand" <<< "$brw_off_out" \
+    && grep -Fxq "$brw_off_step" <<< "$brw_off_out" \
+    && ! grep -Fq "rm -i $(shell_quote_safe "$brw_home/.claude/settings.json")" <<< "$brw_off_out" \
+    && ! grep -Fq "enableBridgeOneHook not active (false)" <<< "$brw_off_out" \
     && ! grep -Fxq "$brw_scope" <<< "$brw_off_out" \
     && ! grep -Fq "Bridge One's launcher" <<< "$brw_off_out"; then
-    ok "test passed: work with enableBridgeOneHook=false reports it not active"
+    ok "test passed: work with enableBridgeOneHook=false and the hook still registered names the entry to delete, never the whole file"
   else
     printf '%s\n' "$brw_off_out" >&2
-    fail "test failed: work with enableBridgeOneHook=false does not report it not active"
+    fail "test failed: work with enableBridgeOneHook=false must report the registration that lingers in the person's own file"
     status=1
   fi
 else
@@ -4806,8 +4914,8 @@ ql_codex="$fixture_home/.codex/agent-tools/scripts"
 #     QL-a) no bodies deployed, no checks file -> both homes warn body-absent
 #           (fail-open no-op) and the checks-absent item shows.
 if ql_out="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "managed ~/.claude/settings.json registers the quality-loop hooks but a body is absent or non-executable: personal-fast-edit-check personal-changed-scope-qa" <<< "$ql_out" \
-    && grep -Fq "managed ~/.codex/hooks.json registers the quality-loop hooks but a body is absent or non-executable: personal-fast-edit-check personal-changed-scope-qa" <<< "$ql_out" \
+  if grep -Fq "managed ~/.claude/settings.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-fast-edit-check personal-changed-scope-qa" <<< "$ql_out" \
+    && grep -Fq "managed ~/.codex/hooks.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-fast-edit-check personal-changed-scope-qa" <<< "$ql_out" \
     && grep -Fq "checks.local.json absent" <<< "$ql_out"; then
     ok "test passed: quality-loop hooks registered in both homes with absent bodies warned (fail-open) and no check declaration reported"
   else
@@ -4834,7 +4942,7 @@ printf '{"/canary/repo": {"qa_checks": [{"name": "CANARY_CHECK_LEAK_5b1e", "comm
   > "$fixture_home/.config/agent-tools/checks.local.json"
 if ql_out="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal 2>&1)"; then
   if grep -Fq "managed ~/.claude/settings.json registers PostToolUse(Edit|Write) -> fast-edit-check and Stop -> changed-scope-qa (best-effort, not a boundary); both bodies present" <<< "$ql_out" \
-    && grep -Fq "managed ~/.codex/hooks.json registers the quality-loop hooks but a body is absent or non-executable: personal-changed-scope-qa (" <<< "$ql_out" \
+    && grep -Fq "managed ~/.codex/hooks.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-changed-scope-qa (" <<< "$ql_out" \
     && grep -Fq "checks.local.json present (contents never read" <<< "$ql_out" \
     && ! grep -Fq "CANARY_CHECK_LEAK_5b1e" <<< "$ql_out"; then
     ok "test passed: Claude home wired ok, Codex home warns only the missing body, checks file present reported contents-blind"
@@ -5021,7 +5129,7 @@ for ql_live in "$fixture_home/.claude/settings.json" "$fixture_home/.codex/hooks
   printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/x/agent-tools/scripts/personal-safe-gh-hook"}]}],"Stop":[{"hooks":[{"type":"command","command":"/x/agent-tools/scripts/personal-changed-scope-qa"}]}]},"CANARY_SWITCH_LEAK_4e7a":true}\n' \
     > "$ql_live"
 done
-ql_unmanaged="(applied by another profile; this profile does not manage the file, so apply will not remove it) — remove the hooks or the file by hand"
+ql_unmanaged="(applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand"
 ql_managed="(this profile manages the file) — run chezmoi apply to remove it"
 if ql_out="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal 2>&1)"; then
   if grep -Fxq "[warn] enableGitHubIsolatedReader=false but a safe-gh hook registration lingers in $fixture_home/.claude/settings.json $ql_unmanaged" <<< "$ql_out" \
@@ -5054,7 +5162,7 @@ if ql_only="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal --actio
     && grep -Fq ". enableQualityLoopHooks=false but a quality-loop hook registration lingers in $fixture_home/.codex/hooks.json $ql_managed" <<< "$ql_only" \
     && grep -Fxq "        edit $ql_claude_q and delete the hook entries that run personal-safe-gh-hook, keeping the rest of the file" <<< "$ql_only" \
     && grep -Fxq "        edit $ql_claude_q and delete the hook entries that run personal-fast-edit-check or personal-changed-scope-qa, keeping the rest of the file" <<< "$ql_only" \
-    && grep -Fxq "        or remove the whole file: \$ rm -i $ql_claude_q   # then re-run herdr integration install claude if herdr's hook was registered there" <<< "$ql_only" \
+    && ! grep -Fq "rm -i" <<< "$ql_only" \
     && grep -Fxq "        \$ chezmoi apply" <<< "$ql_only" \
     && [[ -z "$(grep -E '^\[(ok|warn)\]' <<< "$ql_only" | grep -Fv "[warn] warnings with no step in this list: ")" ]] \
     && ! grep -Fq "CANARY_SWITCH_LEAK_4e7a" <<< "$ql_only"; then
@@ -5093,7 +5201,7 @@ fi
 #     QL-f3) a live file that is there but cannot be read: the registration is
 #            unchecked, so doctor warns that per capability instead of either
 #            ok line. Skipped as root (root reads mode 000).
-ql_unchecked="is not a regular file or could not be read, so a lingering"
+ql_unchecked="is not a regular file or could not be read as JSON, so a lingering"
 if [[ "$(id -u)" != "0" ]]; then
   chmod 000 "$fixture_home/.claude/settings.json"
   if ql_out="$(HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal 2>&1)"; then
@@ -5114,6 +5222,44 @@ if [[ "$(id -u)" != "0" ]]; then
   fi
   chmod 600 "$fixture_home/.claude/settings.json"
 fi
+#     QL-f3b) a live file jq cannot read whose text names a body: it may
+#            register it, so the step is to make it JSON and look again, not
+#            to apply or to edit an entry (Codex review, PR #775).
+printf '{"permissions":{"allow":["Bash(/x/agent-tools/scripts/personal-changed-scope-qa)"]},}\n' > "$fixture_home/.claude/settings.json"
+doctor_expect "a live file that is no JSON but names a hook body says to make it JSON first" \
+  env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal -- \
+  "[warn] enableQualityLoopHooks=false but whether $fixture_home/.claude/settings.json registers the quality-loop hook is not checked: its text names it, and the file is not one valid JSON object" \
+  "        make $ql_claude_q valid JSON (jq empty names the place of a syntax error; NaN and 01 are no JSON either), then run doctor again: it has the step for a registration that is there" \
+  "[warn] enableGitHubIsolatedReader=false but $fixture_home/.claude/settings.json $ql_unchecked safe-gh hook registration there is unchecked" \
+  ! "quality-loop hook registration lingers in $fixture_home/.claude" "quality loop hooks not wired" "enableGitHubIsolatedReader not active (false)"
+#     QL-f3b2) a command that names a body in a form doctor does not judge:
+#            the step is to look at it, never to apply or to delete it unseen
+#            (Codex review, PR #775).
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c %s"}]}]}}\n' "'true # /x/agent-tools/scripts/personal-changed-scope-qa'" > "$fixture_home/.claude/settings.json"
+doctor_expect "a hook command that only names a hook body is to be looked at" \
+  env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal --actions-only -- \
+  "~enableQualityLoopHooks=false but something under \"hooks\" in $fixture_home/.claude/settings.json names the quality-loop hook's script in a form doctor does not judge, so it may still run" \
+  "        open $ql_claude_q, look at each hook entry that names personal-fast-edit-check or personal-changed-scope-qa in any of its fields, and delete those that run it, keeping the rest of the file" \
+  ! "quality-loop hook registration lingers in $fixture_home/.claude"
+#     QL-f3b3) no command names a body, but one could put the name together as
+#            it runs: said not to be checked, with no step and no ok (Codex
+#            review, PR #775).
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/x/agent-tools/scripts/personal-changed-*"}]}]}}\n' > "$fixture_home/.claude/settings.json"
+doctor_expect "a hook command doctor does not read is no proof that no hook is left" \
+  env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal -- \
+  "[info] - enableQualityLoopHooks=false and no hook in $fixture_home/.claude/settings.json names the quality-loop hook's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read" \
+  "[info] - enableGitHubIsolatedReader=false and no hook in $fixture_home/.claude/settings.json names the safe-gh hook's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read" \
+  ! "quality-loop hook registration lingers in $fixture_home/.claude" "quality loop hooks not wired" "enableGitHubIsolatedReader not active (false)"
+#     QL-f3c) valid JSON and no jq that runs: nothing is wrong with the file,
+#            so there is no step for it (Codex review, PR #775).
+printf '{"permissions":{"allow":["Bash(/x/agent-tools/scripts/personal-changed-scope-qa)"]}}\n' > "$fixture_home/.claude/settings.json"
+mkdir -p "$fixture_home/no-jq"
+printf '#!/bin/sh\nexit 127\n' > "$fixture_home/no-jq/jq"
+chmod +x "$fixture_home/no-jq/jq"
+doctor_expect "a valid live file and no jq that runs: not checked, and no step to make it JSON" \
+  env HOME="$fixture_home" PATH="$fixture_home/no-jq:$PATH" "$ql_root/scripts/doctor.sh" personal -- \
+  "[warn] enableQualityLoopHooks=false but whether a quality-loop hook registration lingers in $fixture_home/.claude/settings.json is not checked: jq, which reads the file, is not on PATH or does not run" \
+  ! "valid JSON (jq empty" "quality-loop hook registration lingers in $fixture_home/.claude/settings.json (" "quality loop hooks not wired"
 #     QL-f5) a FIFO in place of ~/.codex/hooks.json: not a regular file, so it
 #            is never read (a grep on it would block for good) and both
 #            registrations there are unchecked. The run has a deadline, so a
@@ -8696,7 +8842,7 @@ cl_write "$cl_home/src/sandbox/repo-e/.claude/settings.local.json" '{"permission
 cl_run
 if [[ "$cl_rc" -ne 0 ]]; then
   doctor_exit_fail "floor-stopped project allows" "$cl_rc" "$cl_out"
-elif grep -Fxq "[ok] no project-level Claude allow rule covers an outward probe (30 probes over 2 settings file(s) in this repo, the repos directly under the standard project roots and those one org (client) level down in work and client)" <<< "$cl_out" \
+elif grep -Fxq "[ok] no project-level Claude allow rule covers one of the 30 outward commands tried (samples: installs, ssh and longer forms such as git push origin are not among them; 2 settings file(s) in this repo, the repos directly under the standard project roots and those one org (client) level down in work and client)" <<< "$cl_out" \
   && ! grep -Fq "auto-allowed for Claude" <<< "$cl_out"; then
   ok "test passed: allows the floor stops are not reported; the ok line counts the files read"
 else

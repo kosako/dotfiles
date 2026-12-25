@@ -1095,6 +1095,128 @@ absence_confirmed() {
   return 1
 }
 
+# strict_json_def — a jq definition: with jq -R -s, `strict_json` is the value
+# of the input when that is one strict JSON text, else an error (Codex review,
+# PR #513 / #521). yq -p json takes a missing comma, several documents and an
+# empty file, and jq's own parser takes number literals JSON does not have
+# (NaN, Infinity, 01, .5 and +1 in jq 1.7.1). So every bare token outside the
+# strings must be true / false / null or a JSON number: the strings go first,
+# and the split is on JSON's four whitespace characters and the six
+# structural ones, so a BOM or a form feed is left as a bad token. Then
+# fromjson parses the text, refusing a structural error and a second value.
+# macOS ships /usr/bin/jq.
+# shellcheck disable=SC2016 # $raw is jq's
+strict_json_def='def strict_json:
+  . as $raw
+  | if ($raw
+      | gsub("\"(?:[^\"\\\\]|\\\\.)*\""; " ")
+      | [splits("[ \t\n\r{}\\[\\]:,]+")]
+      | map(select(. != ""))
+      | all(test("^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$")))
+    then $raw | fromjson
+    else error("not strict JSON")
+    end;
+'
+
+# claude_hooks_switch_state FILE — whether FILE, a Claude Code settings.json,
+# turns every hook off with a top-level disableAllHooks (#766): `off` for true,
+# `on` for false, null and without it, `absent` when there is no such file,
+# `unreadable` when that cannot be told, it is not one strict JSON object, or
+# the key has any other value.
+claude_hooks_switch_state() {
+  local value
+  if [[ ! -e "$1" && ! -L "$1" ]]; then
+    if absence_confirmed "$1"; then
+      printf 'absent\n'
+    else
+      printf 'unreadable\n'
+    fi
+  elif [[ -f "$1" ]] && value="$(jq -R -s -r "$strict_json_def"'
+      strict_json
+      | if type != "object" then error("no object") else .disableAllHooks end
+      | if . == true then "off"
+        elif . == false or . == null then "on"
+        else error("no boolean")
+        end' 2>/dev/null < "$1")"; then
+    printf '%s\n' "$value"
+  else
+    printf 'unreadable\n'
+  fi
+}
+
+# deployed_executable PATH — whether a script another repo deploys can run: a
+# regular file this user can execute, and read, since the interpreter opens
+# it (mode 0100 starts and fails). A directory is executable too (#766).
+deployed_executable() {
+  [[ -f "$1" && -r "$1" && -x "$1" ]]
+}
+
+# hook_registration_state FILE BODY... — whether FILE, a Claude Code
+# settings.json or a Codex hooks.json, registers a hook that runs one of the
+# BODYs, each the end of a body's path (#766). It does not read shell. A text
+# of path characters, blanks and quotes, with at most ` 2>/dev/null` at the
+# end, is plain: a command there runs what it names. Any other can put a name
+# together as it runs (personal-*, $A$B), so a name not found in it says
+# nothing. Status messages, matchers and types run nothing and are left out.
+#   registered  a command hook without "args" whose command is a BODY's
+#               absolute path, bare or in single quotes, with at most
+#               ` 2>/dev/null` after it
+#   mentioned   anything else under "hooks", whatever its shape, holds the
+#               file name of a BODY: it may run it, or not. Quotes,
+#               backslashes and line continuations are taken off for the
+#               search, and case does not count, as in the file system. In a
+#               plain text a longer name (-local, .bak) is another file
+#   unread      none holds one, but a text is not plain: not judged
+#   none        every text there is plain, and none holds one. What a program
+#               under another name does (a wrapper, a link) is not seen
+#   no-json     the file is not one strict JSON object, and its text holds a
+#               BODY: it may register it
+#   no-jq       there is no jq that runs, so the file is not judged
+#   unreadable  not one strict JSON object, with no BODY in its text, or not
+#               a regular file, which is never opened (a FIFO would block)
+hook_registration_state() {
+  local file="$1" state body body_args=()
+  shift
+  if [[ -f "$file" ]]; then
+    if state="$(jq -R -s -r "$strict_json_def"'
+        strict_json
+        | if type != "object" then error("no object") else . end
+        | def one_of(f): "(?:" + ($ARGS.positional | map(f | gsub("\\."; "\\.")) | join("|")) + ")";
+          def bare: gsub("\\\\\\n|[\"\u0027\\\\]"; "");
+          one_of(.) as $body | one_of(split("/")[-1]) as $name
+        | [.hooks | walk(if type == "object" then del((.statusMessage, .matcher, .type) | strings) else . end)
+            | .. | strings
+            | {text: ., plain: test("\\A[A-Za-z0-9 \\t\"\u0027/._~-]*(?: 2>/dev/null)?\\z")}] as $texts
+        | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
+              | select(.type == "command" and (has("args") | not)) | .command | strings;
+              test("\\A/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + "(?: 2>/dev/null)?\\z")
+              or test("\\A\u0027/(?:[^\u0027]*/)?" + $body + "\u0027(?: 2>/dev/null)?\\z"))
+          then "registered"
+          elif any($texts[];
+              if .plain then .text | (., bare) | test($name + "(?![A-Za-z0-9._-])"; "i")
+              else .text | bare | test($name; "i") end)
+          then "mentioned"
+          elif any($texts[]; .plain | not) then "unread"
+          else "none"
+          end' --args "$@" 2>/dev/null < "$file")"; then
+      printf '%s\n' "$state"
+      return 0
+    fi
+    if ! jq -n . >/dev/null 2>&1; then
+      printf 'no-jq\n'
+      return 0
+    fi
+    for body in "$@"; do
+      body_args+=(-e "$body")
+    done
+    if grep -Fq "${body_args[@]}" "$file" 2>/dev/null; then
+      printf 'no-json\n'
+      return 0
+    fi
+  fi
+  printf 'unreadable\n'
+}
+
 # The streamdeck-heal module's tool (#653): scripts/streamdeck-heal-build.sh
 # builds the repo's system/streamdeck-heal/reenum.c into
 # ~/.local/libexec/dotfiles/$STREAMDECK_HEAL_TOOL_NAME, next to a record of
