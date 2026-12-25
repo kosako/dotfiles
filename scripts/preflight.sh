@@ -46,14 +46,21 @@ else
   warn "Xcode Command Line Tools: not configured"
 fi
 
-section "existing home files"
-for file in "$HOME/.gitconfig" "$HOME/.npmrc"; do
-  if [[ -e "$file" ]]; then
-    warn "exists: $file"
+# report_existing FILE [EXISTS_NOTE [ABSENT_NOTE]] — whether there is a file,
+# or a link, that apply would replace; "absent" only when that is certain.
+report_existing() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    warn "exists: $1${2:-}"
+  elif target_unknown "$1"; then
+    warn "whether $1 exists cannot be told (a directory on its path cannot be entered)"
   else
-    ok "absent: $file"
+    ok "absent: $1${3:-}"
   fi
-done
+}
+
+section "existing home files"
+report_existing "$HOME/.gitconfig"
+report_existing "$HOME/.npmrc"
 
 section "shell config (apply impact)"
 # When shell-extra is active for this profile, apply replaces ~/.zshenv,
@@ -271,15 +278,13 @@ else
 fi
 
 section "existing Git config"
-if [[ -e "$HOME/.config/git/config" ]]; then
-  warn "exists: $HOME/.config/git/config"
-else
-  ok "absent: $HOME/.config/git/config"
-fi
+report_existing "$HOME/.config/git/config"
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   if [[ -e "$identity_file" ]]; then
     item "identity file already present: $identity_file"
+  elif target_unknown "$identity_file"; then
+    warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)"
   fi
 done
 # git-ignore apply impact (#248): with the module active, apply replaces
@@ -293,11 +298,9 @@ done
 # the managed ~/.gitconfig does not pin it (docs/git-ignore.md).
 global_ignore="$HOME/.config/git/ignore"
 if module_active_for_profile "$profile" git-ignore; then
-  if [[ -e "$global_ignore" ]]; then
-    warn "exists: $global_ignore — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)"
-  else
-    ok "absent: $global_ignore (apply creates the managed global gitignore)"
-  fi
+  report_existing "$global_ignore" \
+    " — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)" \
+    " (apply creates the managed global gitignore)"
   if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_path_setting core.excludesFile)"
     case "$excludes_setting" in
@@ -319,25 +322,21 @@ if module_active_for_profile "$profile" git-ignore; then
 elif [[ -e "$global_ignore" ]]; then
   item "exists: $global_ignore — not managed for profile $profile (left as-is)"
 fi
-git_config_answer=""
-if command -v git >/dev/null 2>&1; then
-  git_config_answer="$(git_config_state)"
-fi
-if [[ "$git_config_answer" == shut\ * ]]; then
-  warn "git may not read ${git_config_answer#shut } and goes on without it, with no message, so whether global user.name, user.email and core.hooksPath are set is not checked"
-elif [[ "$git_config_answer" == error ]]; then
-  warn "git cannot read its global or system configuration, so whether global user.name, user.email and core.hooksPath are set is not checked — ${git_config_outside[*]} --list > /dev/null names the file"
-elif [[ "$git_config_answer" == ok ]]; then
-  if git_config_outside_repo --get user.name >/dev/null 2>&1; then
-    warn "global user.name is set (value not shown)"
-  else
-    ok "global user.name not set"
-  fi
-  if git_config_outside_repo --get user.email >/dev/null 2>&1; then
-    warn "global user.email is set (value not shown)"
-  else
-    ok "global user.email not set"
-  fi
+git_config_answer="$(git_config_state)"
+if [[ "$git_config_answer" == ok ]]; then
+  for git_key in user.name user.email; do
+    git_rc=0
+    git_config_outside_repo --get "$git_key" >/dev/null 2>&1 || git_rc=$?
+    case "$git_rc" in
+      0) warn "global $git_key is set (value not shown)" ;;
+      1) ok "global $git_key not set" ;;
+      *) warn "whether global $git_key is set is not checked: git cannot read it" ;;
+    esac
+  done
+else
+  git_config_hint=""
+  [[ "$git_config_answer" != error ]] || git_config_hint=" — ${git_config_outside[*]} --list > /dev/null names the file"
+  warn "whether global user.name, user.email and core.hooksPath are set is not checked: $(git_config_problem "$git_config_answer")$git_config_hint"
 fi
 
 # Apply impact of the git hook gates (#196): with enableGitHookGates on,
@@ -433,9 +432,9 @@ section "commands"
 corepack_mode="$(capability_value "$profile" corepackMode)"
 for command_name in git chezmoi brew op node npm corepack mise direnv yq shellcheck; do
   if [[ "$command_name" == corepack ]] && command -v corepack >/dev/null 2>&1 \
-    && [[ -z "$(corepack --version 2>/dev/null || true)" ]]; then
+    && { ! corepack_version="$(corepack --version 2>/dev/null)" || [[ -z "$corepack_version" ]]; }; then
     # A mise shim with no corepack in the active Node (#767), as in doctor.
-    if [[ "$corepack_mode" != "enable" ]] && corepack_node_major="$(node_without_corepack)"; then
+    if [[ "$corepack_mode" == "report" ]] && corepack_node_major="$(node_without_corepack)"; then
       item "corepack: on PATH but not runnable: Node $corepack_node_major ships without it (since Node 25)"
     else
       warn "corepack: on PATH but not runnable (shim without a runtime?)"

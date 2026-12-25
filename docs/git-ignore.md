@@ -59,7 +59,7 @@ managed file `~/.config/git/ignore`(source: `private_dot_config/git/ignore`)が�
   表示しない。誤って URL を設定していると、認証情報が入りうるため。**明示的に空**の `core.excludesFile` は「未設定」ではなく「git は
   global excludes を 1 つも読まない」(実測: 既定の file があっても `.agent-packets/x.md` が
   `git status` に出る)ので、既定 path へ倒さず warn する。git が値を読めないとき(値なしの key、
-  設定 file が読めない)は、未確認の warn にする。欠けていれば apply 手順を action に出す。pattern は行の exact 一致で
+  設定 file が読めない)は、未確認の warn にする。managed file が欠けていれば apply 手順を action に出す。pattern は行の exact 一致で
   見る — `git check-ignore` は repository を要し、doctor は何も作らない。実挙動は test が pin する。
 
 ## 検証

@@ -121,18 +121,30 @@ check_state "leaves the rest readable" ok git_says git_config_state
 printf '[core\n' > "$main"
 check_state "a syntax error" error git_says git_config_state
 check_state "takes every key with it, also one the other file sets" error git_says git_path_setting core.excludesFile
+check_state "no git on PATH" none git_says PATH="$git_home" git_config_state
 check_state "no git on PATH is not an unset key" error git_says PATH="$git_home" git_path_setting core.hooksPath
+mkdir "$git_home/bin"
+printf '#!/bin/sh\necho no developer tools >&2\nexit 1\n' > "$git_home/bin/git"
+chmod +x "$git_home/bin/git"
+check_state "a git that does not run" norun git_says PATH="$git_home/bin" git_config_state
+check_state "answers no key" error git_says PATH="$git_home/bin" git_path_setting core.hooksPath
+# With -C / git would read another file than it does where it runs.
+check_state "a relative GIT_CONFIG_GLOBAL" "relative GIT_CONFIG_GLOBAL" git_says GIT_CONFIG_GLOBAL=system git_config_state
+check_state "a relative XDG_CONFIG_HOME" "relative XDG_CONFIG_HOME" git_says XDG_CONFIG_HOME=.config git_config_state
+check_state "a relative GIT_CONFIG_SYSTEM" "relative GIT_CONFIG_SYSTEM" git_says GIT_CONFIG_SYSTEM=system git_config_state
+check_state "a relative place answers no key" error git_says XDG_CONFIG_HOME=.config git_path_setting core.hooksPath
 rm -f "$main"
 ln -s "$git_home/none" "$main"
 check_state "a link to nothing is no file" ok git_says git_config_state
 check_state "nor is one where a directory should be" ok git_says XDG_CONFIG_HOME="$git_home/system" git_config_state
-# path_missing PATH — target_missing's answer in a word.
-path_missing() { if target_missing "$1"; then echo missing; else echo unknown; fi; }
-check_state "nothing at a path" missing path_missing "$git_home/none"
-check_state "nothing at the end of a link" missing path_missing "$main"
-check_state "a file where a directory should be" missing path_missing "$git_home/system/x"
+# path_seen PATH — target_unknown's answer in a word.
+path_seen() { if target_unknown "$1"; then echo unknown; else echo told; fi; }
+check_state "a file is there" told path_seen "$git_home/system"
+check_state "nothing at a path" told path_seen "$git_home/none"
+check_state "nothing at the end of a link" told path_seen "$main"
+check_state "a file where a directory should be" told path_seen "$git_home/system/x"
 ln -s loop "$git_home/loop"
-check_state "a link to itself cannot be told" unknown path_missing "$git_home/loop"
+check_state "a link to itself cannot be told" unknown path_seen "$git_home/loop"
 # setting_is SETTING PATH — git_path_setting_is' answer in a word.
 setting_is() { if git_path_setting_is "$1" "$2"; then echo same; else echo other; fi; }
 ln -s "$git_home/system" "$git_home/alias"
@@ -140,6 +152,10 @@ check_state "a setting spelled as the path" same setting_is "path /none/x" /none
 check_state "a setting that names the same file" same setting_is "path $git_home/alias" "$git_home/system"
 check_state "a setting that names another" other setting_is "path $git_home/system" "$git_home/none"
 check_state "an unset key names nothing" other setting_is unset "$git_home/system"
+# git takes a relative one from each repository, not from where doctor runs.
+cd "$git_home"
+check_state "a relative setting names no one file" other setting_is "path system" "$git_home/system"
+cd "$OLDPWD"
 if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
   # A global file git may not read is skipped without a word and with exit 0.
   git_new
@@ -167,7 +183,14 @@ if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
   ln -s shut/f "$main"
   chmod 000 "$git_home/shut"
   check_state "a link into a directory that cannot be entered" "shut $main" git_says git_config_state
-  check_state "is not missing" unknown path_missing "$main"
+  check_state "is not missing" unknown path_seen "$main"
+  # gate_script PATH — git_hook_gate_script_armable's exit status.
+  gate_script() { local rc=0; git_hook_gate_script_armable "$1" || rc=$?; echo "$rc"; }
+  check_state "nor does it leave a gate script unarmed for certain" 2 gate_script "$main"
+  check_state "as one that is not there is" 1 gate_script "$git_home/none"
+  chmod 000 "$git_home/.config"
+  check_state "nor is what is in one" unknown path_seen "$git_home/.config/git/config"
+  chmod 700 "$git_home/.config"
   rm -f "$main"
   # A system or an included file it may not read stops git with an error.
   check_state "a system file git may not read" error git_says GIT_CONFIG_NOSYSTEM= GIT_CONFIG_SYSTEM="$git_home/xdg/git/config" git_config_state

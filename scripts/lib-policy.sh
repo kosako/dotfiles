@@ -2765,7 +2765,7 @@ report_catalog_drift() {
 
   # A failed inventory is distinct from an absent manager. Keep successful
   # sources inspectable, but never infer absence or sprawl from failed ones.
-  local have_brew=0 have_npm=0 have_go=0 have_mas=0 gobin=""
+  local have_brew=0 have_npm=0 have_go=0 have_mas=0 gobin="" npm_root
   local inventory_failures="" failed_source
   if manager_present brew_formula; then
     have_brew=1
@@ -2802,7 +2802,8 @@ report_catalog_drift() {
     item "brew: not found (brew sources skipped)"
   fi
   if [[ "$have_npm" -eq 1 ]]; then
-    item "npm: $(command -v npm) (global root: $(display_safe "$(npm_quiet root -g 2>/dev/null || echo unknown)"))"
+    npm_root="$(npm_quiet root -g 2>/dev/null)" || npm_root=""
+    item "npm: $(command -v npm) (global root: $(display_safe "${npm_root:-unknown}"))"
   else
     item "npm: not found (npm_global sources skipped)"
   fi
@@ -3143,19 +3144,21 @@ git_default_excludes_file() {
   printf '%s/git/ignore\n' "$xdg"
 }
 
-# target_missing PATH — for a PATH [[ -e ]] sees nothing at: whether nothing
-# is there for certain, a file a link at PATH points to included (#767).
+# target_unknown PATH — whether nothing is seen at PATH and it cannot be told
+# to be missing either, the file a link at PATH points to included (#767):
+# only when this fails may a PATH that is not there be called missing.
 # Opening it tells the reason [[ -e ]] hides, as cd does in
 # absence_confirmed: ENOENT and ENOTDIR mean missing, EACCES, ELOOP and the
 # rest that it could not be told. It cannot block: what is not seen there
 # cannot be opened either.
-target_missing() {
+target_unknown() {
   local err
+  [[ ! -e "$1" ]] || return 1
   err="$( (LC_ALL=C; : < "$1") 2>&1)" && return 1
   case "$err" in
-    *": No such file or directory" | *": Not a directory") return 0 ;;
+    *": No such file or directory" | *": Not a directory") return 1 ;;
   esac
-  return 1
+  return 0
 }
 
 # git_config_outside_repo ARG... — `git config ARG...` as git resolves the key
@@ -3171,17 +3174,42 @@ git_config_outside_repo() {
   "${git_config_outside[@]}" "$@"
 }
 
+# git_version_line — what `git --version` prints, asked without the global and
+# the system file: with one it cannot read, git fails that too (2.54.0), and
+# a git that runs would look like one that does not.
+git_version_line() {
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='' git --version 2>/dev/null
+}
+
 # git_config_state — whether what git_config_outside_repo answers is the whole
-# configuration. Callers ask this first: in the last two states "not set" may
+# configuration. Callers ask this first: in every state but ok "not set" may
 # be untrue. Prints one line:
 #   ok
-#   error         git cannot read a file: a syntax error, a system or an
-#                 included file it may not read. Every question fails then,
-#                 also one about a key another file sets
-#   shut <PATH>   git may not read this global file, or it cannot be told to
-#                 be absent. git goes on without it and says nothing (2.54.0)
+#   none             no git on PATH
+#   norun            a git that does not run (macOS without the Command Line
+#                    Tools has one)
+#   relative <NAME>  this variable names a place git takes from the directory
+#                    it runs in, so there is no one answer
+#   error            git cannot read a file: a syntax error, a system or an
+#                    included file it may not read. Every question fails then,
+#                    also one about a key another file sets
+#   shut <PATH>      git may not read this global file, or it cannot be told
+#                    to be absent. git goes on without it and says nothing
+#                    (2.54.0)
 git_config_state() {
-  local file config_files
+  local name file config_files
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'none\n'
+    return 0
+  elif ! git_version_line >/dev/null; then
+    printf 'norun\n'
+    return 0
+  fi
+  for name in GIT_CONFIG_GLOBAL XDG_CONFIG_HOME GIT_CONFIG_SYSTEM; do
+    [[ -n "${!name:-}" && "${!name}" != /* ]] || continue
+    printf 'relative %s\n' "$name"
+    return 0
+  done
   if ! git_config_outside_repo --list >/dev/null 2>&1; then
     printf 'error\n'
     return 0
@@ -3191,11 +3219,24 @@ git_config_state() {
   for file in "${config_files[@]}"; do
     # Set to "", GIT_CONFIG_GLOBAL means no global file: nothing is there.
     [[ ! -r "$file" ]] || continue
-    if [[ ! -e "$file" ]] && target_missing "$file"; then continue; fi
-    printf 'shut %s\n' "$file"
-    return 0
+    if [[ -e "$file" ]] || target_unknown "$file"; then
+      printf 'shut %s\n' "$file"
+      return 0
+    fi
   done
   printf 'ok\n'
+}
+
+# git_config_problem STATE — what a STATE of git_config_state other than ok
+# means, in words that end without a period.
+git_config_problem() {
+  case "$1" in
+    none) printf 'git is not on PATH' ;;
+    norun) printf 'git is on PATH but does not run' ;;
+    relative\ *) printf '%s is a relative path, so which file git reads depends on the directory it runs in' "${1#relative }" ;;
+    shut\ *) printf 'git may not read %s and goes on without it, with no message, so what it sets is not in effect' "${1#shut }" ;;
+    *) printf 'git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail' ;;
+  esac
 }
 
 # git_path_setting KEY — classify a key whose value is a path the way git
@@ -3231,9 +3272,10 @@ git_path_setting() {
 }
 
 # git_path_setting_is SETTING PATH — whether SETTING, as git_path_setting
-# prints it, names PATH: spelled the same, or the same file.
+# prints it, names PATH: spelled the same, or the same file. A relative one
+# never does: git takes it from each repository, or from where it runs.
 git_path_setting_is() {
-  [[ "$1" == "path $2" || ( "$1" == path\ * && "${1#path }" -ef "$2" ) ]]
+  [[ "$1" == "path $2" || ( "$1" == "path /"* && "${1#path }" -ef "$2" ) ]]
 }
 
 # git_hook_gate_script_armable PATH — whether one agent-tools script meets
@@ -3246,13 +3288,14 @@ git_path_setting_is() {
 # fails the render on a file it may not execute), so the observers check -x
 # on their own and warn when an armed deploy could not run. Returns 0 when
 # it is such a file, 1 when it is not (missing, not a regular file, or no
-# owner-execute bit), and 2 when the mode could not be read: stat failed or
-# printed no octal mode (a GNU stat ahead of the system one on macOS takes
-# -f for --file-system). chezmoi reads the mode itself, so 2 says nothing
+# owner-execute bit), and 2 when the mode could not be read: PATH's directory
+# cannot be entered (#767), or stat failed or printed no octal mode (a GNU
+# stat ahead of the system one on macOS takes -f for --file-system). chezmoi reads the mode itself, so 2 says nothing
 # about the render: the caller must report it as unknown, never as "does
 # not arm" (Codex review on PR #731).
 git_hook_gate_script_armable() {
   local mode
+  if target_unknown "$1"; then return 2; fi
   [[ -f "$1" ]] || return 1
   if [[ "$(uname)" == "Darwin" ]]; then
     mode="$(stat -L -f '%Lp' "$1" 2>/dev/null)" || return 2

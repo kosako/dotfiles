@@ -347,6 +347,10 @@ if grep -Eq 'no catalog drift|not installed:|undeclared:' <<< "$output"; then
   fail "failed inventory must not become a clean or absent/sprawl report"
   exit 1
 fi
+if ! grep -Fq '(global root: unknown)' <<< "$output"; then
+  fail "what npm printed before it failed must not be shown as its global root"
+  exit 1
+fi
 ok "catalog drift stays exit 0 and reports INCOMPLETE for failed sources"
 INVENTORY_TEST_STATE=partial expect_ok "catalog drift with one failed probe" bash -c \
   'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"

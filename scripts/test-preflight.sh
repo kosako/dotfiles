@@ -709,7 +709,7 @@ printf '[core\n' > "$pf_cv_home/.gitconfig"
 pf_rc=0
 pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
 if [[ "$pf_rc" -eq 0 ]] \
-  && grep -Fxq "[warn] git cannot read its global or system configuration, so whether global user.name, user.email and core.hooksPath are set is not checked — env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --list > /dev/null names the file" <<< "$pf_out" \
+  && grep -Fxq "[warn] whether global user.name, user.email and core.hooksPath are set is not checked: git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail — env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --list > /dev/null names the file" <<< "$pf_out" \
   && ! grep -Eq "global user\.(name|email) (is|not) set|bad config" <<< "$pf_out"; then
   pass "values: a configuration git cannot read is not checked, never not set"
 else
@@ -723,7 +723,7 @@ if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
   pf_rc=0
   pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
-    "[warn] git may not read $pf_cv_home/.gitconfig and goes on without it, with no message, so whether global user.name, user.email and core.hooksPath are set is not checked" \
+    "[warn] whether global user.name, user.email and core.hooksPath are set is not checked: git may not read $pf_cv_home/.gitconfig and goes on without it, with no message, so what it sets is not in effect" \
     "[warn] whether core.excludesFile is set is not checked: git cannot read it, or its global or system configuration — fix that before apply (see docs/git-ignore.md)" \
     ! "global user.name not set" "global user.name is set" "global user.email not set" "global user.email is set" "global core.hooksPath already" "global core.hooksPath is set"; then
     pass "values: a configuration file git may not read is not checked, never not set"
@@ -741,6 +741,57 @@ if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
 else
   miss "values: a core.hooksPath without a value must be reported as not checked"
 fi
+#     Nor is a key "not set" when git fails that one question (128) after it
+#     read the listing, when the git on PATH does not run, or when a variable
+#     names a place that depends on the directory git runs in (Codex review
+#     on PR #776).
+rm -f "$pf_cv_home/.gitconfig" "$pf_cv_home/.config/git/config"
+pf_cv_bin="$fixture_home/canary-bin"
+mkdir -p "$pf_cv_bin"
+printf '#!/bin/sh\ncase " $* " in *"${PF_GIT_FAIL-<none>}"*) exit "$PF_GIT_RC" ;; esac\nexec %s "$@"\n' \
+  "$(shell_single_quote "$(command -v git)")" > "$pf_cv_bin/git"
+chmod +x "$pf_cv_bin/git"
+# pf_cv_case LABEL VAR=value... -- EXPECT... [! ABSENT...]
+pf_cv_case() {
+  local label="$1" vars=()
+  shift
+  while [[ "$1" != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  shift
+  pf_rc=0
+  pf_out="$(env -i PATH="$pf_cv_bin:$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "${vars[@]}" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "$@"; then
+    pass "values: $label"
+  else
+    miss "values: $label (exit $pf_rc)"
+  fi
+}
+pf_cv_unread="[warn] whether global user.name, user.email and core.hooksPath are set is not checked:"
+pf_cv_case "with nothing set, the keys are not set" PF_GIT_RC=0 -- \
+  "[ok] global user.name not set" "[ok] global user.email not set" "[ok] absent: $pf_cv_home/.config/git/config" ! "not checked"
+pf_cv_case "a key git fails to read is not checked, never not set" PF_GIT_FAIL=" --get " PF_GIT_RC=128 -- \
+  "[warn] whether global user.name is set is not checked: git cannot read it" \
+  "[warn] whether global user.email is set is not checked: git cannot read it" \
+  "[warn] whether global core.hooksPath is set is not checked: git cannot read its value (none, or a ~user that is not there)" \
+  "~[warn] whether core.excludesFile is set is not checked: " ! "user.name not set" "user.email not set"
+pf_cv_case "a git that does not run answers nothing" PF_GIT_FAIL= PF_GIT_RC=1 -- \
+  "$pf_cv_unread git is on PATH but does not run" ! "user.name not set" "user.email not set"
+pf_cv_case "a relative XDG_CONFIG_HOME is not checked" PF_GIT_RC=0 XDG_CONFIG_HOME=.config -- \
+  "$pf_cv_unread XDG_CONFIG_HOME is a relative path, so which file git reads depends on the directory it runs in" \
+  ! "user.name not set" "user.email not set"
+#     A file in a directory that cannot be entered is not "absent".
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 000 "$pf_cv_home/.config/git"
+  pf_cv_case "files in a directory that cannot be entered are not called absent" PF_GIT_RC=0 -- \
+    "[warn] whether $pf_cv_home/.config/git/config exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether $pf_cv_home/.config/git/ignore exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether the identity file $pf_cv_home/.config/git/work.gitconfig exists cannot be told (a directory on its path cannot be entered)" \
+    ! "absent: $pf_cv_home/.config/git/"
+  chmod 700 "$pf_cv_home/.config/git"
+fi
+rm -rf "$pf_cv_bin"
 
 # 6. The only non-zero path: a failing policy validation aborts (a broken
 #    profiles.yaml in a repo copy — the mutation is fail-closed because the
@@ -812,9 +863,9 @@ else
   pf_cp_case "Node 24 without corepack -> warn" v24.22.1 "[warn] corepack: not found" ! "corepack: not on PATH"
   pf_cp_case "unreadable node version without corepack -> warn" not-a-version \
     "[warn] corepack: not found" ! "corepack: not on PATH"
-  #   A shim that does not run (#767) is never an ok: an item where the Node
-  #   ships without corepack, else a warn.
-  printf '#!/bin/sh\nexit 1\n' > "$pf_cp_bin/corepack"
+  #   A shim that does not run (#767) is never an ok, whatever it printed: an
+  #   item where the Node ships without corepack, else a warn.
+  printf '#!/bin/sh\necho "corepack is not provided by the active node"\nexit 1\n' > "$pf_cp_bin/corepack"
   chmod +x "$pf_cp_bin/corepack"
   pf_cp_case "Node 26 with a corepack shim that does not run -> item" v26.13.0 \
     "[info] - corepack: on PATH but not runnable: Node 26 ships without it (since Node 25)" ! "[ok] corepack"
@@ -826,6 +877,10 @@ else
   pf_cp_preflight="$pf_cp_root/scripts/preflight.sh"
   pf_cp_case "corepackMode=enable + Node 26 with a corepack shim that does not run -> warn" v26.13.0 \
     "[warn] corepack: on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack"
+  set_capability_all "$pf_cp_root" corepackMode off
+  pf_cp_case "corepackMode=off + Node 26 with a corepack shim that does not run -> warn" v26.13.0 \
+    "[warn] corepack: on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack"
+  set_capability_all "$pf_cp_root" corepackMode enable
   rm -f "$pf_cp_bin/corepack"
   pf_cp_case "corepackMode=enable + Node 26 without corepack -> warn with the install hint" v26.13.0 \
     "[warn] corepack: not found, and corepackMode=enable needs it: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \

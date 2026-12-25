@@ -241,21 +241,31 @@ fi
 # as the header check in the managed drift section is.
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
 npmrc_secret_lines=0
+npmrc_unread=0
 if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || true)"
-  npmrc_secret_lines="${npmrc_secret_lines:-0}"
+  # grep exits 1 for a count of 0 and above that when it could not read.
+  npmrc_rc=0
+  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null)" || npmrc_rc=$?
+  if [[ "$npmrc_rc" -gt 1 ]] || ! npmrc_head="$(head -n 1 "$HOME/.npmrc" 2>/dev/null)"; then
+    npmrc_secret_lines=0
+    npmrc_unread=1
+  fi
+elif [[ "$npm_mode" == "enforce" ]] && target_unknown "$HOME/.npmrc"; then
+  npmrc_unread=1
 fi
 if [[ "$npmrc_secret_lines" -gt 0 ]]; then
   section "npmrc credentials (before any chezmoi apply)"
   # npm logout revokes a token with its registry in front and nothing else,
   # and with an unscoped credential in the file npm runs no command at all
   # (ERR_INVALID_AUTH; npm 11.20.0).
-  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
+  npmrc_rc=0
+  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null)" || npmrc_rc=$?
   npmrc_steps=()
-  if [[ "$npmrc_secret_lines" -gt "${npmrc_logout_lines:-0}" ]]; then
+  # Which kind the lines are is not known when that failed: both steps then.
+  if [[ "$npmrc_rc" -gt 1 || "$npmrc_secret_lines" -gt "$npmrc_logout_lines" ]]; then
     npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
   fi
-  if [[ "${npmrc_logout_lines:-0}" -gt 0 ]]; then
+  if [[ "$npmrc_rc" -gt 1 || "$npmrc_logout_lines" -gt 0 ]]; then
     # Not a command to paste: without --registry npm logs out of the default
     # one, whose token may be none of these, and a registry is not shown.
     npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
@@ -269,35 +279,42 @@ section "Git"
 # Why git's configuration cannot be asked, "" when it can: this section and
 # the ones below that ask about it then say "not checked", never "not set"
 # (#767).
-git_config_why="git is not on PATH"
+git_config_answer="$(git_config_state)"
+git_config_why=""
+case "$git_config_answer" in
+  ok) ;;
+  none | norun) git_config_why="$(git_config_problem "$git_config_answer")" ;;
+  *) git_config_why="git does not read all of its configuration (see the Git action)" ;;
+esac
+# report_git_value KEY WANT [OPTION] — whether git's KEY is WANT.
+report_git_value() {
+  local value rc=0
+  value="$(git_config_outside_repo ${3:+"$3"} --get "$1" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -gt 1 ]]; then
+    warn "$1 not checked: git cannot read its value"
+  elif [[ "$rc" -eq 0 && "$value" == "$2" ]]; then
+    ok "$1=$2"
+  else
+    warn "$1 is not $2"
+  fi
+}
 if command -v git >/dev/null 2>&1; then
-  ok "git: $(display_safe "$(git --version 2>/dev/null)")"
-  git_config_unchecked="user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
-  git_config_answer="$(git_config_state)"
-  case "$git_config_answer" in
-    ok) git_config_why="" ;;
-    shut\ *)
-      git_config_why="git may not read one of its configuration files (see the Git action)"
-      action "git may not read ${git_config_answer#shut } and goes on without it, with no message: what it sets is not in effect, and $git_config_unchecked" \
-        "\$ ls -ld $(shell_quote_safe "${git_config_answer#shut }")   # give this user read permission on it, and search permission on the directories above it"
-      ;;
-    *)
-      git_config_why="git cannot read its configuration (see the Git action)"
-      action "git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail, and $git_config_unchecked" \
-        "\$ ${git_config_outside[*]} --list > /dev/null   # names the file, and the line when it is a syntax error"
-      ;;
-  esac
+  if [[ "$git_config_answer" == norun ]] || ! git_version="$(git_version_line)"; then
+    warn "git on PATH but not runnable (macOS: xcode-select --install); its configuration is not checked"
+  else
+    ok "git: $(display_safe "$git_version")"
+  fi
   if [[ -z "$git_config_why" ]]; then
-    if [[ "$(git_config_outside_repo --type=bool --get user.useConfigOnly 2>/dev/null)" == "true" ]]; then
-      ok "user.useConfigOnly=true"
-    else
-      warn "user.useConfigOnly is not true"
-    fi
-    if [[ "$(git_config_outside_repo --get transfer.credentialsInUrl 2>/dev/null)" == "die" ]]; then
-      ok "transfer.credentialsInUrl=die"
-    else
-      warn "transfer.credentialsInUrl is not die"
-    fi
+    report_git_value user.useConfigOnly true --type=bool
+    report_git_value transfer.credentialsInUrl die
+  elif [[ "$git_config_answer" != norun ]]; then
+    case "$git_config_answer" in
+      relative\ *) git_config_step="set ${git_config_answer#relative } to an absolute path, or unset it" ;;
+      shut\ *) git_config_step="\$ ls -ld $(shell_quote_safe "${git_config_answer#shut }")   # give this user read permission on it, and search permission on the directories above it" ;;
+      *) git_config_step="\$ ${git_config_outside[*]} --list > /dev/null   # names the file, and the line when it is a syntax error" ;;
+    esac
+    action "$(git_config_problem "$git_config_answer"); user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked" \
+      "$git_config_step"
   fi
   # enableGitSigning gates the managed SSH-signing mechanism
   # (~/.config/git/signing.gitconfig: gpg.format=ssh + 1Password signer).
@@ -391,12 +408,18 @@ if command -v git >/dev/null 2>&1; then
     if ! module_active_for_profile "$profile" gh-credential-helper; then
       warn "enableGhCredentialHelper=true but the gh-credential-helper module is inactive for this profile (GitHub HTTPS credential helper not managed — dangling capability)"
     elif [[ -f "$gh_cred_file" ]]; then
-      gh_cred_managed="$(git config --file "$gh_cred_file" --get-urlmatch credential.helper https://github.com 2>/dev/null || true)"
+      gh_cred_rc=0
+      gh_cred_managed="$(git config --file "$gh_cred_file" --get-urlmatch credential.helper https://github.com 2>/dev/null)" || gh_cred_rc=$?
+      if [[ "$gh_cred_rc" -le 1 ]]; then
+        gh_cred_rc=0
+        gh_cred_entries="$(git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null)" || gh_cred_rc=$?
+      fi
       gh_cred_first=""
       gh_cred_count=0
       gh_cred_unmatched=0
       gh_cred_valueless=0
       while IFS= read -r gh_cred_line; do
+        [[ -n "$gh_cred_line" ]] || continue
         # `--get-regexp` prints `KEY VALUE`, `KEY ` for an empty value and a
         # bare `KEY` for an entry without `=`.
         gh_cred_key="${gh_cred_line%% *}"
@@ -458,7 +481,7 @@ if command -v git >/dev/null 2>&1; then
           [[ "$gh_cred_count" -gt 0 ]] || gh_cred_first="$gh_cred_value"
           gh_cred_count=$((gh_cred_count + 1))
         fi
-      done < <(git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null || true)
+      done < <(printf '%s\n' "${gh_cred_entries:-}")
       # The managed line is `!<gh path> auth git-credential`, rendered with the
       # gh found at apply time: a gh moved or removed since then leaves git
       # running a command that is not there.
@@ -466,6 +489,10 @@ if command -v git >/dev/null 2>&1; then
       gh_cred_bin="${gh_cred_bin% auth git-credential}"
       if [[ -n "$git_config_why" ]]; then
         warn "GitHub HTTPS credential helper not checked: $git_config_why"
+      elif [[ "$gh_cred_rc" -gt 1 || ! -r "$gh_cred_file" ]]; then
+        # 1 is "no such entry", which the lines below tell apart, but also
+        # what git config --file --get ends with on a file it may not read.
+        warn "GitHub HTTPS credential helper not checked: git cannot read $gh_cred_file, or list the helpers it is set to ask"
       elif [[ "$gh_cred_valueless" -eq 1 ]]; then
         warn "GitHub HTTPS credential helper broken: a global credential helper entry for github.com (or a URL under it) has no value (\`helper\` without \`=\`), and git stops its credential lookup there with an error"
       elif [[ "$gh_cred_unmatched" -eq 1 ]]; then
@@ -481,6 +508,8 @@ if command -v git >/dev/null 2>&1; then
         warn "GitHub HTTPS credential helper is not the managed gh helper in $gh_cred_file (git asks another helper first: a later setting clears the list, or the file lost its reset or its helper for https://github.com; value not shown)"
       fi
       item "approximate check: doctor reads the machine-wide settings from outside any repository, so a context's local file read by an includeIf gitdir (~/.config/git/<context>.gitconfig) is not followed, and only https URLs count (docs/git-identity.md)"
+    elif target_unknown "$gh_cred_file"; then
+      warn "whether $gh_cred_file exists cannot be told, so the GitHub HTTPS credential helper is not checked"
     elif gh_cred_path="$(command -v gh 2>/dev/null)" && [[ "$gh_cred_path" =~ $gh_cred_plain ]]; then
       action "GitHub HTTPS credential helper not managed yet: $gh_cred_file missing (gh-credential-helper module)" \
         "\$ chezmoi apply"
@@ -497,6 +526,8 @@ if command -v git >/dev/null 2>&1; then
       action "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
         "\$ rm -i $(shell_quote_safe "$gh_cred_file")"
     fi
+  elif target_unknown "$gh_cred_file"; then
+    warn "enableGhCredentialHelper=false but whether $gh_cred_file lingers cannot be told"
   else
     ok "GitHub HTTPS credential helper not managed (enableGhCredentialHelper=false)"
   fi
@@ -517,25 +548,26 @@ if command -v git >/dev/null 2>&1; then
   if module_active_for_profile "$profile" git-ignore; then
     managed_ignore="$HOME/.config/git/ignore"
     excludes_setting="$(git_path_setting core.excludesFile)"
-    case "$excludes_setting" in
-      unset) effective_ignore="$(git_default_excludes_file)" ;;
-      path\ *) effective_ignore="${excludes_setting#path }" ;;
-      *) effective_ignore="" ;;
-    esac
-    if [[ ! -f "$managed_ignore" ]]; then
+    # Unset, git reads its default place.
+    [[ "$excludes_setting" != unset ]] || excludes_setting="path $(git_default_excludes_file)"
+    if target_unknown "$managed_ignore"; then
+      warn "global gitignore: whether the managed $managed_ignore exists cannot be told (a directory on its path cannot be entered)"
+    elif [[ ! -f "$managed_ignore" ]]; then
       action "global gitignore missing: $managed_ignore (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" \
         "$(chezmoi_apply_step "$managed_ignore")"
     elif [[ "$excludes_setting" == error ]]; then
       warn "global gitignore: whether the managed $managed_ignore is in effect is not checked: ${git_config_why:-git cannot read core.excludesFile (no value, or a ~user that is not there)}"
     elif [[ "$excludes_setting" == empty ]]; then
       warn "global gitignore: core.excludesFile is explicitly empty (global or system config), so git reads NO global excludes file — the managed $managed_ignore is not in effect; unset the key to restore git's default location"
-    elif [[ "$effective_ignore" != "$managed_ignore" && ! "$effective_ignore" -ef "$managed_ignore" ]]; then
+    elif ! git_path_setting_is "$excludes_setting" "$managed_ignore"; then
       # The value may be a URL with a credential in it, set there by mistake.
       warn "global gitignore: git reads another file, not the managed $managed_ignore (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
+    elif ! ignore_lines="$(cat "$managed_ignore" 2>/dev/null)"; then
+      warn "global gitignore: $managed_ignore cannot be read, so its patterns are not checked, and git skips it too"
     else
       missing_ignore_patterns=""
       for ignore_pattern in '.agent-packets/' '.agent-session-progress/' '**/.claude/settings.local.json'; do
-        grep -Fxq -- "$ignore_pattern" "$managed_ignore" \
+        [[ $'\n'"$ignore_lines"$'\n' == *$'\n'"$ignore_pattern"$'\n'* ]] \
           || missing_ignore_patterns="${missing_ignore_patterns:+$missing_ignore_patterns }$ignore_pattern"
       done
       if [[ -z "$missing_ignore_patterns" ]]; then
@@ -630,6 +662,8 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
             ;;
           *) hook_gates_unreadable+=" $hook_stage" ;;
         esac
+      elif target_unknown "$hook_gates_dir/hooks/$hook_stage"; then
+        hook_gates_unreadable+=" $hook_stage"
       else
         hook_gates_missing+=" $hook_stage"
         hook_gates_missing_files+=("$hook_gates_dir/hooks/$hook_stage")
@@ -647,7 +681,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       hook_gates_all_shims_ok=0
     fi
     if [[ -n "$hook_gates_unreadable" ]]; then
-      warn "shim not readable, so whether it is still the managed one is unknown:$hook_gates_unreadable in $hook_gates_dir/hooks"
+      warn "shim not readable, or its directory cannot be entered, so whether it is still the managed one is unknown:$hook_gates_unreadable in $hook_gates_dir/hooks"
       hook_gates_all_shims_ok=0
     fi
     if [[ "${#hook_gates_stages[@]}" -eq 0 ]]; then
@@ -745,7 +779,7 @@ else
   for hook_stage in ${hook_gates_stages[@]+"${hook_gates_stages[@]}"}; do
     if [[ -e "$hook_gates_dir/hooks/$hook_stage" ]]; then
       hook_gates_lingering=1
-    elif ! target_missing "$hook_gates_dir/hooks/$hook_stage"; then
+    elif target_unknown "$hook_gates_dir/hooks/$hook_stage"; then
       hook_gates_unread="whether $hook_gates_dir/hooks holds a shim cannot be told"
     fi
   done
@@ -792,6 +826,8 @@ identity_reset_present=1
 if module_active_for_profile "$profile" git-profile; then
   if [[ -f "$identity_reset_file" ]]; then
     ok "identity reset file present: $identity_reset_file (non-personal contexts fail closed without a context file)"
+  elif target_unknown "$identity_reset_file"; then
+    warn "whether the identity reset file $identity_reset_file exists cannot be told (a directory on its path cannot be entered); the identity lines below take it as present"
   else
     identity_reset_present=0
     action "identity reset file missing: $identity_reset_file — the fail-closed boundary of #202 is NOT in place: in a non-personal repo without its context file, a remote matching the personal patterns (hasconfig in ~/.gitconfig) inherits the personal identity instead of refusing to commit (other repos are still refused by useConfigOnly)" \
@@ -814,9 +850,13 @@ for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   project_root="$HOME/src/$context"
   if [[ -f "$identity_file" ]]; then
-    if ! command -v git >/dev/null 2>&1; then
+    if [[ "$git_config_answer" == none || "$git_config_answer" == norun ]]; then
       ok "identity file exists: $identity_file (completeness not checked: git not found)"
-    elif ! git config --file "$identity_file" --list >/dev/null 2>&1; then
+    # Captured once and matched as a variable: a `git | grep -q` pipe would
+    # let grep exit on the first match and leave git to die of SIGPIPE on a
+    # large file, and under pipefail that reads as "no match" (Codex review,
+    # PR #250 — same trap as module_active_for_profile).
+    elif ! identity_listing="$(git config --file "$identity_file" --list 2>/dev/null)"; then
       warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed"
     else
       # Two kinds of "no value": a key that is UNSET (git config --get exits
@@ -832,23 +872,25 @@ for context in personal work client sandbox agent; do
       # 'user.email'", fatal), so it is neither empty nor unset — it breaks
       # every commit under the root regardless of the reset. `--list` shows
       # such a key without "=", which is how it is told apart here (the
-      # listing is only grepped, never printed).
+      # listing is only matched, never printed).
       identity_missing=""
       identity_unset=""
       identity_bare=""
-      # Capture the listing once, then grep the variable: a `git | grep -q`
-      # pipe would let grep exit on the first match and leave git to die of
-      # SIGPIPE on a large file, and under pipefail that reads as "no match"
-      # (Codex review, PR #250 — same trap as module_active_for_profile).
-      identity_listing="$(git config --file "$identity_file" --list 2>/dev/null || true)"
+      identity_unread=""
       for identity_key in name email; do
-        if grep -Fxq -- "user.$identity_key" <<< "$identity_listing"; then
+        identity_rc=0
+        if [[ $'\n'"$identity_listing"$'\n' == *$'\n'"user.$identity_key"$'\n'* ]]; then
           identity_bare+="${identity_bare:+ }user.$identity_key"
-        elif identity_value="$(git config --file "$identity_file" --get "user.$identity_key" 2>/dev/null)"; then
-          [[ -n "$identity_value" ]] || identity_missing+="${identity_missing:+ }user.$identity_key"
-        else
+          continue
+        fi
+        identity_value="$(git config --file "$identity_file" --get "user.$identity_key" 2>/dev/null)" || identity_rc=$?
+        if [[ "$identity_rc" -gt 1 ]]; then
+          identity_unread+="${identity_unread:+ }user.$identity_key"
+        elif [[ "$identity_rc" -eq 1 ]]; then
           identity_missing+="${identity_missing:+ }user.$identity_key"
           identity_unset+="${identity_unset:+ }user.$identity_key"
+        elif [[ -z "$identity_value" ]]; then
+          identity_missing+="${identity_missing:+ }user.$identity_key"
         fi
       done
       identity_value=""
@@ -856,6 +898,8 @@ for context in personal work client sandbox agent; do
       if [[ -n "$identity_bare" ]]; then
         action "identity file has a key without a value: $identity_file ($identity_bare) — git rejects the whole identity (fatal: missing value), so commits under $project_root fail until it is fixed" \
           "give $identity_bare a value in $identity_file, or remove the line (local-only, never managed; docs/git-identity.md)"
+      elif [[ -n "$identity_unread" ]]; then
+        warn "identity file exists, but whether it is complete is not checked: $identity_file (git cannot read $identity_unread from it)"
       elif [[ -z "$identity_missing" ]]; then
         ok "identity file exists: $identity_file"
       elif [[ "$identity_reset_present" -eq 1 || "$context" == "personal" || -z "$identity_unset" ]]; then
@@ -878,6 +922,8 @@ for context in personal work client sandbox agent; do
           "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md) and apply the identity reset (see above)"
       fi
     fi
+  elif target_unknown "$identity_file"; then
+    warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)"
   elif [[ -d "$project_root" ]]; then
     if [[ "$identity_reset_present" -eq 1 || "$context" == "personal" ]]; then
       action "project root exists but identity file missing: $identity_file" \
@@ -968,8 +1014,11 @@ elif ! npm_version="$(npm_quiet --version 2>/dev/null)" || [[ -z "$npm_version" 
 else
   ok "npm: $(display_safe "$npm_version")"
   for key in min-release-age before ignore-scripts save-exact fund audit userconfig globalconfig; do
-    value="$(npm_quiet config get "$key" 2>/dev/null || true)"
-    item "npm $key=$(display_safe "$value")"
+    if value="$(npm_quiet config get "$key" 2>/dev/null)"; then
+      item "npm $key=$(display_safe "$value")"
+    else
+      item "npm $key: npm config get failed"
+    fi
   done
   npm_major="${npm_version%%.*}"
   npm_minor="$(printf '%s' "$npm_version" | LC_ALL=C cut -d. -f2 2>/dev/null)"
@@ -988,8 +1037,10 @@ else
   if [[ "$npm_mode" == "enforce" ]]; then
     while IFS='=' read -r key expected; do
       [[ -z "$key" ]] && continue
-      actual="$(npm_quiet config get "$key" 2>/dev/null || true)"
-      if [[ "$actual" == "$expected" ]]; then
+      # What a failed npm printed before it failed is no answer.
+      if ! actual="$(npm_quiet config get "$key" 2>/dev/null)"; then
+        warn "enforce expects npm $key=$expected, but it is not checked: npm config get failed"
+      elif [[ "$actual" == "$expected" ]]; then
         ok "npm $key=$expected"
       else
         warn "enforce expects npm $key=$expected, current: $(display_safe "$actual") (apply pending?)"
@@ -1033,8 +1084,9 @@ EOF
     # wait off). Anything else warns. node ships with npm, so it is available
     # to parse npm's Date string portably; an unparseable/empty value yields
     # no epoch and fails the window check.
-    npm_age="$(npm_quiet config get min-release-age 2>/dev/null || true)"
-    npm_before="$(npm_quiet config get before 2>/dev/null || true)"
+    npm_wait_read=true
+    npm_age="$(npm_quiet config get min-release-age 2>/dev/null)" || npm_wait_read=false
+    npm_before="$(npm_quiet config get before 2>/dev/null)" || npm_wait_read=false
     npm_before_listed=unknown
     if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true ]] \
       && npm_listing="$(npm_quiet config list --long=false --json=false 2>/dev/null)"; then
@@ -1045,9 +1097,11 @@ EOF
     fi
     npm_before_epoch=""
     if [[ -n "$npm_before" && "$npm_before" != "null" ]]; then
-      npm_before_epoch="$(node -e 'const t=Date.parse(process.argv[1]||"");process.stdout.write(Number.isNaN(t)?"":String(Math.floor(t/1000)))' "$npm_before" 2>/dev/null || true)"
+      npm_before_epoch="$(node -e 'const t=Date.parse(process.argv[1]||"");process.stdout.write(Number.isNaN(t)?"":String(Math.floor(t/1000)))' "$npm_before" 2>/dev/null)" || npm_before_epoch=""
     fi
-    if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true && "$npm_before_listed" == false ]]; then
+    if [[ "$npm_wait_read" == false ]]; then
+      warn "enforce expects npm min-release-age=7, but it is not checked: npm config get failed"
+    elif [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true && "$npm_before_listed" == false ]]; then
       ok "npm min-release-age=7 honored (before unset)"
     elif [[ "$npm_age" == "null" || "$npm_age" == "7" ]] \
       && npm_before_within_age_window "$npm_before_epoch" "$(date +%s)" 7 43200; then
@@ -1100,7 +1154,7 @@ EOF
           if (!Array.isArray(v)) process.exit(1)
           const names = v.flatMap(e => String(e).split(",")).map(e => e.trim()).filter(Boolean)
           process.stdout.write(String(new Set(names).size))
-        })' 2>/dev/null || true)"
+        })' 2>/dev/null)" || npm_exclude_count=""
       if [[ ! "$npm_exclude_count" =~ ^[0-9]+$ ]]; then
         warn "npm min-release-age-exclude could not be counted; cannot confirm no package skips the 7-day wait"
       elif [[ "$npm_exclude_count" -eq 0 ]]; then
@@ -1825,7 +1879,7 @@ while IFS= read -r module; do
     [[ -z "$managed_path" ]] && continue
     target="$HOME/$managed_path"
     if [[ ! -f "$target" ]]; then
-      if [[ ! -e "$target" ]] && ! target_missing "$target"; then
+      if target_unknown "$target"; then
         orphan_unread=$((orphan_unread + 1))
         warn "whether $target exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header"
       fi
@@ -1926,13 +1980,12 @@ else
 fi
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
-if [[ "$npm_mode" == "enforce" && ! -r "$HOME/.npmrc" ]] \
-  && { [[ -e "$HOME/.npmrc" ]] || ! target_missing "$HOME/.npmrc"; }; then
+if [[ "$npmrc_unread" -eq 1 ]]; then
   warn "$HOME/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked"
-elif [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
+elif [[ "$npm_mode" == "enforce" && -n "${npmrc_head+set}" ]]; then
   # Credential lines are an action near the top, before every chezmoi apply.
   [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
-  if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then
+  if [[ "$npmrc_head" == *"Managed by chezmoi"* ]]; then
     ok "npmrc managed-by header present"
   else
     warn "npmrc lacks the managed-by header (overwritten by a tool? chezmoi apply restores it)"
