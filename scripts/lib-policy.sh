@@ -3177,7 +3177,8 @@ git_default_excludes_file() {
 # path_state PATH — what is at PATH, the file a link there points to included,
 # in a word (#767):
 #   file      a regular file
-#   other     something else: a directory, a pipe, a socket, a device
+#   directory
+#   other     something else: a pipe, a socket, a device
 #   absent    nothing, for certain
 #   unknown   neither is seen, and it cannot be told to be missing
 # Only `absent` may be called missing. Opening it tells the reason [[ -e ]]
@@ -3191,7 +3192,9 @@ path_state() {
   local err
   if [[ -f "$1" ]]; then
     printf 'file\n'
-  elif [[ -d "$1" || -p "$1" || -S "$1" || -b "$1" || -c "$1" ]]; then
+  elif [[ -d "$1" ]]; then
+    printf 'directory\n'
+  elif [[ -p "$1" || -S "$1" || -b "$1" || -c "$1" ]]; then
     printf 'other\n'
   elif err="$( (LC_ALL=C; : < "$1") 2>&1)"; then
     printf 'unknown\n' # it came in between

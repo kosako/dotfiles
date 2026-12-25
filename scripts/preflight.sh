@@ -53,7 +53,7 @@ report_existing() {
   [[ -L "$1" ]] || state="$(path_state "$1")"
   case "$state" in
     absent) ok "absent: $1${3:-}" ;;
-    unknown) warn "whether $1 exists cannot be told (a directory on its path cannot be entered)" ;;
+    unknown) warn "whether $1 exists cannot be told" ;;
     *) warn "exists: $1${2:-}" ;;
   esac
 }
@@ -267,24 +267,21 @@ config_dir="$HOME/.config"
 if [[ -L "$config_dir" ]]; then
   warn "$config_dir is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$config_dir"))"
 else
-  config_state="$(path_state "$config_dir")"
-  if [[ "$config_state" == absent ]]; then
-    item "$config_dir absent; apply will create it at 0700"
-  elif [[ "$config_state" == unknown ]]; then
-    warn "whether $config_dir exists cannot be told (a directory on its path cannot be entered)"
-  elif [[ ! -d "$config_dir" ]]; then
-    warn "$config_dir is not a directory, and apply needs one there: move it away first"
-  else
-    # A stat that fails gave no mode, whatever it printed.
-    config_mode="$(file_mode "$config_dir" 2>/dev/null)" || config_mode=""
-    if [[ ! "$config_mode" =~ ^[0-7]+$ ]]; then
-      warn "the mode of $config_dir could not be read; apply manages it at 0700 (private_dot_config)"
-    elif [[ "$config_mode" == "700" ]]; then
-      ok "$config_dir mode already 0700"
-    else
-      warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
-    fi
-  fi
+  case "$(path_state "$config_dir")" in
+    absent) item "$config_dir absent; apply will create it at 0700" ;;
+    unknown) warn "whether $config_dir exists cannot be told" ;;
+    directory)
+      # A stat that fails gave no mode, whatever it printed.
+      config_mode="$(file_mode "$config_dir" 2>/dev/null)" || config_mode=""
+      if [[ ! "$config_mode" =~ ^[0-7]+$ ]]; then
+        warn "the mode of $config_dir could not be read; apply manages it at 0700 (private_dot_config)"
+      elif [[ "$config_mode" == "700" ]]; then
+        ok "$config_dir mode already 0700"
+      else
+        warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
+      fi ;;
+    *) warn "$config_dir is not a directory, and apply needs one there: move it away first" ;;
+  esac
 fi
 
 section "existing Git config"
@@ -293,7 +290,7 @@ for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   case "$(path_state "$identity_file")" in
     absent) ;;
-    unknown) warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)" ;;
+    unknown) warn "whether the identity file $identity_file exists cannot be told" ;;
     *) item "identity file already present: $identity_file" ;;
   esac
 done
@@ -333,7 +330,7 @@ if module_active_for_profile "$profile" git-ignore; then
 else
   case "$(path_state "$global_ignore")" in
     absent) ;;
-    unknown) warn "whether $global_ignore exists cannot be told (a directory on its path cannot be entered; not managed for profile $profile)" ;;
+    unknown) warn "whether $global_ignore exists cannot be told (not managed for profile $profile)" ;;
     *) item "exists: $global_ignore — not managed for profile $profile (left as-is)" ;;
   esac
 fi

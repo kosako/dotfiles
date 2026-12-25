@@ -95,7 +95,7 @@ ln -s loop "$at_dir/loop"
 ln -s shut/file "$at_dir/link-shut"
 check_state "a file" file path_state "$at_dir/file"
 check_state "a link to one" file path_state "$at_dir/link"
-check_state "a directory" other path_state "$at_dir/dir"
+check_state "a directory" directory path_state "$at_dir/dir"
 check_state "a device" other path_state /dev/null
 mkfifo "$at_dir/pipe"
 check_state "a pipe, which it does not open" other path_state "$at_dir/pipe"

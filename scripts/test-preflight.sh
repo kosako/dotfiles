@@ -213,15 +213,20 @@ else
   miss "a file in the place of ~/.config or one found at the second look was called absent (exit $pf_rc)"
 fi
 rm -f "$perm_home/.config"
-# A directory that comes in after the first look at ~/.config is one.
-sed 's/^config_dir="$HOME\/.config"$/&; path_state() { [[ "$1" != "$config_dir" ]] || mkdir -m 700 "$1"; echo other; }/' \
-  "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+# So is a pipe. What ~/.config is comes from one look: a directory that goes
+# after it has no mode to read, and is not called something else.
+mkfifo "$perm_home/.config"
 pf_rc=0
-pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
-if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "[ok] $perm_home/.config mode already 0700" ! "is not a directory"; then
-  pass "a ~/.config that came in between two looks is a directory"
+pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+rm -f "$perm_home/.config"
+sed 's/^config_dir="$HOME\/.config"$/&; path_state() { echo directory; }/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] \
+  && expect_report "$pf_out" "[warn] $perm_home/.config is not a directory, and apply needs one there: move it away first" ! "the mode of $perm_home/.config" \
+  && expect_report "$pf_late_out" "[warn] the mode of $perm_home/.config could not be read; apply manages it at 0700 (private_dot_config)" ! "is not a directory" "$perm_home/.config absent"; then
+  pass "a pipe in the place of ~/.config is no directory, and a directory that goes after the look is not called something else"
 else
-  miss "a ~/.config that came in between two looks must not be called something else (exit $pf_rc)"
+  miss "a pipe in the place of ~/.config must be told, and a directory that went after the look must not be called something else (exit $pf_rc)"
 fi
 rm -rf "$pf_late"
 [[ -d "$perm_home/.config" ]] || mkdir -m 700 "$perm_home/.config"
@@ -232,8 +237,8 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   chmod 700 "$perm_home"
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
-    "[warn] whether $perm_home/.config exists cannot be told (a directory on its path cannot be entered)" \
-    "[warn] whether $perm_home/.gitconfig exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether $perm_home/.config exists cannot be told" \
+    "[warn] whether $perm_home/.gitconfig exists cannot be told" \
     ! "$perm_home/.config absent" "absent: $perm_home/.gitconfig"; then
     pass "a ~/.config in a home that cannot be entered is not called absent"
   else
@@ -244,9 +249,9 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   pf_rc=0
   pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
-    "[warn] whether $perm_home/.config/git/config exists cannot be told (a directory on its path cannot be entered)" \
-    "[warn] whether $perm_home/.config/git/ignore exists cannot be told (a directory on its path cannot be entered)" \
-    "[warn] whether the identity file $perm_home/.config/git/work.gitconfig exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether $perm_home/.config/git/config exists cannot be told" \
+    "[warn] whether $perm_home/.config/git/ignore exists cannot be told" \
+    "[warn] whether the identity file $perm_home/.config/git/work.gitconfig exists cannot be told" \
     "[ok] absent: $perm_home/.npmrc" ! "absent: $perm_home/.config/git/"; then
     pass "files in a directory that cannot be entered are not called absent"
   else
@@ -256,7 +261,7 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   pf_rc=0
   pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
-    "[warn] whether $perm_home/.config/git/ignore exists cannot be told (a directory on its path cannot be entered; not managed for profile work)"; then
+    "[warn] whether $perm_home/.config/git/ignore exists cannot be told (not managed for profile work)"; then
     pass "a gitignore this profile does not manage, in a directory that cannot be entered, is reported as unknown"
   else
     miss "work should report that it cannot tell whether the gitignore exists (exit $pf_rc)"
