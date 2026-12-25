@@ -256,19 +256,45 @@ npmrc_look="open $npmrc_path in an editor and look for _auth, _authToken and _pa
 action_slot
 
 section "Git"
-if command -v git >/dev/null 2>&1; then
-  ok "git: $(display_safe "$(git --version 2>/dev/null)")"
-  use_config_only="$(git config --global --get user.useConfigOnly 2>/dev/null || true)"
-  credentials_in_url="$(git config --global --get transfer.credentialsInUrl 2>/dev/null || true)"
-  if [[ "$use_config_only" == "true" ]]; then
-    ok "user.useConfigOnly=true"
+# Why git's configuration cannot be asked, "" when it can: this section and
+# the ones below that ask about it then say "not checked", never "not set"
+# (#767).
+git_config_answer="$(git_config_state)"
+git_config_why=""
+case "$git_config_answer" in
+  ok) ;;
+  none | norun) git_config_why="$(git_config_problem "$git_config_answer")" ;;
+  *) git_config_why="git does not read all of its configuration (see the Git action)" ;;
+esac
+# report_git_value KEY WANT [OPTION] — whether git's KEY is WANT.
+report_git_value() {
+  local value rc=0
+  value="$(git_config_outside_repo ${3:+"$3"} --get "$1" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -gt 1 ]]; then
+    warn "$1 not checked: git cannot read its value"
+  elif [[ "$rc" -eq 0 && "$value" == "$2" ]]; then
+    ok "$1=$2"
   else
-    warn "user.useConfigOnly is not true"
+    warn "$1 is not $2"
   fi
-  if [[ "$credentials_in_url" == "die" ]]; then
-    ok "transfer.credentialsInUrl=die"
+}
+if command -v git >/dev/null 2>&1; then
+  if [[ "$git_config_answer" == norun ]] || ! git_version="$(git_version_line)"; then
+    warn "git on PATH but not runnable (macOS: xcode-select --install); its configuration is not checked"
   else
-    warn "transfer.credentialsInUrl is not die"
+    ok "git: $(display_safe "$git_version")"
+  fi
+  if [[ -z "$git_config_why" ]]; then
+    report_git_value user.useConfigOnly true --type=bool
+    report_git_value transfer.credentialsInUrl die
+  elif [[ "$git_config_answer" != norun ]]; then
+    case "$git_config_answer" in
+      relative\ *) git_config_step="set ${git_config_answer#relative } to an absolute path, or unset it" ;;
+      shut\ *) git_config_step="\$ ls -ld $(shell_quote_safe "${git_config_answer#shut }")   # give this user read permission on it, and search permission on the directories above it" ;;
+      *) git_config_step="\$ ${git_config_outside[*]} --list > /dev/null   # names the file, and the line when it is a syntax error" ;;
+    esac
+    action "$(git_config_problem "$git_config_answer"); user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked" \
+      "$git_config_step"
   fi
   # enableGitSigning gates the managed SSH-signing mechanism
   # (~/.config/git/signing.gitconfig: gpg.format=ssh + 1Password signer).
@@ -292,9 +318,12 @@ if command -v git >/dev/null 2>&1; then
   if [[ "$(capability_value "$profile" enableGitSigning)" == "true" ]]; then
     if module_active_for_profile "$profile" git-signing; then
       ok "enableGitSigning=true; SSH signing mechanism managed (signing.gitconfig); commit.gpgsign defaults off (managed), opt in per repo/context (local key + commit.gpgsign=true)"
-      if [[ -f "$git_sign_file" && -r "$git_sign_file" ]]; then
+      if [[ "$git_config_answer" == norun ]]; then
+        warn "SSH signer not checked: $git_config_why"
+      elif [[ -f "$git_sign_file" && -r "$git_sign_file" ]]; then
         git_sign_rc=0
         git_sign_program="$(git config --file "$git_sign_file" --get gpg.ssh.program 2>/dev/null)" || git_sign_rc=$?
+        [[ "$git_sign_rc" -eq 0 ]] || git_sign_program=""
         if [[ "$git_sign_rc" -gt 1 ]]; then
           warn "SSH signer not checked: git cannot read gpg.ssh.program from $git_sign_file (value not shown)"
         elif [[ "$git_sign_program" == "~"* ]]; then
@@ -362,12 +391,22 @@ if command -v git >/dev/null 2>&1; then
     if ! module_active_for_profile "$profile" gh-credential-helper; then
       warn "enableGhCredentialHelper=true but the gh-credential-helper module is inactive for this profile (GitHub HTTPS credential helper not managed — dangling capability)"
     elif [[ -f "$gh_cred_file" ]]; then
-      gh_cred_managed="$(git config --file "$gh_cred_file" --get-urlmatch credential.helper https://github.com 2>/dev/null || true)"
+      # Two answers. 1 is "no such entry": what was printed is none either.
+      gh_cred_rc=0
+      gh_cred_managed="$(git config --file "$gh_cred_file" --get-urlmatch credential.helper https://github.com 2>/dev/null)" || gh_cred_rc=$?
+      [[ "$gh_cred_rc" -eq 0 ]] || gh_cred_managed=""
+      gh_cred_entries=""
+      if [[ "$gh_cred_rc" -le 1 ]]; then
+        gh_cred_rc=0
+        gh_cred_entries="$(git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null)" || gh_cred_rc=$?
+        [[ "$gh_cred_rc" -eq 0 ]] || gh_cred_entries=""
+      fi
       gh_cred_first=""
       gh_cred_count=0
       gh_cred_unmatched=0
       gh_cred_valueless=0
       while IFS= read -r gh_cred_line; do
+        [[ -n "$gh_cred_line" ]] || continue
         # `--get-regexp` prints `KEY VALUE`, `KEY ` for an empty value and a
         # bare `KEY` for an entry without `=`.
         gh_cred_key="${gh_cred_line%% *}"
@@ -429,13 +468,19 @@ if command -v git >/dev/null 2>&1; then
           [[ "$gh_cred_count" -gt 0 ]] || gh_cred_first="$gh_cred_value"
           gh_cred_count=$((gh_cred_count + 1))
         fi
-      done < <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C / config --includes --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null || true)
+      done < <(printf '%s\n' "$gh_cred_entries")
       # The managed line is `!<gh path> auth git-credential`, rendered with the
       # gh found at apply time: a gh moved or removed since then leaves git
       # running a command that is not there.
       gh_cred_bin="${gh_cred_managed#!}"
       gh_cred_bin="${gh_cred_bin% auth git-credential}"
-      if [[ "$gh_cred_valueless" -eq 1 ]]; then
+      if [[ -n "$git_config_why" ]]; then
+        warn "GitHub HTTPS credential helper not checked: $git_config_why"
+      elif [[ "$gh_cred_rc" -gt 1 || ! -r "$gh_cred_file" ]]; then
+        # 1 is "no such entry", which the lines below tell apart, but also
+        # what git config --file --get ends with on a file it may not read.
+        warn "GitHub HTTPS credential helper not checked: git cannot read $gh_cred_file, or list the helpers it is set to ask"
+      elif [[ "$gh_cred_valueless" -eq 1 ]]; then
         warn "GitHub HTTPS credential helper broken: a global credential helper entry for github.com (or a URL under it) has no value (\`helper\` without \`=\`), and git stops its credential lookup there with an error"
       elif [[ "$gh_cred_unmatched" -eq 1 ]]; then
         warn "GitHub HTTPS credential helper not confirmed: a global credential section whose URL may cover github.com (a path, a user, the default port, no host or a wildcard) also sets a helper, which doctor does not match (value not shown)"
@@ -443,13 +488,17 @@ if command -v git >/dev/null 2>&1; then
         if [[ -f "$gh_cred_bin" && -x "$gh_cred_bin" ]]; then
           ok "GitHub HTTPS credential helper -> gh (managed $gh_cred_file)"
         else
-          action "GitHub HTTPS credential helper in $gh_cred_file runs a gh that is no longer there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" \
+          action "GitHub HTTPS credential helper in $gh_cred_file runs a gh this user cannot run, or that is not there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" \
             "\$ chezmoi apply"
         fi
       else
         warn "GitHub HTTPS credential helper is not the managed gh helper in $gh_cred_file (git asks another helper first: a later setting clears the list, or the file lost its reset or its helper for https://github.com; value not shown)"
       fi
       item "approximate check: doctor reads the machine-wide settings from outside any repository, so a context's local file read by an includeIf gitdir (~/.config/git/<context>.gitconfig) is not followed, and only https URLs count (docs/git-identity.md)"
+    elif [[ -e "$gh_cred_file" ]]; then
+      warn "GitHub HTTPS credential helper not checked: $gh_cred_file is not a regular file"
+    elif target_unknown "$gh_cred_file"; then
+      warn "whether $gh_cred_file exists cannot be told, so the GitHub HTTPS credential helper is not checked"
     elif gh_cred_path="$(command -v gh 2>/dev/null)" && [[ "$gh_cred_path" =~ $gh_cred_plain ]]; then
       action "GitHub HTTPS credential helper not managed yet: $gh_cred_file missing (gh-credential-helper module)" \
         "\$ chezmoi apply"
@@ -458,14 +507,19 @@ if command -v git >/dev/null 2>&1; then
     else
       warn "gh not on PATH: GitHub HTTPS uses the system credential helper (once gh is installed, chezmoi apply renders the managed one)"
     fi
-  elif [[ -e "$gh_cred_file" || -L "$gh_cred_file" ]]; then
+  elif [[ -f "$gh_cred_file" ]]; then
     if module_active_for_profile "$profile" gh-credential-helper; then
-      action "enableGhCredentialHelper=false but $gh_cred_file lingers; the ~/.gitconfig include still sends GitHub HTTPS to gh — run chezmoi apply to prune it" \
+      action "enableGhCredentialHelper=false but $gh_cred_file lingers; the managed ~/.gitconfig includes it, so where git reads that, a helper it sets stays in effect (not checked) — run chezmoi apply to prune it" \
         "\$ chezmoi apply"
     else
-      action "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
+      action "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; the managed ~/.gitconfig includes it, so where git reads that, a helper it sets stays in effect (not checked), and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
         "\$ rm -i $(shell_quote_safe "$gh_cred_file")"
     fi
+  elif [[ -e "$gh_cred_file" || -L "$gh_cred_file" ]]; then
+    action "enableGhCredentialHelper=false but $gh_cred_file lingers, and it is not a regular file doctor can reach (a directory, or a link that leads nowhere?), so whether git takes a helper from it is not checked" \
+      "\$ ls -ld $(shell_quote_safe "$gh_cred_file")   # then remove it by hand"
+  elif target_unknown "$gh_cred_file"; then
+    warn "enableGhCredentialHelper=false but whether $gh_cred_file lingers cannot be told"
   else
     ok "GitHub HTTPS credential helper not managed (enableGhCredentialHelper=false)"
   fi
@@ -478,32 +532,39 @@ if command -v git >/dev/null 2>&1; then
   # deliberately does not pin core.excludesFile: an explicit value would
   # silently override a host's own excludesFile (an unmanaged
   # ~/.config/git/config on a work machine). So doctor reports whether the
-  # managed file is the one git actually reads (git_excludes_file_setting,
+  # managed file is the one git actually reads (git_path_setting,
   # shared with preflight), and whether it still carries the agent
   # local-only patterns. Patterns are checked as exact lines: `git
   # check-ignore` needs a repository and doctor creates nothing; the real
   # ignore behaviour is pinned by test-git-ignore.sh.
   if module_active_for_profile "$profile" git-ignore; then
     managed_ignore="$HOME/.config/git/ignore"
-    excludes_setting="$(git_excludes_file_setting)"
-    case "$excludes_setting" in
-      unset) effective_ignore="$(git_default_excludes_file)" ;;
-      path\ *) effective_ignore="${excludes_setting#path }" ;;
-      *) effective_ignore="" ;;
-    esac
-    if [[ ! -f "$managed_ignore" ]]; then
+    excludes_setting="$(git_path_setting core.excludesFile)"
+    # Unset, git reads its default place.
+    [[ "$excludes_setting" != unset ]] || excludes_setting="path $(git_default_excludes_file)"
+    managed_ignore_state="$(path_state "$managed_ignore")"
+    if [[ "$managed_ignore_state" == unknown ]]; then
+      warn "global gitignore: whether the managed $managed_ignore exists cannot be told"
+    elif [[ "$managed_ignore_state" == directory || "$managed_ignore_state" == other ]]; then
+      action "global gitignore: $managed_ignore is not a regular file, so the managed patterns are not in it" \
+        "\$ ls -ld $(shell_quote_safe "$managed_ignore")   # move what is there out of the way first" \
+        "$(chezmoi_apply_step "$managed_ignore")"
+    elif [[ "$managed_ignore_state" == absent ]]; then
       action "global gitignore missing: $managed_ignore (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" \
         "$(chezmoi_apply_step "$managed_ignore")"
     elif [[ "$excludes_setting" == error ]]; then
-      warn "global gitignore: git cannot read its global/system config (core.excludesFile lookup failed), so whether the managed $managed_ignore is in effect is unknown — fix the config error first (git config --global --list / git config --system --list)"
+      warn "global gitignore: whether the managed $managed_ignore is in effect is not checked: ${git_config_why:-git cannot read core.excludesFile (no value, or a ~user that is not there)}"
     elif [[ "$excludes_setting" == empty ]]; then
       warn "global gitignore: core.excludesFile is explicitly empty (global or system config), so git reads NO global excludes file — the managed $managed_ignore is not in effect; unset the key to restore git's default location"
-    elif [[ "$effective_ignore" != "$managed_ignore" && ! "$effective_ignore" -ef "$managed_ignore" ]]; then
-      warn "global gitignore: git reads $(display_safe "$effective_ignore"), not the managed $managed_ignore (core.excludesFile in the global or system config, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
+    elif ! git_path_setting_is "$excludes_setting" "$managed_ignore"; then
+      # The value may be a URL with a credential in it, set there by mistake.
+      warn "global gitignore: git reads another file, not the managed $managed_ignore (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
+    elif ! ignore_lines="$(cat "$managed_ignore" 2>/dev/null)"; then
+      warn "global gitignore: $managed_ignore cannot be read, so its patterns are not checked, and git skips it too"
     else
       missing_ignore_patterns=""
       for ignore_pattern in '.agent-packets/' '.agent-session-progress/' '**/.claude/settings.local.json'; do
-        grep -Fxq -- "$ignore_pattern" "$managed_ignore" \
+        [[ $'\n'"$ignore_lines"$'\n' == *$'\n'"$ignore_pattern"$'\n'* ]] \
           || missing_ignore_patterns="${missing_ignore_patterns:+$missing_ignore_patterns }$ignore_pattern"
       done
       if [[ -z "$missing_ignore_patterns" ]]; then
@@ -547,11 +608,13 @@ section "git hook gates (report-only)"
 # paths (modules.yaml is the one list; #361 grew it from pre-commit /
 # commit-msg to every stage the dispatcher passes through).
 hook_gates_stages=()
+hook_gates_unlisted=0
+hook_gates_decls="$(module_paths git-hook-gates)" || { hook_gates_decls=""; hook_gates_unlisted=1; }
 while IFS= read -r hook_gates_decl; do
   case "$hook_gates_decl" in
     .config/git-hook-gates/hooks/*) hook_gates_stages+=("${hook_gates_decl##*/}") ;;
   esac
-done < <(module_paths git-hook-gates)
+done <<< "$hook_gates_decls"
 if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
   if module_active_for_profile "$profile" git-hook-gates; then
     # Two separate questions. hook_gates_wired: is the global core.hooksPath
@@ -561,6 +624,8 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     # managed. With the deploy incomplete, both together mean commits are
     # blocked fail-closed, however many other shims are missing or replaced
     # (#615 review: an overwritten pre-push must not soften that warning).
+    # Either can be 2, not known: a value git cannot read, a shim this user
+    # cannot. hook_gates_reached joins the two for the deploy lines below.
     hook_gates_wired=1
     hook_gates_commit_armed=0
     hook_gates_all_shims_ok=1
@@ -598,11 +663,18 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
             ;;
           *) hook_gates_unreadable+=" $hook_stage" ;;
         esac
+      elif target_unknown "$hook_gates_dir/hooks/$hook_stage"; then
+        hook_gates_unreadable+=" $hook_stage"
       else
         hook_gates_missing+=" $hook_stage"
         hook_gates_missing_files+=("$hook_gates_dir/hooks/$hook_stage")
       fi
     done
+    if [[ "$hook_gates_unlisted" -eq 1 ]]; then
+      warn "which shims belong in $hook_gates_dir/hooks could not be read (.chezmoidata/modules.yaml), so none of them is checked"
+      hook_gates_all_shims_ok=0
+      hook_gates_commit_armed=2
+    fi
     if [[ -n "$hook_gates_missing" ]]; then
       action "shim missing, not a regular file, or not executable:$hook_gates_missing in $hook_gates_dir/hooks" \
         "$(chezmoi_apply_step "${hook_gates_missing_files[@]}")   # only once the agent-tools deploy is complete: apply does not write them before that (docs/git-hook-gates.md)"
@@ -615,7 +687,12 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       hook_gates_all_shims_ok=0
     fi
     if [[ -n "$hook_gates_unreadable" ]]; then
-      warn "shim not readable, so whether it is still the managed one is unknown:$hook_gates_unreadable in $hook_gates_dir/hooks"
+      if [[ "$hook_gates_commit_armed" -eq 0 ]]; then
+        case "$hook_gates_unreadable " in
+          *" pre-commit "* | *" prepare-commit-msg "* | *" commit-msg "*) hook_gates_commit_armed=2 ;;
+        esac
+      fi
+      warn "shim that cannot be read, or cannot be told to be there, so whether it is still the managed one is unknown:$hook_gates_unreadable in $hook_gates_dir/hooks"
       hook_gates_all_shims_ok=0
     fi
     if [[ "${#hook_gates_stages[@]}" -eq 0 ]]; then
@@ -623,38 +700,37 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ "$hook_gates_all_shims_ok" -eq 1 ]]; then
       ok "shims present, executable and managed (each execs the dispatcher): all $hook_gates_present declared stages in $hook_gates_dir/hooks"
     fi
-    if command -v git >/dev/null 2>&1; then
-      # --includes is load-bearing: the value lives in the INCLUDED
-      # hooks.gitconfig, and `git config --global --get` skips includes by
-      # default when a scope file is given — without the flag a correctly
-      # wired machine misreports as unwired (found in the #196 live smoke).
-      hook_gates_path="$(git config --global --includes --get core.hooksPath 2>/dev/null || true)"
-      # shellcheck disable=SC2088 # the first pattern is the literal value stored in gitconfig (git expands the tilde, not the shell)
-      case "$hook_gates_path" in
-        "~/.config/git-hook-gates/hooks" | "$hook_gates_dir/hooks")
-          ok "global core.hooksPath -> managed shim directory"
-          ;;
-        "")
-          if [[ "$hook_gates_fix_first" -eq 1 ]]; then
-            # --actions-only drops the warns that say this apply would arm
-            # scripts this user cannot run; the fix is the first next action
-            # (registered before the Git section), and the step says so.
-            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-              "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
-          else
-            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-              "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
-          fi
-          hook_gates_wired=0
-          ;;
-        *)
-          warn "global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path"
-          hook_gates_wired=0
-          ;;
-      esac
-    else
-      warn "git not found, cannot check core.hooksPath"
+    # The value lives in the INCLUDED hooks.gitconfig (#196). Without git,
+    # git_path_setting cannot ask: that is an error too, never "not set".
+    hook_gates_setting="$(git_path_setting core.hooksPath)"
+    if [[ "$hook_gates_setting" == error ]]; then
+      warn "global core.hooksPath not checked: ${git_config_why:-git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook}"
+      hook_gates_wired=2
+    elif git_path_setting_is "$hook_gates_setting" "$hook_gates_dir/hooks"; then
+      ok "global core.hooksPath -> managed shim directory"
+    elif [[ "$hook_gates_setting" == unset ]]; then
+      if [[ "$hook_gates_fix_first" -eq 1 ]]; then
+        # --actions-only drops the warns that say this apply would arm
+        # scripts this user cannot run; the fix is the first next action
+        # (registered before the Git section), and the step says so.
+        action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+          "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+      else
+        action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+          "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
+      fi
       hook_gates_wired=0
+    else
+      warn "global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path"
+      hook_gates_wired=0
+    fi
+    # Whether a git commit reaches the gates now.
+    if [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      hook_gates_reached=yes
+    elif [[ "$hook_gates_wired" -eq 0 || ( "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 0 ) ]]; then
+      hook_gates_reached=no
+    else
+      hook_gates_reached=unknown
     fi
     # A script apply does not arm on: the next apply removes the wiring that
     # is there, or leaves the gates off, whatever it was run for. So the
@@ -676,7 +752,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       # NOT arm" (Codex review on PR #731). Whether commits are blocked now
       # only needs -r and -x, so that is still said.
       hook_gates_unknown_tail=""
-      if [[ -n "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      if [[ -n "$hook_gates_unrunnable" && "$hook_gates_reached" == yes ]]; then
         hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable, so git commit is BLOCKED fail-closed now"
       elif [[ -n "$hook_gates_unrunnable" ]]; then
         hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable either"
@@ -684,17 +760,22 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of:$hook_gates_armunknown in $hook_gates_deploy_dir could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)$hook_gates_unknown_tail"
     elif [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
-    elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ "$hook_gates_reached" == unknown && -z "$hook_gates_unarmable" ]]; then
+      warn_listed "agent-tools deploy not readable and executable by the current user:$hook_gates_unrunnable in $hook_gates_deploy_dir — every git commit fails closed if it reaches the gates (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
+    elif [[ "$hook_gates_reached" == unknown ]]; then
+      action_first "agent-tools deploy incomplete, or without the owner-execute bit, in $hook_gates_deploy_dir, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked" \
+        "$hook_gates_redeploy" "do this before any chezmoi apply: an apply now removes the wiring of the gates, or leaves them off"
+    elif [[ -z "$hook_gates_unarmable" && "$hook_gates_reached" == yes ]]; then
       warn_listed "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unarmable" ]]; then
       warn_listed "agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
-    elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_reached" == yes ]]; then
       action_first "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)" \
         "$hook_gates_redeploy" "$hook_gates_disarms"
     elif [[ -z "$hook_gates_unrunnable" ]]; then
       action_first "agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)" \
         "$hook_gates_redeploy" "$hook_gates_stays_off"
-    elif [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ "$hook_gates_reached" == yes ]]; then
       action_first "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir" \
         "$hook_gates_redeploy" "$hook_gates_disarms"
     else
@@ -713,16 +794,20 @@ else
   # switch the module is unlisted, .chezmoiignore skips the targets and apply
   # never touches them, so the remedy is removing them by hand (#201, #258).
   hook_gates_lingering=0
+  hook_gates_unread=""
+  [[ "$hook_gates_unlisted" -eq 0 ]] || hook_gates_unread="which shims belong in $hook_gates_dir/hooks could not be read (.chezmoidata/modules.yaml)"
   for hook_stage in ${hook_gates_stages[@]+"${hook_gates_stages[@]}"}; do
-    [[ -e "$hook_gates_dir/hooks/$hook_stage" ]] && hook_gates_lingering=1
+    if [[ -e "$hook_gates_dir/hooks/$hook_stage" ]]; then
+      hook_gates_lingering=1
+    elif target_unknown "$hook_gates_dir/hooks/$hook_stage"; then
+      hook_gates_unread="whether $hook_gates_dir/hooks holds a shim cannot be told"
+    fi
   done
-  if command -v git >/dev/null 2>&1; then
-    # --includes for the same reason as the enabled branch above.
-    hook_gates_path="$(git config --global --includes --get core.hooksPath 2>/dev/null || true)"
-    # shellcheck disable=SC2088 # literal gitconfig value comparison, as above
-    case "$hook_gates_path" in
-      "~/.config/git-hook-gates/hooks" | "$hook_gates_dir/hooks") hook_gates_lingering=1 ;;
-    esac
+  hook_gates_setting="$(git_path_setting core.hooksPath)"
+  if [[ "$hook_gates_setting" == error ]]; then
+    hook_gates_unread+="${hook_gates_unread:+, and }${git_config_why:-git cannot read core.hooksPath (no value, or a ~user that is not there)}"
+  elif git_path_setting_is "$hook_gates_setting" "$hook_gates_dir/hooks"; then
+    hook_gates_lingering=1
   fi
   if [[ "$hook_gates_lingering" -eq 1 ]] && module_active_for_profile "$profile" git-hook-gates; then
     action "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present) — run chezmoi apply to prune it" \
@@ -736,11 +821,13 @@ else
     if [[ -n "$hook_gates_leftovers" ]]; then
       action "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present), left by another profile — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT remove it (#201); remove it by hand" \
         "\$ rm -i$hook_gates_leftovers" \
-        "\$ git config --global --includes --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
+        "\$ ${git_config_outside[*]} --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
     else
       action "enableGitHookGates=false but global core.hooksPath still points at the managed shim directory, set outside the managed include — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT change it (#201)" \
-        "\$ git config --global --includes --show-origin --get core.hooksPath   # find where it is set, then remove that line"
+        "\$ ${git_config_outside[*]} --show-origin --get core.hooksPath   # find where it is set, then remove that line"
     fi
+  elif [[ -n "$hook_gates_unread" ]]; then
+    warn "enableGitHookGates=false but whether gate wiring lingers is not checked: $hook_gates_unread"
   else
     ok "git hook gates not wired (enableGitHookGates=false)"
   fi
@@ -757,8 +844,15 @@ section "Git identity contexts"
 identity_reset_file="$HOME/.config/git-profile/identity-reset.gitconfig"
 identity_reset_present=1
 if module_active_for_profile "$profile" git-profile; then
-  if [[ -f "$identity_reset_file" ]]; then
+  identity_reset_state="$(path_state "$identity_reset_file")"
+  if [[ "$identity_reset_state" == file ]]; then
     ok "identity reset file present: $identity_reset_file (non-personal contexts fail closed without a context file)"
+  elif [[ "$identity_reset_state" == unknown ]]; then
+    warn "whether the identity reset file $identity_reset_file exists cannot be told; the identity lines below take it as present"
+  elif [[ "$identity_reset_state" == directory || "$identity_reset_state" == other ]]; then
+    action "identity reset is not a regular file: $identity_reset_file — whether the fail-closed boundary of #202 is in place is not checked; the identity lines below take it as present" \
+      "\$ ls -ld $(shell_quote_safe "$identity_reset_file")   # move what is there out of the way first" \
+      "$(chezmoi_apply_step "$identity_reset_file")"
   else
     identity_reset_present=0
     action "identity reset file missing: $identity_reset_file — the fail-closed boundary of #202 is NOT in place: in a non-personal repo without its context file, a remote matching the personal patterns (hasconfig in ~/.gitconfig) inherits the personal identity instead of refusing to commit (other repos are still refused by useConfigOnly)" \
@@ -780,11 +874,22 @@ fi
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   project_root="$HOME/src/$context"
-  if [[ -f "$identity_file" ]]; then
-    if ! command -v git >/dev/null 2>&1; then
-      ok "identity file exists: $identity_file (completeness not checked: git not found)"
-    elif ! git config --file "$identity_file" --list >/dev/null 2>&1; then
-      warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed"
+  identity_state="$(path_state "$identity_file")"
+  if [[ "$identity_state" == file ]]; then
+    if [[ "$git_config_answer" == none || "$git_config_answer" == norun ]]; then
+      item "identity file exists: $identity_file (completeness not checked: $git_config_why)"
+    # Captured once and matched as a variable: a `git | grep -q` pipe would
+    # let grep exit on the first match and leave git to die of SIGPIPE on a
+    # large file, and under pipefail that reads as "no match" (Codex review,
+    # PR #250 — same trap as module_active_for_profile).
+    elif ! identity_listing="$(git config --file "$identity_file" --list 2>/dev/null)"; then
+      case "$git_config_answer" in
+        # git reads its global and system files first, for this question too,
+        # and fails it over an error there (2.54.0). One it may not read
+        # ("shut") it goes on without: a failure is the identity file's own.
+        error | relative\ *) item "identity file exists: $identity_file (completeness not checked: $git_config_why)" ;;
+        *) warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed" ;;
+      esac
     else
       # Two kinds of "no value": a key that is UNSET (git config --get exits
       # 1) and a key set to an explicit EMPTY value (exits 0, prints nothing).
@@ -799,23 +904,25 @@ for context in personal work client sandbox agent; do
       # 'user.email'", fatal), so it is neither empty nor unset — it breaks
       # every commit under the root regardless of the reset. `--list` shows
       # such a key without "=", which is how it is told apart here (the
-      # listing is only grepped, never printed).
+      # listing is only matched, never printed).
       identity_missing=""
       identity_unset=""
       identity_bare=""
-      # Capture the listing once, then grep the variable: a `git | grep -q`
-      # pipe would let grep exit on the first match and leave git to die of
-      # SIGPIPE on a large file, and under pipefail that reads as "no match"
-      # (Codex review, PR #250 — same trap as module_active_for_profile).
-      identity_listing="$(git config --file "$identity_file" --list 2>/dev/null || true)"
+      identity_unread=""
       for identity_key in name email; do
-        if grep -Fxq -- "user.$identity_key" <<< "$identity_listing"; then
+        identity_rc=0
+        if [[ $'\n'"$identity_listing"$'\n' == *$'\n'"user.$identity_key"$'\n'* ]]; then
           identity_bare+="${identity_bare:+ }user.$identity_key"
-        elif identity_value="$(git config --file "$identity_file" --get "user.$identity_key" 2>/dev/null)"; then
-          [[ -n "$identity_value" ]] || identity_missing+="${identity_missing:+ }user.$identity_key"
-        else
+          continue
+        fi
+        identity_value="$(git config --file "$identity_file" --get "user.$identity_key" 2>/dev/null)" || identity_rc=$?
+        if [[ "$identity_rc" -gt 1 ]]; then
+          identity_unread+="${identity_unread:+ }user.$identity_key"
+        elif [[ "$identity_rc" -eq 1 ]]; then
           identity_missing+="${identity_missing:+ }user.$identity_key"
           identity_unset+="${identity_unset:+ }user.$identity_key"
+        elif [[ -z "$identity_value" ]]; then
+          identity_missing+="${identity_missing:+ }user.$identity_key"
         fi
       done
       identity_value=""
@@ -823,6 +930,8 @@ for context in personal work client sandbox agent; do
       if [[ -n "$identity_bare" ]]; then
         action "identity file has a key without a value: $identity_file ($identity_bare) — git rejects the whole identity (fatal: missing value), so commits under $project_root fail until it is fixed" \
           "give $identity_bare a value in $identity_file, or remove the line (local-only, never managed; docs/git-identity.md)"
+      elif [[ -n "$identity_unread" ]]; then
+        warn "identity file exists, but whether it is complete is not checked: $identity_file (git cannot read $identity_unread from it)"
       elif [[ -z "$identity_missing" ]]; then
         ok "identity file exists: $identity_file"
       elif [[ "$identity_reset_present" -eq 1 || "$context" == "personal" || -z "$identity_unset" ]]; then
@@ -845,10 +954,17 @@ for context in personal work client sandbox agent; do
           "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md) and apply the identity reset (see above)"
       fi
     fi
+  elif [[ "$identity_state" == unknown ]]; then
+    warn "whether the identity file $identity_file exists cannot be told"
+  elif [[ "$identity_state" == directory || "$identity_state" == other ]]; then
+    action "identity file is not a regular file: $identity_file — which identity commits under $project_root get is not checked" \
+      "\$ ls -ld $(shell_quote_safe "$identity_file")   # move what is there out of the way, then create the file if the context is used (local-only, never managed; docs/git-identity.md)"
+  elif target_unknown "$project_root"; then
+    warn "identity file missing: $identity_file, and whether the project root $project_root exists cannot be told"
   elif [[ -d "$project_root" ]]; then
     if [[ "$identity_reset_present" -eq 1 || "$context" == "personal" ]]; then
       action "project root exists but identity file missing: $identity_file" \
-        "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) — commits under $project_root are refused until then"
+        "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) — commits under $project_root are refused until then, except in a repo whose own config sets both"
     else
       action "project root exists but identity file missing: $identity_file (and the identity reset is missing too: a repo under $project_root whose remote matches the personal patterns inherits the personal identity instead of being refused; other repos are still refused)" \
         "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) and apply the identity reset (see above)"
@@ -859,8 +975,11 @@ for context in personal work client sandbox agent; do
 done
 
 section "Git remote URLs"
-if ! command -v git >/dev/null 2>&1; then
-  warn "git not found, skipping remote URL scan"
+if [[ "$git_config_answer" == none || "$git_config_answer" == norun || "$git_config_answer" == error ]]; then
+  # A git that does not run fails every question, and 1 would read as "no
+  # remote". An error in its global or system configuration fails every
+  # question too (2.54.0): one line here, not one that blames each repo.
+  warn "remote URLs not scanned: $git_config_why"
 else
   scanned_repos=0
   flagged_remotes=0

@@ -309,11 +309,10 @@ if module_active_for_profile "$profile" git-ignore; then
     " — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)" \
     " (apply creates the managed global gitignore)"
   if command -v git >/dev/null 2>&1; then
-    excludes_setting="$(git_excludes_file_setting)"
+    excludes_setting="$(git_path_setting core.excludesFile)"
     case "$excludes_setting" in
       path\ *)
-        effective_ignore="${excludes_setting#path }"
-        if [[ "$effective_ignore" == "$global_ignore" || "$effective_ignore" -ef "$global_ignore" ]]; then
+        if git_path_setting_is "$excludes_setting" "$global_ignore"; then
           ok "core.excludesFile points at the managed global gitignore (value not shown)"
         else
           warn "core.excludesFile is set (value not shown; global or system config) — git reads that file instead of the managed $global_ignore; unset it and fold its patterns into per-repo .git/info/exclude (see docs/git-ignore.md)"
@@ -323,7 +322,7 @@ if module_active_for_profile "$profile" git-ignore; then
         warn "core.excludesFile is explicitly empty (global or system config) — git reads no global excludes file, so the managed $global_ignore would not be in effect; unset the key (see docs/git-ignore.md)"
         ;;
       error)
-        warn "git cannot read its global/system config (core.excludesFile lookup failed) — fix the config error before apply (see docs/git-ignore.md)"
+        warn "whether core.excludesFile is set is not checked: git cannot read it, or its global or system configuration — fix that before apply (see docs/git-ignore.md)"
         ;;
     esac
   fi
@@ -334,17 +333,21 @@ else
     *) item "exists: $global_ignore — not managed for profile $profile (left as-is)" ;;
   esac
 fi
-if command -v git >/dev/null 2>&1; then
-  if git config --global --get user.name >/dev/null 2>&1; then
-    warn "global user.name is set (value not shown)"
-  else
-    ok "global user.name not set"
-  fi
-  if git config --global --get user.email >/dev/null 2>&1; then
-    warn "global user.email is set (value not shown)"
-  else
-    ok "global user.email not set"
-  fi
+git_config_answer="$(git_config_state)"
+if [[ "$git_config_answer" == ok ]]; then
+  for git_key in user.name user.email; do
+    git_rc=0
+    git_config_outside_repo --get "$git_key" >/dev/null 2>&1 || git_rc=$?
+    case "$git_rc" in
+      0) warn "global $git_key is set (value not shown)" ;;
+      1) ok "global $git_key not set" ;;
+      *) warn "whether global $git_key is set is not checked: git cannot read it" ;;
+    esac
+  done
+else
+  git_config_hint=""
+  [[ "$git_config_answer" != error ]] || git_config_hint=" — ${git_config_outside[*]} --list > /dev/null names the file"
+  warn "whether global user.name, user.email and core.hooksPath are set is not checked: $(git_config_problem "$git_config_answer")$git_config_hint"
 fi
 
 # Apply impact of the git hook gates (#196): with enableGitHookGates on,
@@ -411,22 +414,17 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     ok "agent-tools deploy complete: apply arms the commit gates (fail-closed on the normal git commit path)"
   fi
   if command -v git >/dev/null 2>&1; then
-    # --includes is load-bearing: the managed value lives in the INCLUDED
-    # hooks.gitconfig, and `git config --global --get` skips includes by
-    # default when a scope file is given — without the flag a correctly
-    # wired machine misreports (found in the #196 live smoke).
-    hook_gates_path="$(git config --global --includes --get core.hooksPath || true)"
-    # shellcheck disable=SC2088 # literal gitconfig value comparison (git expands the tilde, not the shell)
-    case "$hook_gates_path" in
-      "")
-        ;;
-      "~/.config/git-hook-gates/hooks" | "$HOME/.config/git-hook-gates/hooks")
-        ok "global core.hooksPath already points at the managed shim directory"
-        ;;
-      *)
-        warn "global core.hooksPath is set to something else (value not shown) — apply replaces ~/.gitconfig and the managed include takes over; diff first"
-        ;;
-    esac
+    # The managed value lives in the INCLUDED hooks.gitconfig (#196).
+    hook_gates_setting="$(git_path_setting core.hooksPath)"
+    if [[ "$hook_gates_setting" == error ]]; then
+      # A configuration git cannot read is warned about above (#767).
+      [[ "$git_config_answer" != ok ]] \
+        || warn "whether global core.hooksPath is set is not checked: git cannot read its value (none, or a ~user that is not there)"
+    elif git_path_setting_is "$hook_gates_setting" "$HOME/.config/git-hook-gates/hooks"; then
+      ok "global core.hooksPath already points at the managed shim directory"
+    elif [[ "$hook_gates_setting" != unset ]]; then
+      warn "global core.hooksPath is set to something else (value not shown) — apply replaces ~/.gitconfig and the managed include takes over; diff first"
+    fi
   fi
 else
   ok "git hook gates disabled for this profile (enableGitHookGates=false)"

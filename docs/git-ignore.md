@@ -54,13 +54,12 @@ managed file `~/.config/git/ignore`(source: `private_dot_config/git/ignore`)が�
   では left-as-is の item。
 - `doctor`(apply 後、Git section): managed file の presence、git が**実際に読む** excludes path が
   managed file と一致するか、3 つの pattern 行が残っているか(drift)。excludes path の解決は
-  `lib-policy.sh` の `git_excludes_file_setting`(preflight と共有)で、git と同じく **global scope が
-  system scope に勝ち**、`GIT_CONFIG_NOSYSTEM` が真なら system を飛ばす(`git config --system` 自体は
-  この変数を見ないので自前で飛ばす。system だけに `core.excludesFile` がある host は `--global` だけの
-  照会だと「有効」と誤報告される)。**明示的に空**の `core.excludesFile` は「未設定」ではなく「git は
+  `lib-policy.sh` の `git_path_setting core.excludesFile`(preflight と共有)で、scope を指定せずに repo の外で git に
+  聞く。global と system の優先順位、`GIT_CONFIG_NOSYSTEM`、include は git が決める(#767)。設定された path は
+  表示しない。誤って URL を設定していると、認証情報が入りうるため。**明示的に空**の `core.excludesFile` は「未設定」ではなく「git は
   global excludes を 1 つも読まない」(実測: 既定の file があっても `.agent-packets/x.md` が
-  `git status` に出る)ので、既定 path へ倒さず warn する。config が読めない(値なしの key 等)ときは
-  「不明」の warn で ok にしない。欠けていれば apply 手順を action に出す。pattern は行の exact 一致で
+  `git status` に出る)ので、既定 path へ倒さず warn する。git が値を読めないとき(値なしの key、
+  設定 file が読めない)は、未確認の warn にする。managed file が欠けていれば apply 手順を action に出す。pattern は行の exact 一致で
   見る — `git check-ignore` は repository を要し、doctor は何も作らない。実挙動は test が pin する。
 
 ## 検証

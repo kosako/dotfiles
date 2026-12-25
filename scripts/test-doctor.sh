@@ -948,15 +948,17 @@ sg_kinds=(
   "SSH signing mechanism not deployed yet"
   "[warn] whether $sg_file exists"
 )
-# sg_expect LABEL WANT [EXPECT...] — doctor prints the line WANT (and every
+# sg_expect LABEL WANT [EXPECT...] [! ABSENT...] — doctor prints the line WANT (and every
 # EXPECT, in doctor_expect's form) and no signer line of another kind.
 sg_expect() {
-  local label="$1" want="$2" kind absent=()
+  local label="$1" want="$2" kind absent=() present=()
   shift 2
+  while [[ $# -gt 0 && "$1" != '!' ]]; do present+=("$1"); shift; done
+  [[ $# -eq 0 ]] || { shift; absent=("$@"); }
   for kind in "${sg_kinds[@]}"; do
     [[ "$want" == *"$kind"* ]] || absent+=("$kind")
   done
-  doctor_expect "SSH signer ($label, #621)" sg_doctor -- "$want" "$@" ! "${absent[@]}"
+  doctor_expect "SSH signer ($label, #621)" sg_doctor -- "$want" ${present[@]+"${present[@]}"} ! "${absent[@]}"
 }
 sg_tail="(gpg.ssh.program in $sg_file)"
 sg_fails="a commit or tag that asks for signing (commit.gpgsign=true, -S) fails"
@@ -991,6 +993,24 @@ fi
 #     SG-f) no gpg.ssh.program -> not checked.
 sg_point ""
 sg_expect "no program" "[warn] SSH signer not checked: $sg_file sets no gpg.ssh.program, or one that is not an absolute path (the managed file sets an absolute one; a change shows in the managed drift section)"
+#     SG-f2) git's answer counts only when it succeeds: a path it prints and
+#     then fails, or that a git without a version prints, is not the signer
+#     and is not shown (#767).
+sg_failgit="$fixture_home/sg-failgit"
+mkdir -p "$sg_failgit"
+{
+  printf '#!/bin/sh\ncase " $* " in *" --get gpg.ssh.program "*) echo %s; exit "$SG_RC" ;; esac\n' "$(shell_single_quote "$sg_bin/op-ssh-sign")"
+  printf 'if [ "$SG_RC" = 0 ]; then echo no developer tools; exit 0; fi\nexec %s "$@"\n' "$(shell_single_quote "$(command -v git)")"
+} > "$sg_failgit/git"
+chmod +x "$sg_failgit/git"
+sg_point "$sg_bin/op-ssh-sign"
+PATH="$sg_failgit:$PATH" SG_RC=1 sg_expect "a path printed with exit 1" "[warn] SSH signer not checked: $sg_file sets no gpg.ssh.program, or one that is not an absolute path (the managed file sets an absolute one; a change shows in the managed drift section)" \
+  ! "$sg_bin/op-ssh-sign"
+PATH="$sg_failgit:$PATH" SG_RC=128 sg_expect "a path printed with exit 128" "[warn] SSH signer not checked: git cannot read gpg.ssh.program from $sg_file (value not shown)" \
+  ! "$sg_bin/op-ssh-sign"
+PATH="$sg_failgit:$PATH" SG_RC=0 sg_expect "a git that does not run" "[warn] SSH signer not checked: git is on PATH but does not run" \
+  ! "$sg_bin/op-ssh-sign"
+rm -rf "$sg_failgit"
 #     SG-g) no deployed file -> the chezmoi apply action (in next actions too).
 rm -f "$sg_file"
 sg_expect "no deployed file" "[warn] SSH signing mechanism not deployed yet: $sg_file missing (git-signing module), so a commit that asks for signing does not use the SSH signer" \
@@ -1104,7 +1124,7 @@ doctor_expect "gh credential helper in effect -> ok" gc_doctor "$gc_root" work "
 # GH-1b) ... but the gh it runs is gone (moved since apply) -> action apply.
 gc_write_managed "!$gc_home/moved/gh auth git-credential"
 gc_action_check "gh credential helper running a gh that is gone -> action chezmoi apply" "$gc_root" work "$PATH" \
-  "GitHub HTTPS credential helper in $gc_file runs a gh that is no longer there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" "\$ chezmoi apply"
+  "GitHub HTTPS credential helper in $gc_file runs a gh this user cannot run, or that is not there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" "\$ chezmoi apply"
 gc_write_managed "$gc_helper"
 # GH-1c) ... with a system helper of the case's own (as osxkeychain is on
 #        macOS): the managed reset clears it -> ok.
@@ -1206,8 +1226,59 @@ doctor_expect "gh credential helper with a value-less helper entry -> warn (brok
 { printf '[credential "https://github.com/some-org"]\n\thelper\n'; cat "$DOTFILES_ROOT/dot_gitconfig"; } > "$gc_home/.gitconfig"
 doctor_expect "gh credential helper with a value-less entry in a path section before the managed reset -> warn (broken)" gc_doctor "$gc_root" work "$PATH" -- "$gc_broken"
 cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
-# GH-3) file missing, gh on PATH -> action: chezmoi apply renders it.
+# GH-2z) a configuration git cannot read answers nothing: not checked, not
+#        another helper's fault (#767).
+printf '[core\n' >> "$gc_home/.gitconfig"
+doctor_expect "gh credential helper with a configuration git cannot read -> not checked" gc_doctor "$gc_root" work "$PATH" -- \
+  "[warn] GitHub HTTPS credential helper not checked: git does not read all of its configuration (see the Git action)" \
+  ! "is not the managed gh helper" "GitHub HTTPS credential helper -> gh"
+cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
+#        So are a question that fails though the rest is read, whatever it
+#        printed, and a managed file git may not read, here one no include
+#        names. The ways into the file are shut in turn: not there for
+#        certain is neither "missing" nor "not managed" (work, off). An exit
+#        1 is "no such entry", and what was printed with it no entry.
+gc_failgit="$fixture_home/gc-failgit"
+mkdir -p "$gc_failgit"
+{
+  printf '#!/bin/sh\nhelper="$(%s config --file %s --get-urlmatch credential.helper https://github.com)"\n' \
+    "$(shell_single_quote "$(command -v git)")" "$(shell_single_quote "$gc_file")"
+  printf 'case "$GC_FAIL $* " in\n  "--get-regexp "*" --get-regexp "*) printf "credential.helper \\ncredential.helper %%s\\n" "$helper"; exit "$GC_RC" ;;\n'
+  printf '  "--get-urlmatch "*" --get-urlmatch "*) printf "%%s\\n" "$helper"; exit "$GC_RC" ;;\nesac\n'
+  printf 'exec %s "$@"\n' "$(shell_single_quote "$(command -v git)")"
+} > "$gc_failgit/git"
+chmod +x "$gc_failgit/git"
+gc_unread="[warn] GitHub HTTPS credential helper not checked: git cannot read $gc_file, or list the helpers it is set to ask"
+for gc_fail in --get-regexp --get-urlmatch; do
+  doctor_expect "gh credential helper that git fails to give ($gc_fail) -> not checked" gc_doctor "$gc_root" work "$gc_failgit:$PATH" GC_FAIL="$gc_fail" GC_RC=128 -- \
+    "$gc_unread" ! "is not the managed gh helper" "GitHub HTTPS credential helper -> gh"
+  doctor_expect "gh credential helper that git does not find ($gc_fail) -> not the managed one" gc_doctor "$gc_root" work "$gc_failgit:$PATH" GC_FAIL="$gc_fail" GC_RC=1 -- \
+    "~[warn] GitHub HTTPS credential helper is not the managed gh helper in $gc_file (" ! "GitHub HTTPS credential helper -> gh" "GitHub HTTPS credential helper not checked"
+done
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  : > "$gc_home/.gitconfig"
+  chmod 000 "$gc_file"
+  doctor_expect "gh credential helper in a file git may not read, not included -> not checked" gc_doctor "$gc_root" work "$PATH" -- \
+    "$gc_unread" ! "is not the managed gh helper" "GitHub HTTPS credential helper -> gh"
+  chmod 600 "$gc_file"
+  chmod 000 "${gc_file%/*}"
+  doctor_expect "gh credential helper in a directory that cannot be entered -> not checked" gc_doctor "$gc_root" work "$PATH" -- \
+    "[warn] whether $gc_file exists cannot be told, so the GitHub HTTPS credential helper is not checked" \
+    ! "GitHub HTTPS credential helper not managed"
+  doctor_expect "gh credential helper off, in a directory that cannot be entered -> not checked" gc_doctor "$DOTFILES_ROOT" personal "$PATH" -- \
+    "[warn] enableGhCredentialHelper=false but whether $gc_file lingers cannot be told" \
+    ! "GitHub HTTPS credential helper not managed"
+  chmod 700 "${gc_file%/*}"
+  cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
+fi
+rm -rf "$gc_failgit"
+# GH-3) file missing, gh on PATH -> action: chezmoi apply renders it. A
+#       directory there is not missing.
 rm -f "$gc_file"
+mkdir "$gc_file"
+doctor_expect "gh credential helper with a directory for its file -> not checked, not missing" gc_doctor "$gc_root" work "$PATH" -- \
+  "[warn] GitHub HTTPS credential helper not checked: $gc_file is not a regular file" ! "$gc_file missing" "GitHub HTTPS credential helper -> gh"
+rmdir "$gc_file"
 gc_action_check "gh credential helper missing with gh on PATH -> action chezmoi apply" "$gc_root" work "$PATH" \
   "GitHub HTTPS credential helper not managed yet: $gc_file missing (gh-credential-helper module)" "\$ chezmoi apply"
 # GH-4) file missing, no gh on PATH -> warn (the render stays empty).
@@ -1226,11 +1297,23 @@ doctor_expect "gh credential helper off without a file -> ok" gc_doctor "$gc_roo
 # GH-8) ... with a file left by another profile -> action: remove it by hand.
 gc_write_managed "$gc_helper"
 gc_action_check "gh credential helper off with a file left by another profile -> action rm" "$gc_root" personal "$PATH" \
-  "enableGhCredentialHelper=false but $gc_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
+  "enableGhCredentialHelper=false but $gc_file lingers, left by another profile; the managed ~/.gitconfig includes it, so where git reads that, a helper it sets stays in effect (not checked), and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
   "\$ rm -i $(shell_quote_safe "$gc_file")"
 # GH-9) work turned off with the module still listed -> action: apply prunes it.
 gc_action_check "gh credential helper off with the module listed and the file present -> action chezmoi apply" "$gc_off" work "$PATH" \
-  "enableGhCredentialHelper=false but $gc_file lingers; the ~/.gitconfig include still sends GitHub HTTPS to gh — run chezmoi apply to prune it" "\$ chezmoi apply"
+  "enableGhCredentialHelper=false but $gc_file lingers; the managed ~/.gitconfig includes it, so where git reads that, a helper it sets stays in effect (not checked) — run chezmoi apply to prune it" "\$ chezmoi apply"
+# GH-10) ... with something else in its place, whatever the profile: it is
+#        left over, and whether git takes a helper from it is not said (#767).
+rm -f "$gc_file"
+mkdir "$gc_file"
+gc_other="enableGhCredentialHelper=false but $gc_file lingers, and it is not a regular file doctor can reach (a directory, or a link that leads nowhere?), so whether git takes a helper from it is not checked"
+gc_action_check "gh credential helper off with a directory for its file, not listed -> action: look and remove" "$gc_root" personal "$PATH" \
+  "$gc_other" "\$ ls -ld $(shell_quote_safe "$gc_file")   # then remove it by hand"
+rmdir "$gc_file"
+ln -s "$gc_home/gone" "$gc_file"
+gc_action_check "gh credential helper off with a dangling link for its file, listed -> action: look and remove" "$gc_off" work "$PATH" \
+  "$gc_other" "\$ ls -ld $(shell_quote_safe "$gc_file")   # then remove it by hand"
+rm -f "$gc_file"
 rm -rf "${gc_home:?}" "${gc_nogh_bin:?}" "${gc_sysbin:?}" "${gc_space_bin:?}"
 
 fi # end of part 1
@@ -1289,7 +1372,7 @@ fi
 cp "$DOTFILES_ROOT/private_dot_config/git/ignore" "$gi_managed"
 mkdir -p "$gi_home/elsewhere"
 : > "$gi_other"
-gi_redirect="[warn] global gitignore: git reads $gi_other, not the managed $gi_managed (core.excludesFile in the global or system config, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
+gi_redirect="[warn] global gitignore: git reads another file, not the managed $gi_managed (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
 printf '[core]\n\texcludesFile = %s\n' "$gi_other" > "$gi_home/.gitconfig"
 gi_check personal "$gi_redirect" "redirected by core.excludesFile (global) -> warn"
 # GI-3b) the same key in the SYSTEM scope only: git honours it, so a
@@ -1302,14 +1385,192 @@ gi_check personal "$gi_redirect" "redirected by core.excludesFile (system scope 
 #        so must the lookup (git config --system does not honour it itself).
 gi_check personal "[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo" "system-scope value is ignored under GIT_CONFIG_NOSYSTEM=1 -> ok" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="$gi_home/system.gitconfig"
 rm -f "$gi_home/system.gitconfig"
+# GI-3c2) A ~/.gitconfig without the key, and the key in ~/.config/git/config:
+#         git reads both files, while `git config --global --get` reads the
+#         first alone (#767). The two keys of the Git section and
+#         core.hooksPath are read the same way.
+printf '[alias]\n\tst = status\n' > "$gi_home/.gitconfig"
+printf '[core]\n\texcludesFile = %s\n\thooksPath = /elsewhere/hooks\n[user]\n\tuseConfigOnly = true\n[transfer]\n\tcredentialsInUrl = die\n' "$gi_other" > "$gi_home/.config/git/config"
+doctor_expect "keys set only in ~/.config/git/config, next to a ~/.gitconfig, are the ones git reads" gi_doctor personal -- \
+  "$gi_redirect" "[ok] user.useConfigOnly=true" "[ok] transfer.credentialsInUrl=die" \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path"
+# GI-3c3) A syntax error in one of the two files fails every question git is
+#         asked, also about a key the other file sets (#767): one action, and
+#         each answer it takes away is "not checked", never "not set" (personal,
+#         gates on) or "not wired" (work, gates off).
+printf '[user]\n\tuseConfigOnly = true\n' > "$gi_home/.gitconfig"
+printf '[core\n' > "$gi_home/.config/git/config"
+gi_unread="[warn] git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail; user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
+gi_unread_step="        \$ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --list > /dev/null   # names the file, and the line when it is a syntax error"
+gi_ok="[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo"
+#         The deploy that is not there does not say "the wiring is also
+#         incomplete" beside a wiring that was not looked at.
+gi_deploy_unknown="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $gi_home/.claude/agent-tools/scripts, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked"
+#         Nor is a sound identity file, or a repository, to blame for it.
+mkdir -p "$gi_home/.config/git-hook-gates"
+printf '[user]\n\tname = x\n\temail = x@example.invalid\n' > "$gi_home/.config/git/work.gitconfig"
+doctor_expect "a configuration git cannot read is not checked, with the gates on" gi_doctor personal -- \
+  "$gi_unread" "$gi_unread_step" "~[ok] git: git version " \
+  "[info] - identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked: git does not read all of its configuration (see the Git action))" \
+  "[warn] remote URLs not scanned: git does not read all of its configuration (see the Git action)" \
+  "[warn] global core.hooksPath not checked: git does not read all of its configuration (see the Git action)" \
+  "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git does not read all of its configuration (see the Git action)" \
+  "$gi_deploy_unknown" \
+  ! "user.useConfigOnly is not true" "user.useConfigOnly=true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "global core.hooksPath is empty" "the wiring is also incomplete" "$gi_ok" \
+  "git cannot parse it" "the remote config of repo=" "scanned repositories" "no credential-like userinfo"
+doctor_expect "a configuration git cannot read is not checked, with the gates off" gi_doctor work -- \
+  "$gi_unread" "$gi_unread_step" \
+  "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git does not read all of its configuration (see the Git action)" \
+  ! "git hook gates not wired"
+rm -f "$gi_home/.gitconfig" "$gi_home/.config/git/config"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  # A file git may not read: git goes on without it, with no message and exit
+  # 0, so none of what it could set is "not set" (#767; the ways a file is
+  # shut are test-doctor-states.sh's).
+  printf '[user]\n\tuseConfigOnly = true\n[core]\n\thooksPath = %s\n' "$gi_home/.config/git-hook-gates/hooks" > "$gi_home/.gitconfig"
+  chmod 000 "$gi_home/.gitconfig"
+  gi_shut="[warn] git may not read $gi_home/.gitconfig and goes on without it, with no message, so what it sets is not in effect; user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
+  gi_shut_step="        \$ ls -ld $(shell_quote_safe "$gi_home/.gitconfig")   # give this user read permission on it, and search permission on the directories above it"
+  gi_shut_why="git does not read all of its configuration (see the Git action)"
+  #         git goes on without that file, so an identity file it then fails
+  #         to read is broken itself.
+  printf '[user\n' > "$gi_home/.config/git/work.gitconfig"
+  doctor_expect "a ~/.gitconfig git may not read is not checked, with the gates on" gi_doctor personal -- \
+    "[warn] identity file exists but git cannot parse it: $gi_home/.config/git/work.gitconfig (syntax error?) — commits under $gi_home/src/work fail until it is fixed" \
+    "$gi_shut" "$gi_shut_step" "[warn] global core.hooksPath not checked: $gi_shut_why" \
+    "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: $gi_shut_why" "$gi_deploy_unknown" \
+    ! "user.useConfigOnly is not true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "the wiring is also incomplete" "$gi_ok"
+  doctor_expect "a ~/.gitconfig git may not read is not checked, with the gates off" gi_doctor work -- \
+    "$gi_shut" "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: $gi_shut_why" ! "git hook gates not wired"
+  rm -f "$gi_home/.gitconfig"
+  mkdir "$gi_home/.config/git-hook-gates/hooks"
+  chmod 000 "$gi_home/.config/git-hook-gates/hooks"
+  doctor_expect "a shim directory that cannot be entered is not checked, with the gates off" gi_doctor work -- \
+    "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: whether $gi_home/.config/git-hook-gates/hooks holds a shim cannot be told" \
+    ! "git hook gates not wired" "git cannot read its global"
+  chmod 700 "$gi_home/.config/git-hook-gates/hooks"
+fi
+# GI-3c3b) Each answer counts only when its own question succeeds: a git that
+#          reads the listing and fails one key (128, whatever it printed) is
+#          not checked there, never "not true", "not set" or partial; and one
+#          that does not run answers nothing (#767).
+gi_failgit="$gi_home/failgit"
+mkdir -p "$gi_failgit"
+printf '#!/bin/sh\ncase " $* " in *"${GI_GIT_FAIL- --get }"*) echo gi-partial-answer; exit "${GI_GIT_RC:-128}" ;; esac\nexec %s "$@"\n' \
+  "$(shell_single_quote "$(command -v git)")" > "$gi_failgit/git"
+chmod +x "$gi_failgit/git"
+printf '[user]\n\tname = x\n\temail = x@example.invalid\n' > "$gi_home/.config/git/work.gitconfig"
+doctor_expect "a key git fails to read is not checked" gi_doctor personal PATH="$gi_failgit:$PATH" GIT_CONFIG_NOSYSTEM=1 -- \
+  "[warn] user.useConfigOnly not checked: git cannot read its value" \
+  "[warn] transfer.credentialsInUrl not checked: git cannot read its value" \
+  "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git cannot read core.excludesFile (no value, or a ~user that is not there)" \
+  "[warn] global core.hooksPath not checked: git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook" \
+  "[warn] identity file exists, but whether it is complete is not checked: $gi_home/.config/git/work.gitconfig (git cannot read user.name user.email from it)" \
+  ! "user.useConfigOnly is not true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "identity file is partial" "gi-partial-answer" "$gi_ok"
+#          An exit 0 with words that are no version is not git either.
+for gi_rc in 1 0; do
+  doctor_expect "a git that does not run answers nothing (exit $gi_rc)" gi_doctor personal PATH="$gi_failgit:$PATH" GIT_CONFIG_NOSYSTEM=1 GI_GIT_FAIL= GI_GIT_RC="$gi_rc" -- \
+    "[warn] git on PATH but not runnable (macOS: xcode-select --install); its configuration is not checked" \
+    "[warn] global core.hooksPath not checked: git is on PATH but does not run" \
+    "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git is on PATH but does not run" \
+    "[info] - identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked: git is on PATH but does not run)" \
+    "[warn] remote URLs not scanned: git is on PATH but does not run" \
+    ! "[ok] git:" "user.useConfigOnly" "global core.hooksPath is not set" "git cannot parse it" "gi-partial-answer" "$gi_ok" \
+    "scanned repositories" "no credential-like userinfo"
+done
+rm -rf "$gi_failgit"
+#          A relative path in a variable names another file in each directory
+#          git runs in: no one answer. So does a relative value, which git
+#          takes from each repository: run from the home it names the managed
+#          files there, and is still not them.
+doctor_expect "a relative XDG_CONFIG_HOME is not checked" gi_doctor personal GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME=.config -- \
+  "[warn] XDG_CONFIG_HOME is a relative path, so which file git reads depends on the directory it runs in; user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked" \
+  "        set XDG_CONFIG_HOME to an absolute path, or unset it" \
+  "[warn] global core.hooksPath not checked: git does not read all of its configuration (see the Git action)" \
+  ! "user.useConfigOnly is not true" "global core.hooksPath is not set" "$gi_ok"
+gi_doctor_at_home() (cd "$gi_home" && gi_doctor "$@")
+mkdir -p "$gi_home/.config/git-hook-gates/hooks"
+printf '[core]\n\thooksPath = .config/git-hook-gates/hooks\n\texcludesFile = .config/git/ignore\n' > "$gi_home/.gitconfig"
+doctor_expect "relative core.hooksPath and core.excludesFile are not the managed files, run from the home" gi_doctor_at_home personal -- \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path" \
+  "$gi_redirect" ! "global core.hooksPath -> managed" "$gi_ok"
+rm -f "$gi_home/.gitconfig"
+if [[ "$(id -u)" != "0" ]]; then # root enters them anyway
+  #        Directories that cannot be entered: what is in them is neither
+  #        missing nor unused.
+  mkdir -p "$gi_home/.config/git-profile" "$gi_home/src/client"
+  chmod 000 "$gi_home/src"
+  doctor_expect "a project root in a directory that cannot be entered is not an unused context" gi_doctor personal -- \
+    "[warn] identity file missing: $gi_home/.config/git/client.gitconfig, and whether the project root $gi_home/src/client exists cannot be told" \
+    ! "context unused"
+  chmod 700 "$gi_home/src"
+  chmod 000 "$gi_home/.config/git" "$gi_home/.config/git-profile" "$gi_home/.config/git-hook-gates/hooks"
+  doctor_expect "files in directories that cannot be entered are not called missing" gi_doctor personal -- \
+    "[warn] global gitignore: whether the managed $gi_managed exists cannot be told" \
+    "[warn] whether the identity reset file $gi_home/.config/git-profile/identity-reset.gitconfig exists cannot be told; the identity lines below take it as present" \
+    "[warn] whether the identity file $gi_home/.config/git/work.gitconfig exists cannot be told" \
+    "[warn] whether the identity file $gi_home/.config/git/client.gitconfig exists cannot be told" \
+    "~[warn] shim that cannot be read, or cannot be told to be there, so whether it is still the managed one is unknown: " \
+    ! "global gitignore missing" "identity reset file missing" "identity file missing" "context unused" "shim missing"
+  chmod 700 "$gi_home/.config/git" "$gi_home/.config/git-profile" "$gi_home/.config/git-hook-gates/hooks"
+  rm -rf "$gi_home/.config/git-profile" "$gi_home/src"
+  chmod 000 "$gi_managed"
+  doctor_expect "a managed gitignore that cannot be read is not checked" gi_doctor personal -- \
+    "[warn] global gitignore: $gi_managed cannot be read, so its patterns are not checked, and git skips it too" \
+    ! "$gi_ok" "global gitignore: $gi_managed lacks"
+  chmod 600 "$gi_managed"
+fi
+#          A directory or a device in the place of each file is not a missing
+#          one either (a device that ends at once: a pipe would hang a doctor
+#          that reads it).
+rm -f "$gi_home/.config/git/work.gitconfig"
+mv "$gi_managed" "$gi_home/ignore-kept"
+gi_reset="$gi_home/.config/git-profile/identity-reset.gitconfig"
+mkdir -p "${gi_reset%/*}" "$gi_home/src/work"
+for gi_kind in directory device; do
+  for gi_path in "$gi_managed" "$gi_home/.config/git/work.gitconfig" "$gi_reset"; do
+    if [[ "$gi_kind" == directory ]]; then mkdir "$gi_path"; else ln -s /dev/null "$gi_path"; fi
+  done
+  doctor_expect "a $gi_kind where a file belongs is not called missing" gi_doctor personal GIT_CONFIG_NOSYSTEM=1 -- \
+    "[warn] global gitignore: $gi_managed is not a regular file, so the managed patterns are not in it" \
+    "[warn] identity reset is not a regular file: $gi_reset — whether the fail-closed boundary of #202 is in place is not checked; the identity lines below take it as present" \
+    "[warn] identity file is not a regular file: $gi_home/.config/git/work.gitconfig — which identity commits under $gi_home/src/work get is not checked" \
+    "        \$ ls -ld $(shell_quote_safe "$gi_managed")   # move what is there out of the way first" \
+    "        \$ ls -ld $(shell_quote_safe "$gi_reset")   # move what is there out of the way first" \
+    "        \$ ls -ld $(shell_quote_safe "$gi_home/.config/git/work.gitconfig")   # move what is there out of the way, then create the file if the context is used (local-only, never managed; docs/git-identity.md)" \
+    ! "global gitignore missing" "identity reset file missing" "identity file missing: $gi_home/.config/git/work" "context unused, identity file not configured: work" "$gi_ok"
+  rm -rf "$gi_managed" "$gi_home/.config/git/work.gitconfig" "$gi_reset"
+done
+rm -rf "$gi_home/.config/git-profile" "$gi_home/src"
+mv "$gi_home/ignore-kept" "$gi_managed"
+rm -rf "$gi_home/.config/git-hook-gates"
+# GI-3c4) core.hooksPath set to "" runs no hook of any repository, and with
+#         no value git stops at the first hook: neither is "not set" (#767).
+printf '[core]\n\thooksPath =\n' > "$gi_home/.gitconfig"
+doctor_expect "an empty core.hooksPath is not an unset one" gi_doctor personal -- \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path" \
+  ! "global core.hooksPath is not set"
+printf '[core]\n\thooksPath\n' > "$gi_home/.gitconfig"
+gi_novalue="git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook"
+doctor_expect "a core.hooksPath without a value is not checked, with the gates on" gi_doctor personal -- \
+  "[warn] global core.hooksPath not checked: $gi_novalue" "$gi_deploy_unknown" \
+  ! "global core.hooksPath is not set" "the wiring is also incomplete"
+doctor_expect "a core.hooksPath without a value is not checked, with the gates off" gi_doctor work -- \
+  "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read core.hooksPath (no value, or a ~user that is not there)" \
+  ! "git hook gates not wired"
+# GI-3c5) A URL set as core.excludesFile by mistake is not shown: it can
+#         carry a credential (Codex review on PR #776).
+gi_url_canary="gi-url-canary-7f3a"
+printf '[core]\n\texcludesFile = https://user:%s@example.invalid/x\n' "$gi_url_canary" > "$gi_home/.gitconfig"
+doctor_expect "a URL in core.excludesFile is not shown" gi_doctor personal -- "$gi_redirect" ! "$gi_url_canary"
+rm -f "$gi_home/.gitconfig"
 # GI-3d) XDG_CONFIG_HOME moves git's default location away from ~/.config.
-gi_check personal "[warn] global gitignore: git reads $gi_home/xdg/git/ignore, not the managed $gi_managed (core.excludesFile in the global or system config, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect" "redirected by XDG_CONFIG_HOME -> warn" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$gi_home/xdg"
+gi_check personal "[warn] global gitignore: git reads another file, not the managed $gi_managed (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect" "redirected by XDG_CONFIG_HOME -> warn" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$gi_home/xdg"
 # GI-3d2) ... but XDG_CONFIG_HOME naming ~/.config itself is the managed file,
 #         however it is spelled: with repeated trailing slashes, or through a
 #         symlink to ~/.config (-ef) — no false redirect warn (#309). doctor
 #         compares only while the file exists, where -ef already matches the
 #         slashed spelling, so the stripping is pinned on the helper itself.
-gi_ok="[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo"
 if [[ "$(XDG_CONFIG_HOME="$gi_home/.config//" git_default_excludes_file)" == "$gi_managed" ]]; then
   ok "test passed: global gitignore XDG_CONFIG_HOME=~/.config// resolves to the managed path (every trailing slash stripped)"
 else
@@ -1327,7 +1588,7 @@ gi_check personal "[warn] global gitignore: core.excludesFile is explicitly empt
 # GI-3f) a value-less key makes git refuse the config (fatal: missing
 #        value): unknown, reported as such rather than as ok.
 printf '[core]\n\texcludesFile\n' > "$gi_home/.gitconfig"
-gi_check personal "[warn] global gitignore: git cannot read its global/system config (core.excludesFile lookup failed), so whether the managed $gi_managed is in effect is unknown — fix the config error first (git config --global --list / git config --system --list)" "unreadable global config -> unknown warn"
+gi_check personal "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git cannot read core.excludesFile (no value, or a ~user that is not there)" "core.excludesFile without a value -> not checked"
 rm -f "$gi_home/.gitconfig"
 # GI-4) present, read by git, but a managed pattern line is gone -> drift action.
 grep -Fxv -- ".agent-packets/" "$DOTFILES_ROOT/private_dot_config/git/ignore" > "$gi_managed"
@@ -6434,7 +6695,7 @@ printf '#!/bin/sh\n' > "$hl_dir/hooks/commit-msg"
 printf '[core]\n\thooksPath = ~/.config/git-hook-gates/hooks\n' > "$hl_dir/hooks.gitconfig"
 printf '[include]\n\tpath = ~/.config/git-hook-gates/hooks.gitconfig\n' > "$hl_home/.gitconfig"
 hl_rm_step="\$ rm -i $(printf '%q' "$hl_dir/hooks.gitconfig") $(printf '%q' "$hl_dir/hooks/pre-commit") $(printf '%q' "$hl_dir/hooks/commit-msg")"
-hl_verify_step="\$ git config --global --includes --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
+hl_verify_step="\$ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
 if hl_out="$(hl_run work)"; then
   if grep -Fxq "$hl_foreign_msg" <<< "$hl_out" && ! grep -Fq "$hl_apply_msg" <<< "$hl_out" \
     && grep -Fxq -- "        $hl_rm_step" <<< "$hl_out" && grep -Fxq -- "        $hl_verify_step" <<< "$hl_out"; then
@@ -6808,7 +7069,7 @@ if [[ "$(id -u)" != "0" ]]; then
   hg_setup 1 "${hg_all[@]}"
   chmod 311 "$hg_shims/post-commit"
   hg_expect "wired + an unreadable shim -> unknown, not overwritten" -- \
-    "[warn] shim not readable, so whether it is still the managed one is unknown: post-commit in $hg_shims" \
+    "[warn] shim that cannot be read, or cannot be told to be there, so whether it is still the managed one is unknown: post-commit in $hg_shims" \
     "$hg_complete" \
     ! "shims present, executable and managed" "shim overwritten" "shim missing"
   chmod 755 "$hg_shims/post-commit"
@@ -6835,6 +7096,64 @@ rm -f "$hg_shims/commit-msg"
 hg_expect "wired with no commit stage managed + an incomplete deploy -> both incomplete" -- \
   "~shim overwritten or edited (not just #!/bin/sh, comments and the one dispatcher exec line; body not shown): pre-commit prepare-commit-msg in $hg_shims — " \
   "$hg_both_incomplete" ! "$hg_wired_incomplete" "$hg_complete"
+# HG-1g) a commit stage this user cannot read may be the managed one (#767):
+#        with none of the three known to be, whether a commit reaches the
+#        gates is not known, so neither line above is claimed; one that is
+#        known decides it. Not as root (root reads them).
+if [[ "$(id -u)" != "0" ]]; then
+  hg_unsure="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $hg_deploy, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked"
+  hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+  chmod 311 "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg" "$hg_shims/commit-msg"
+  hg_expect "wired with no commit stage readable + an incomplete deploy -> not known whether commits are blocked" -- \
+    "~[warn] shim that cannot be read, or cannot be told to be there, so whether it is still the managed one is unknown: " \
+    "$hg_unsure" ! "$hg_wired_incomplete" "the wiring is also incomplete" "$hg_complete"
+  printf '#!/bin/sh\nexit 0\n' > "$hg_shims/commit-msg"
+  rm -f "$hg_shims/pre-commit"
+  hg_expect "the same with prepare-commit-msg alone unreadable, the others gone or replaced -> still not known" -- \
+    "$hg_unsure" ! "$hg_wired_incomplete" "the wiring is also incomplete" "$hg_complete"
+  for hg_script in pre-commit commit-msg; do
+    hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+    chmod 311 "$hg_shims/$hg_script"
+    for hg_decl in pre-commit prepare-commit-msg commit-msg; do
+      [[ "$hg_decl" == "$hg_script" ]] || rm -f "$hg_shims/$hg_decl"
+    done
+    hg_expect "the same with $hg_script alone left, unreadable -> still not known" -- \
+      "$hg_unsure" ! "$hg_wired_incomplete" "the wiring is also incomplete" "$hg_complete"
+  done
+  hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+  chmod 311 "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg"
+  hg_expect "the same with one of them managed -> commits blocked" -- \
+    "$hg_wired_incomplete" ! "$hg_unsure" "the wiring is also incomplete"
+  hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+  rm -f "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg" "$hg_shims/commit-msg"
+  chmod 311 "$hg_shims/pre-push"
+  hg_expect "every commit stage gone, another one unreadable -> both incomplete" -- \
+    "$hg_both_incomplete" ! "$hg_unsure" "$hg_wired_incomplete"
+  hg_setup 1 "${hg_all[@]}"
+  chmod 311 "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg" "$hg_shims/commit-msg"
+  chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+  hg_listed=1 hg_expect "no commit stage readable + a dispatcher this user cannot run -> not known whether commits are blocked" -- \
+    "~[warn] agent-tools deploy not readable and executable by the current user: personal-git-hook-dispatcher in $hg_deploy — every git commit fails closed if it reaches the gates (not checked, see above), or once chezmoi apply arms them" \
+    ! "while the hooks are wired" "chezmoi apply would arm the commit gates" "$hg_complete"
+fi
+# HG-1h) a list of the shims that fails, whatever it gave, leaves them all
+#        unchecked, and with them whether a commit reaches the gates (#767).
+hg_nolist="$fixture_home/.dotfiles-hg-nolist"
+copy_repo_fixture "$hg_nolist"
+sed 's|^section "git hook gates (report-only)"$|module_paths() { echo .config/git-hook-gates/hooks/pre-push; return 1; }; &|' \
+  "$SCRIPT_DIR/doctor.sh" > "$hg_nolist/scripts/doctor.sh"
+hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+doctor_expect "wired with a list of the shims that fails + an incomplete deploy -> not known whether commits are blocked" \
+  env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$hg_nolist/scripts/doctor.sh" personal -- \
+  "[warn] which shims belong in $hg_shims could not be read (.chezmoidata/modules.yaml), so none of them is checked" \
+  "[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $hg_deploy, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked" \
+  ! "shims present, executable" "$hg_wired_incomplete" "the wiring is also incomplete"
+mkdir "$hg_nolist/home"
+doctor_expect "a profile without the gates and a list of the shims that fails -> not known whether wiring lingers" \
+  env -i PATH="$PATH" HOME="$hg_nolist/home" GIT_CONFIG_NOSYSTEM=1 "$hg_nolist/scripts/doctor.sh" work -- \
+  "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: which shims belong in $hg_nolist/home/.config/git-hook-gates/hooks could not be read (.chezmoidata/modules.yaml)" \
+  ! "git hook gates not wired"
+rm -rf "$hg_nolist"
 # HG-2) wired + the pre-#281 deploy (identity gate missing) -> commits blocked.
 hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
 hg_expect "wired + pre-#281 deploy (identity gate missing) -> BLOCKED warning" -- \
@@ -6920,7 +7239,7 @@ hg_canary="canary-hookspath-5c2a"
 printf '[core]\n\thooksPath = /elsewhere/%s/hooks\n' "$hg_canary" > "$hg_home/.gitconfig"
 hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> each named" -- \
   "[warn] shim missing, not a regular file, or not executable: post-merge pre-push in $hg_shims" \
-  "[warn] global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path" \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path" \
   "$hg_complete" \
   ! "shims present, executable and managed" "$hg_canary" "shim overwritten"
 # HG-3d) complete is the arming probe's condition, the owner-execute bit
@@ -7014,6 +7333,12 @@ else
     fail "test failed: want the repair of the gates, then a credential in ~/.npmrc, then the first chezmoi step (got: $hg_order)"
     status=1
   fi
+  #        Whether the hooks are wired not looked at (#767): neither line
+  #        may take one of the two for granted.
+  printf '[core\n' > "$hg_home/.gitconfig"
+  hg_listed=1 hg_expect "a configuration git cannot read + an unreadable dispatcher (0100) -> neither wired nor not wired" -- \
+    "[warn] agent-tools deploy not readable and executable by the current user: personal-git-hook-dispatcher in $hg_deploy — every git commit fails closed if it reaches the gates (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)" \
+    ! "$hg_complete" "$hg_both_incomplete" "$(hg_unrunnable_wired personal-git-hook-dispatcher)" "$(hg_unrunnable_unwired personal-git-hook-dispatcher)"
 fi
 if hg_other="$(other_owner_exec_file)"; then
   hg_fix_lines personal-ai-trailer-gate
@@ -7578,7 +7903,7 @@ if na_out="$(HOME="$na_home" PATH="$na_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" pe
   na_unlisted="[warn] warnings with no step in this list: $((na_warns - ${na_count:-0})) (their [warn] lines are in the report without --actions-only)"
   # The deterministic actions of this fixture carry exact step lines: the
   # identity file (prose step) and the two herdr bodies (command steps).
-  na_identity_step="        create $na_home/.config/git/personal.gitconfig with the [user] name/email for the personal context (local-only, never managed; docs/git-identity.md) — commits under $na_home/src/personal are refused until then"
+  na_identity_step="        create $na_home/.config/git/personal.gitconfig with the [user] name/email for the personal context (local-only, never managed; docs/git-identity.md) — commits under $na_home/src/personal are refused until then, except in a repo whose own config sets both"
   if [[ -n "$na_count" && "$na_count" -gt 0 && "$na_count" == "$na_numbered" && "$na_steps" -ge "$na_count" \
     && "$na_last_section" == "[info] == next actions ($na_count) ==" && "$na_order_ok" == 1 ]] \
     && [[ "$na_warns" -gt "$na_count" && "${na_out##*$'\n'}" == "$na_unlisted" ]] \
@@ -9799,6 +10124,17 @@ else
     "[warn] corepackMode=enable but corepack not found: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \
     ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on" "not resolvable"
 fi
+# COREPACK-B) The same PATH without git (#767): what is git's to answer is
+# not checked, never "not set" (personal, gates on) or "not wired" (work).
+rm -f "$cp_bin/git" "$cp_sysbin/git"
+for cp_profile in personal work; do
+  cp_want="[warn] global core.hooksPath not checked: git is not on PATH"
+  [[ "$cp_profile" == personal ]] || cp_want="[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git is not on PATH"
+  doctor_expect "no git on PATH, $cp_profile: core.hooksPath is not checked" \
+    env -i PATH="$cp_path" HOME="$cp_bin" "$SCRIPT_DIR/doctor.sh" "$cp_profile" -- "$cp_want" \
+    "[warn] remote URLs not scanned: git is not on PATH" \
+    ! "global core.hooksPath is not set" "the wiring is also incomplete" "git hook gates not wired" "scanned repositories" "no credential-like userinfo"
+done
 rm -rf "$cp_bin" "$cp_sysbin"
 
 # SC) What doctor asks brew and npm (#767), with a fake of each. A brew that
@@ -10427,7 +10763,7 @@ rm -rf "$as_home" "$as_fakebin" "$as_nocz"
 #     tool's output (agent-tools status.sh, herdr, npm, git, chezmoi,
 #     corepack, go, brew, as doctor and its catalog drift read them) and
 #     names others can shape (a repo directory, OpenCode plugin files, the
-#     backup marker, a Codex project key, core.excludesFile, a go binary) —
+#     backup marker, a Codex project key, a go binary) —
 #     and expects each shown with `?` in its place and not one raw byte of
 #     them anywhere in the report. The usage reader's reason and the Codex
 #     rules file names are pinned in their own sections (UR-3b, AIP-5).
@@ -10583,7 +10919,6 @@ case "\$2" in
 esac
 SH
 chmod +x "$ds_bin/herdr" "$ds_bin/opencode" "$ds_bin/npm" "$ds_bin/git" "$ds_bin/chezmoi" "$ds_bin/corepack" "$ds_bin/brew" "$ds_bin/go"
-printf '[core]\n\texcludesFile = /ex%scl%sudes\n' "$ds_esc" "$ds_rlo" > "$ds_home/.gitconfig"
 mkdir -p "$ds_home/.config/git"
 : > "$ds_home/.config/git/ignore"
 # names others can shape: a repo directory, plugin files, the marker, a
@@ -10619,7 +10954,6 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
     "[ok] git: git version 2?[2J" \
     "[ok] chezmoi: chezmoi version v2?x" \
     "[ok] corepack: 0.3?1" \
-    "[warn] global gitignore: git reads /ex?cl?udes, not the managed" \
     "[warn] go install target is $ds_home/g?o/bin, not ~/go/bin" \
     "[info] - go bin: $ds_home/g?o/bin" \
     "[warn] undeclared: b?[31min (go binary not in catalog)" \

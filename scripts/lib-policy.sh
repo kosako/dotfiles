@@ -3253,49 +3253,130 @@ npmrc_credentials() {
   fi
 }
 
-# git_excludes_file_setting — classify core.excludesFile the way git resolves
-# it outside any repository (#248): the global scope (~/.gitconfig and
-# $XDG_CONFIG_HOME/git/config) wins over the system scope, and the system
-# scope is skipped when GIT_CONFIG_NOSYSTEM is true — git skips it then, but
-# `git config --system` itself still reads GIT_CONFIG_SYSTEM (measured on git
-# 2.50.1), so the skip is applied here. Prints exactly one line:
-#   unset         neither scope sets the key: git reads its default file
-#                 (git_default_excludes_file)
-#   empty         the winning scope sets it to "": git reads NO global
-#                 excludes file at all — the default is not used either
-#   path <PATH>   the winning scope sets it (~ expanded by --type=path)
-#   error         git could not read a scope's config (syntax error, a
-#                 value-less key, ...)
+# target_unknown PATH — for a caller that asks only that of path_state.
+target_unknown() {
+  [[ "$(path_state "$1")" == unknown ]]
+}
+
+# git_config_outside_repo ARG... — `git config ARG...` as git resolves the key
+# outside any repository (#767): the system file, $XDG_CONFIG_HOME/git/config
+# and ~/.gitconfig, with their includes. `--global --get` is not that: with a
+# ~/.gitconfig there it reads that file alone, so a key set only in
+# ~/.config/git/config would look unset. / is no repository, and the
+# variables that name one are dropped; so is GIT_CONFIG, which makes
+# `git config`, and no other git command, read the file it names instead.
+# The steps doctor shows run the same words.
+git_config_outside=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes)
+git_config_outside_repo() {
+  "${git_config_outside[@]}" "$@"
+}
+
+# git_version_line — what `git --version` prints, asked without the global and
+# the system file: with one it cannot read, git fails that too (2.54.0), and
+# a git that runs would look like one that does not. Fails when that is no
+# version: what printed it is not git, and nothing else it says counts.
+git_version_line() {
+  local line
+  line="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='' git --version 2>/dev/null)" || return 1
+  [[ "$line" == "git version "[0-9]* ]] || return 1
+  printf '%s\n' "$line"
+}
+
+# git_config_state — whether what git_config_outside_repo answers is the whole
+# configuration. Callers ask this first: in every state but ok "not set" may
+# be untrue. Prints one line:
+#   ok
+#   none             no git on PATH
+#   norun            a git that does not run (macOS without the Command Line
+#                    Tools has one)
+#   relative <NAME>  this variable names a place git takes from the directory
+#                    it runs in, so there is no one answer
+#   error            git cannot read a file: a syntax error, a system or an
+#                    included file it may not read. Every question fails then,
+#                    also one about a key another file sets
+#   shut <PATH>      git may not read this global file, or it cannot be told
+#                    to be absent. git goes on without it and says nothing
+#                    (2.54.0)
+git_config_state() {
+  local name file config_files
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'none\n'
+    return 0
+  elif ! git_version_line >/dev/null; then
+    printf 'norun\n'
+    return 0
+  fi
+  for name in GIT_CONFIG_GLOBAL XDG_CONFIG_HOME GIT_CONFIG_SYSTEM; do
+    [[ -n "${!name:-}" && "${!name}" != /* ]] || continue
+    printf 'relative %s\n' "$name"
+    return 0
+  done
+  if ! git_config_outside_repo --list >/dev/null 2>&1; then
+    printf 'error\n'
+    return 0
+  fi
+  config_files=("${XDG_CONFIG_HOME:-$HOME/.config}/git/config" "$HOME/.gitconfig")
+  [[ -z "${GIT_CONFIG_GLOBAL+set}" ]] || config_files=("$GIT_CONFIG_GLOBAL")
+  for file in "${config_files[@]}"; do
+    # Set to "", GIT_CONFIG_GLOBAL means no global file: nothing is there.
+    [[ ! -r "$file" ]] || continue
+    if [[ -e "$file" ]] || target_unknown "$file"; then
+      printf 'shut %s\n' "$file"
+      return 0
+    fi
+  done
+  printf 'ok\n'
+}
+
+# git_config_problem STATE — what a STATE of git_config_state other than ok
+# means, in words that end without a period.
+git_config_problem() {
+  case "$1" in
+    none) printf 'git is not on PATH' ;;
+    norun) printf 'git is on PATH but does not run' ;;
+    relative\ *) printf '%s is a relative path, so which file git reads depends on the directory it runs in' "${1#relative }" ;;
+    shut\ *) printf 'git may not read %s and goes on without it, with no message, so what it sets is not in effect' "${1#shut }" ;;
+    *) printf 'git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail' ;;
+  esac
+}
+
+# git_path_setting KEY — classify a key whose value is a path the way git
+# resolves it outside any repository (#248). Prints exactly one line:
+#   unset         no file sets the key
+#   empty         it is set to "": for core.excludesFile git then reads NO
+#                 global excludes file at all, not even its default; for
+#                 core.hooksPath it runs no hook of any repository
+#   path <PATH>   it is set (~ expanded by --type=path)
+#   error         git_config_state is not ok, or git cannot read this key (no
+#                 value, a ~user that is not there)
 # Repository-local config is deliberately not consulted: it would make the
 # answer depend on the cwd, and a repo-local core.excludesFile is that repo's
 # own business, not the global state these checks report on.
-git_excludes_file_setting() {
-  local scope value rc
-  for scope in global system; do
-    if [[ "$scope" == system ]]; then
-      case "$(printf '%s' "${GIT_CONFIG_NOSYSTEM:-}" | tr '[:upper:]' '[:lower:]')" in
-        1|true|yes|on) continue ;;
-      esac
-    fi
-    rc=0
-    value="$(git config "--$scope" --includes --type=path --get core.excludesFile 2>/dev/null)" || rc=$?
-    case "$rc" in
-      0)
-        if [[ -z "$value" ]]; then
-          printf 'empty\n'
-        else
-          printf 'path %s\n' "$value"
-        fi
-        return 0
-        ;;
-      1) ;;  # not set in this scope: fall through to the next one
-      *)
-        printf 'error\n'
-        return 0
-        ;;
-    esac
-  done
-  printf 'unset\n'
+git_path_setting() {
+  local value rc=0
+  if [[ "$(git_config_state)" != ok ]]; then
+    printf 'error\n'
+    return 0
+  fi
+  value="$(git_config_outside_repo --type=path --get "$1" 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0)
+      if [[ -z "$value" ]]; then
+        printf 'empty\n'
+      else
+        printf 'path %s\n' "$value"
+      fi
+      ;;
+    1) printf 'unset\n' ;;
+    *) printf 'error\n' ;;
+  esac
+}
+
+# git_path_setting_is SETTING PATH — whether SETTING, as git_path_setting
+# prints it, names PATH: spelled the same, or the same file. A relative one
+# never does: git takes it from each repository, or from where it runs.
+git_path_setting_is() {
+  [[ "$1" == "path $2" || ( "$1" == "path /"* && "${1#path }" -ef "$2" ) ]]
 }
 
 # git_hook_gate_script_armable PATH — whether one agent-tools script meets
@@ -3308,13 +3389,14 @@ git_excludes_file_setting() {
 # fails the render on a file it may not execute), so the observers check -x
 # on their own and warn when an armed deploy could not run. Returns 0 when
 # it is such a file, 1 when it is not (missing, not a regular file, or no
-# owner-execute bit), and 2 when the mode could not be read: stat failed or
-# printed no octal mode (a GNU stat ahead of the system one on macOS takes
-# -f for --file-system). chezmoi reads the mode itself, so 2 says nothing
+# owner-execute bit), and 2 when the mode could not be read: PATH's directory
+# cannot be entered (#767), or stat failed or printed no octal mode (a GNU
+# stat ahead of the system one on macOS takes -f for --file-system). chezmoi reads the mode itself, so 2 says nothing
 # about the render: the caller must report it as unknown, never as "does
 # not arm" (Codex review on PR #731).
 git_hook_gate_script_armable() {
   local mode
+  if target_unknown "$1"; then return 2; fi
   [[ -f "$1" ]] || return 1
   if [[ "$(uname)" == "Darwin" ]]; then
     mode="$(stat -L -f '%Lp' "$1" 2>/dev/null)" || return 2
