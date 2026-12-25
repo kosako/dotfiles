@@ -79,8 +79,8 @@ check_state "an empty count is unreadable" unreadable agent_tools_missing_state 
 check_state "a null count is unreadable" unreadable agent_tools_missing_state null 0 0
 
 section "unit: whether settings.json turns every hook off (#766)"
-hooks_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-states.XXXXXX")"
-trap 'rm -rf "$hooks_dir"' EXIT
+hooks_dir="$step_dir/hooks" # step_dir is removed at the end
+mkdir "$hooks_dir"
 # hooks_switch TEXT — claude_hooks_switch_state of a file holding TEXT.
 hooks_switch() {
   printf '%s\n' "$1" > "$hooks_dir/settings.json"
@@ -122,20 +122,44 @@ hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"comman
 check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
 check_state "the second body, quoted and with more after it" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
 check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
+check_state "a body in the arguments" registered hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "bash", "args": ["-e", "/x/scripts/personal-a-hook"]}]}]}}'
 check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
-check_state "a permission rule naming the body is no registration" none hook_left \
+check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a-hook-local"
+check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
+check_state "so is one in a directory whose name ends the same" none hook_reg "/x/my-scripts/personal-a-hook"
+check_state "a status message naming the body is no registration" none hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
+check_state "nor is a permission rule" none hook_left \
   '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}, "hooks": {}}'
 check_state "no hooks at all" none hook_left '{}'
-check_state "text that is no JSON but names the body" registered hook_left '{"hooks": /x/scripts/personal-a-hook'
+check_state "text that is no JSON but names the body" named hook_left '{"hooks": /x/scripts/personal-a-hook'
 check_state "text that is no JSON and does not" unreadable hook_left '{"hooks": '
 check_state "a value that is no object" unreadable hook_left '[]'
 check_state "an empty file" unreadable hook_left ''
 mkdir "$hooks_dir/no-jq"
 ln -s "$(command -v grep)" "$hooks_dir/no-jq/grep"
-check_state "without jq a body in the text is still found" registered hook_left '{"hooks": "/x/scripts/personal-a-hook"}' "$hooks_dir/no-jq"
+check_state "without jq a permission rule may be all that names it" named hook_left \
+  '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}}' "$hooks_dir/no-jq"
 check_state "without jq a file that names none is not judged" unreadable hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
 check_state "a directory" unreadable hook_registration_state "$hooks_dir" scripts/personal-a-hook
 check_state "no file" unreadable hook_registration_state "$hooks_dir/none.json" scripts/personal-a-hook
+
+section "unit: whether a deployed script can run (#766)"
+# can_run PATH — deployed_executable's answer as a word.
+can_run() { if deployed_executable "$1"; then echo yes; else echo no; fi; }
+printf '#!/bin/sh\n' > "$hooks_dir/body"
+check_state "no execute bit" no can_run "$hooks_dir/body"
+chmod 700 "$hooks_dir/body"
+check_state "readable and executable" yes can_run "$hooks_dir/body"
+ln -s body "$hooks_dir/body-link"
+check_state "a link to it" yes can_run "$hooks_dir/body-link"
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  chmod 100 "$hooks_dir/body"
+  check_state "executable but not readable: the interpreter cannot open it" no can_run "$hooks_dir/body"
+fi
+check_state "a directory" no can_run "$hooks_dir"
+check_state "nothing there" no can_run "$hooks_dir/none"
 
 section "unit: how old a recorded UTC time is (#765)"
 check_state "three days and a bit" ", 3 days ago" utc_time_age 2026-06-19T00:00:00Z 1782090000

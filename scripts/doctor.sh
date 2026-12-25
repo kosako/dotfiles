@@ -75,12 +75,15 @@ profile_capabilities "$profile" | while IFS= read -r capability; do
   item "$capability=$(capability_value "$profile" "$capability")"
 done
 
-# deployed_executable PATH — whether a hook body or runner that another repo
-# deploys is there: a regular file this user can execute (a directory is
-# executable too, #766).
-deployed_executable() {
-  [[ -f "$1" && -x "$1" ]]
-}
+# claude_config_elsewhere — the directory a Claude Code started from this
+# shell reads its user settings from, when CLAUDE_CONFIG_DIR names another one
+# than ~/.claude (docs/local-overrides.md); else empty. What doctor reads in
+# ~/.claude/settings.json then says nothing about that session (#766).
+claude_config_elsewhere=""
+if [[ -n "${CLAUDE_CONFIG_DIR:-}" && "${CLAUDE_CONFIG_DIR%/}" != "$HOME/.claude" \
+  && ! "$CLAUDE_CONFIG_DIR" -ef "$HOME/.claude" ]]; then
+  claude_config_elsewhere="$CLAUDE_CONFIG_DIR"
+fi
 
 # chezmoi_ask ARG... — run `chezmoi ARG...` once (#764). chezmoi_out is its
 # stdout, chezmoi_rc its exit status, or "locked" when it failed because
@@ -2460,7 +2463,9 @@ report_claude_project_allows() {
         "edit $(shell_quote_safe "$file"): remove the allow rules covering those commands (approve them per use instead)"
     done
   done
-  if [[ "$files_flagged" -eq 0 && "$files_unreadable" -eq 0 ]]; then
+  if [[ -n "$claude_config_elsewhere" ]]; then
+    item "Claude project-level allows were judged with the deny / ask of ~/.claude/settings.json; a session started from this shell reads those in $claude_config_elsewhere instead (CLAUDE_CONFIG_DIR), and for it they are not checked"
+  elif [[ "$files_flagged" -eq 0 && "$files_unreadable" -eq 0 ]]; then
     ok "no project-level Claude allow rule covers one of the ${#outward_probe_commands[@]} outward commands tried (samples: installs, ssh and longer forms such as git push origin are not among them; $files_read settings file(s) in this repo, the repos directly under the standard project roots and those one org (client) level down in work and client)"
   elif [[ "$files_flagged" -eq 0 ]]; then
     item "Claude project-level allows partly checked: no outward probe auto-allowed in the $files_read file(s) read, but $files_unreadable could not be read — not a clean result"
@@ -2966,34 +2971,6 @@ elif [[ -n "${OPENCODE_CONFIG:-}" && ! -f "$OPENCODE_CONFIG" ]]; then
   warn "OPENCODE_CONFIG points to a file that does not exist — OpenCode reads no local config"
 fi
 
-section "Claude Code settings in effect (report-only)"
-# Two switches make the ok lines of the sections below untrue without any
-# drift of the managed file (#766): disableAllHooks in it stops every hook
-# (the modify script keeps a top-level key it does not know, #360), and
-# CLAUDE_CONFIG_DIR makes Claude Code read another directory
-# (docs/local-overrides.md). Only that one key is read from the file. The
-# variable is seen only when it is set in the shell doctor runs in. On work,
-# where a person keeps the file, they matter only to the Bridge One hook the
-# capability expects there (#512).
-if module_active_for_profile "$profile" claude-settings \
-  || [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
-  claude_live="$HOME/.claude/settings.json"
-  if [[ -n "${CLAUDE_CONFIG_DIR:-}" && ! "$CLAUDE_CONFIG_DIR" -ef "$HOME/.claude" ]]; then
-    warn "CLAUDE_CONFIG_DIR is $CLAUDE_CONFIG_DIR in this shell: Claude Code started from here reads its settings there, so the deny rules and hooks the sections below report in ~/.claude/settings.json do not bind it (docs/local-overrides.md)"
-  fi
-  case "$(claude_hooks_switch_state "$claude_live")" in
-    on) ok "no disableAllHooks in ~/.claude/settings.json: the hooks registered there are not turned off by it" ;;
-    off)
-      action "disableAllHooks is set in $claude_live, so none of the hooks reported below runs in any Claude Code session" \
-        "edit $(shell_quote_safe "$claude_live") and delete disableAllHooks, keeping the rest of the file"
-      ;;
-    absent) item "no ~/.claude/settings.json yet: no hook is registered there" ;;
-    *) warn "whether $claude_live sets disableAllHooks, which stops every hook, is not checked: the file could not be read as JSON, or the key is neither true nor false" ;;
-  esac
-else
-  item "Claude Code settings.json not managed for this profile (claude-settings module inactive): disableAllHooks and CLAUDE_CONFIG_DIR are not checked"
-fi
-
 # enforceAiSandbox drives the Claude Code native sandbox block in the managed
 # ~/.claude/settings.json (Bash tool fs+network only; see
 # docs/ai-environment-boundary.md). Reported here because AGENTS.md requires a
@@ -3049,25 +3026,27 @@ fi
 # settings module active); after a profile switch the module is unlisted,
 # chezmoiignore drops the source but never prunes the target, so it is
 # removed by hand (#201). Report each such file as an action (it must reach
-# --actions-only), looking for the body paths only (hook_registration_state
-# in lib-policy.sh); never echo its contents. One that is there but not a
-# regular file, or cannot be read as JSON, leaves the registration unchecked:
-# warn that instead of a not-wired ok (Codex review, #201). So does a file
-# that cannot be told to be absent: under a ~/.claude or ~/.codex that cannot
-# be searched, [[ -e ]] is false for a file that is there, so seeing nothing
-# skips the file only when absence_confirmed (lib-policy) confirms it (#439).
+# --actions-only), as hook_registration_state in lib-policy.sh reads it;
+# never echo its contents. One that jq cannot read as JSON but whose text
+# names a body is an action too: made JSON first, then looked at again (Codex
+# review, PR #775). Any other that is there but not a regular file, or cannot
+# be read, leaves the registration unchecked: warn that instead of a
+# not-wired ok (Codex review, #201). So does a file that cannot be told to be
+# absent: under a ~/.claude or ~/.codex that cannot be searched, [[ -e ]] is
+# false for a file that is there, so seeing nothing skips the file only when
+# absence_confirmed (lib-policy) confirms it (#439).
 # Succeeds when at least one file was reported.
 report_lingering_hook() {
-  local capability="$1" label="$2" homes="$3" home agent module live body found=0
-  local bodies="" steps=()
+  local capability="$1" label="$2" homes="$3" home module live body found=0
+  local bodies=""
   shift 3
   for body in "$@"; do
     bodies+="${bodies:+ or }${body#agent-tools/scripts/}"
   done
   for home in $homes; do
     case "$home" in
-      .claude) agent=claude module=claude-settings live="$HOME/.claude/settings.json" ;;
-      .codex) agent=codex module=codex-settings live="$HOME/.codex/hooks.json" ;;
+      .claude) module=claude-settings live="$HOME/.claude/settings.json" ;;
+      .codex) module=codex-settings live="$HOME/.codex/hooks.json" ;;
     esac
     if [[ ! -e "$live" && ! -L "$live" ]]; then
       absence_confirmed "$live" && continue
@@ -3078,6 +3057,12 @@ report_lingering_hook() {
     case "$(hook_registration_state "$live" "$@")" in
       registered) found=1 ;;
       none) continue ;;
+      named)
+        found=1
+        action "$capability=false but whether $live registers the $label is not checked: its text names it, and jq cannot read the file as one JSON object" \
+          "make $(shell_quote_safe "$live") valid JSON (jq empty names the place of a syntax error; NaN and 01 are no JSON either), then run doctor again: it has the step for a registration that is there"
+        continue
+        ;;
       *)
         found=1
         warn "$capability=false but $live is not a regular file or could not be read as JSON, so a lingering $label registration there is unchecked"
@@ -3088,12 +3073,10 @@ report_lingering_hook() {
       action "$capability=false but a $label registration lingers in $live (this profile manages the file) — run chezmoi apply to remove it" \
         "\$ chezmoi apply"
     else
-      steps=("edit $(shell_quote_safe "$live") and delete the hook entries that run $bodies, keeping the rest of the file")
-      # On work a person registers Bridge One in their own file (#512).
-      [[ "$capability" == enableBridgeOneHook ]] \
-        || steps+=("or, when all of it was applied by another profile: \$ rm -i $(shell_quote_safe "$live")   # then re-run herdr integration install $agent if herdr's hook was registered there")
+      # Only the entries: doctor cannot tell a file another profile applied
+      # from one a person writes, so it never says to remove the file.
       action "$capability=false but a $label registration lingers in $live (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand" \
-        "${steps[@]}"
+        "edit $(shell_quote_safe "$live") and delete the hook entries that run $bodies, keeping the rest of the file"
     fi
   done
   [[ "$found" -eq 1 ]]
@@ -3116,7 +3099,7 @@ if [[ "$(capability_value "$profile" enableToolCallRecordHook)" == "true" ]]; th
     if deployed_executable "$record_hook_body"; then
       ok "$record_hook_on (record / fail-open, Claude Code only, not a boundary); body present"
     else
-      warn "$record_hook_on but the body is absent or not an executable file: $record_hook_body (agent-tools sync deploys it) — no tool call is recorded until deployed"
+      warn "$record_hook_on but the body is absent, or not a file this user can read and execute: $record_hook_body (agent-tools sync deploys it) — no tool call is recorded until deployed"
     fi
   else
     warn "enableToolCallRecordHook=true but the claude-settings module is inactive for this profile; no managed settings carry the record hook (dangling capability)"
@@ -3139,7 +3122,7 @@ if [[ "$(capability_value "$profile" enableJaReplyGuardHook)" == "true" ]]; then
     if deployed_executable "$ja_guard_body"; then
       ok "enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop (one rewrite request per turn, fail-open, Claude Code only, not a boundary); body present"
     else
-      warn "enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent or not an executable file: $ja_guard_body (agent-tools sync deploys it) — fail-open no-op until deployed"
+      warn "enableJaReplyGuardHook=true; managed ~/.claude/settings.json registers personal-ja-reply-guard on Stop but the body is absent, or not a file this user can read and execute: $ja_guard_body (agent-tools sync deploys it) — fail-open no-op until deployed"
     fi
     item "a session that should answer in English sets AGENT_TOOLS_JA_GUARD_DISABLE (any non-empty value) to turn the guard off"
   else
@@ -3176,7 +3159,7 @@ if [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
     if deployed_executable "$bridge_launcher"; then
       ok "enableBridgeOneHook=true; managed ~/.claude/settings.json registers Bridge One's PermissionRequest hook (returns a decision only when the Bridge One host answers; otherwise the prompt stays in the terminal; Claude Code only); launcher deployed"
     else
-      warn "enableBridgeOneHook=true; managed ~/.claude/settings.json registers Bridge One's PermissionRequest hook but the launcher is absent or not an executable file: $bridge_launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
+      warn "enableBridgeOneHook=true; managed ~/.claude/settings.json registers Bridge One's PermissionRequest hook but the launcher is absent, or not a file this user can read and execute: $bridge_launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
     fi
     item "a hook added by hand that returns allow / deny on PermissionRequest must not sit next to it (Bridge One's design); dotfiles renders no other decision-capable PermissionRequest hook"
   elif [[ "$environment_kind" == work ]]; then
@@ -3230,7 +3213,7 @@ if [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
     if deployed_executable "$bridge_launcher"; then
       ok "Bridge One's launcher deployed: $bridge_launcher"
     else
-      warn "Bridge One's launcher is absent or not an executable file: $bridge_launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
+      warn "Bridge One's launcher is absent, or not a file this user can read and execute: $bridge_launcher (deploy it from the Bridge One repo) — prompts stay in the terminal until deployed"
     fi
     item "work (#512): decisions may come only from inside this Mac (its terminal dialog and the Bridge One TUI running on it); Bridge One's session-host must refuse decisions from the cloud, and dotfiles neither enforces nor checks that"
     item "a hook added by hand that returns allow / deny on PermissionRequest must not sit next to it (Bridge One's design); dotfiles does not manage this file on work"
@@ -3256,7 +3239,7 @@ if [[ "$(capability_value "$profile" enableInstructionUpdateNoticeHook)" == "tru
     if deployed_executable "$notice_body"; then
       ok "enableInstructionUpdateNoticeHook=true; managed ~/.claude/settings.json registers personal-instruction-update-notice on SessionStart and UserPromptSubmit (one re-read notice per deployed change, exit 0 always, Claude Code only, not a boundary); body present"
     else
-      warn "enableInstructionUpdateNoticeHook=true; managed ~/.claude/settings.json registers personal-instruction-update-notice on SessionStart and UserPromptSubmit but the body is absent or not an executable file: $notice_body (agent-tools sync deploys it) — fail-open no-op until deployed"
+      warn "enableInstructionUpdateNoticeHook=true; managed ~/.claude/settings.json registers personal-instruction-update-notice on SessionStart and UserPromptSubmit but the body is absent, or not a file this user can read and execute: $notice_body (agent-tools sync deploys it) — fail-open no-op until deployed"
     fi
     item "it watches only the deployed ~/.claude/agent-tools/CLAUDE.md; a change to ~/.claude/CLAUDE.md or a project's CLAUDE.md / AGENTS.md is not noticed"
   else
@@ -3442,7 +3425,7 @@ if [[ "$(capability_value "$profile" enableGitHubIsolatedReader)" == "true" ]]; 
     if deployed_executable "$hook_body"; then
       ok "enableGitHubIsolatedReader=true; managed settings.json registers the PreToolUse hook -> safe-gh steering (fail-open, not a boundary); hook body present"
     else
-      warn "enableGitHubIsolatedReader=true; PreToolUse hook registered in managed settings.json but the body is absent or non-executable ($hook_body; agent-tools sync deploys it) — fail-open no-op until deployed"
+      warn "enableGitHubIsolatedReader=true; PreToolUse hook registered in managed settings.json but the body is absent, or not a file this user can read and execute ($hook_body; agent-tools sync deploys it) — fail-open no-op until deployed"
     fi
   else
     warn "enableGitHubIsolatedReader=true but the claude-settings module is inactive for this profile; no managed settings carry the hook registration (dangling capability)"
@@ -3459,7 +3442,7 @@ if [[ "$(capability_value "$profile" enableGitHubIsolatedReader)" == "true" ]]; 
     if deployed_executable "$codex_hook_body"; then
       ok "enableGitHubIsolatedReader=true; managed ~/.codex/hooks.json registers the PreToolUse hook -> safe-gh steering (fail-open, not a boundary); hook body present (Codex: inert until a one-time /hooks trust)"
     else
-      warn "enableGitHubIsolatedReader=true; PreToolUse hook registered in managed ~/.codex/hooks.json but the body is absent or non-executable ($codex_hook_body; agent-tools sync deploys it) — fail-open no-op until deployed (Codex also needs a one-time /hooks trust)"
+      warn "enableGitHubIsolatedReader=true; PreToolUse hook registered in managed ~/.codex/hooks.json but the body is absent, or not a file this user can read and execute ($codex_hook_body; agent-tools sync deploys it) — fail-open no-op until deployed (Codex also needs a one-time /hooks trust)"
     fi
   else
     warn "enableGitHubIsolatedReader=true but the codex-settings module is inactive for this profile; no managed ~/.codex/hooks.json carries the hook registration (dangling capability on the Codex side)"
@@ -3519,7 +3502,7 @@ if [[ "$(capability_value "$profile" enableQualityLoopHooks)" == "true" ]]; then
       if [[ "${#quality_hooks_missing[@]}" -eq 0 ]]; then
         ok "enableQualityLoopHooks=true; $quality_hooks_target registers PostToolUse(Edit|Write) -> fast-edit-check and Stop -> changed-scope-qa (best-effort, not a boundary); both bodies present$quality_hooks_note"
       else
-        warn "enableQualityLoopHooks=true; $quality_hooks_target registers the quality-loop hooks but a body is absent or non-executable: ${quality_hooks_missing[*]} (in $quality_hooks_deploy_dir; agent-tools sync deploys them) — fail-open no-op until deployed$quality_hooks_note"
+        warn "enableQualityLoopHooks=true; $quality_hooks_target registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: ${quality_hooks_missing[*]} (in $quality_hooks_deploy_dir; agent-tools sync deploys them) — fail-open no-op until deployed$quality_hooks_note"
       fi
     else
       warn "enableQualityLoopHooks=true but the $quality_hooks_module module is inactive for this profile; no $quality_hooks_target carries the hook registration (dangling capability)"
@@ -3696,6 +3679,38 @@ if command -v opencode >/dev/null 2>&1; then
   if [[ -n "$opencode_herdr_state" ]]; then
     item "herdr's own view: opencode integration $opencode_herdr_state (~/.config/opencode/plugins/herdr-agent-state.js is placed by herdr integration install opencode and not managed by dotfiles; install it if you run OpenCode in herdr panes)"
   fi
+fi
+
+section "Claude Code settings in effect (report-only)"
+# Two switches make the ok lines of the sections above untrue without any
+# drift of the managed file (#766): disableAllHooks in it stops every hook
+# (the modify script keeps a top-level key it does not know, #360), and
+# CLAUDE_CONFIG_DIR makes Claude Code read another directory. Only that one
+# key is read from the file. The variable is seen only when it is set in the
+# shell doctor runs in. On work, where a person keeps the file, they matter
+# only to the Bridge One hook the capability expects there (#512).
+# It comes after every section that reports a hook registration to remove:
+# while the key is there none of those hooks runs, and deleting it first would
+# start one that is meant to be off (Bridge One's can answer an approval;
+# Codex review, PR #775). The next actions keep this order.
+if module_active_for_profile "$profile" claude-settings \
+  || [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
+  claude_live="$HOME/.claude/settings.json"
+  if [[ -n "$claude_config_elsewhere" ]]; then
+    warn "CLAUDE_CONFIG_DIR is $claude_config_elsewhere in this shell: Claude Code started from here reads its settings there, so the deny rules and hooks the sections above report in ~/.claude/settings.json do not bind it (docs/local-overrides.md)"
+  fi
+  case "$(claude_hooks_switch_state "$claude_live")" in
+    on) ok "no disableAllHooks in ~/.claude/settings.json: the hooks registered there are not turned off by it" ;;
+    off)
+      action "disableAllHooks is set in $claude_live, so no hook registered there runs" \
+        "do every step above that removes a hook registration from the file first: without the key, each hook still registered starts to run" \
+        "then edit $(shell_quote_safe "$claude_live") and delete disableAllHooks, keeping the rest of the file"
+      ;;
+    absent) item "no ~/.claude/settings.json yet: no hook is registered there" ;;
+    *) warn "whether $claude_live sets disableAllHooks, which stops every hook, is not checked: the file could not be read as JSON, or the key is neither true nor false" ;;
+  esac
+else
+  item "Claude Code settings.json not managed for this profile (claude-settings module inactive): disableAllHooks and CLAUDE_CONFIG_DIR are not checked"
 fi
 
 section "herdr config (report-only)"
@@ -4581,7 +4596,7 @@ if module_active_for_profile "$profile" ci-runner-autostart; then
   if deployed_executable "$ci_autostart_runner"; then
     ok "CI runner autostart: runner body $ci_autostart_runner present"
   else
-    warn "CI runner autostart: runner body $ci_autostart_runner missing or not executable (agent-tools sync deploys it); the wrapper does not start without it"
+    warn "CI runner autostart: runner body $ci_autostart_runner missing, or not a file this user can read and execute (agent-tools sync deploys it); the wrapper does not start without it"
   fi
   ci_autostart_config_state="$(claude_settings_dir_state "$HOME/.config/agent-tools")"
   [[ "$ci_autostart_config_state" == open ]] \

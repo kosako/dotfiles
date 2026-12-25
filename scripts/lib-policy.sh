@@ -1144,23 +1144,36 @@ claude_hooks_switch_state() {
   fi
 }
 
+# deployed_executable PATH — whether a script another repo deploys can run: a
+# regular file this user can execute, and read, since the interpreter opens
+# it (mode 0100 starts and fails). A directory is executable too (#766).
+deployed_executable() {
+  [[ -f "$1" && -r "$1" && -x "$1" ]]
+}
+
 # hook_registration_state FILE BODY... — whether FILE, a Claude Code
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
-# BODYs, each the end of a body's path (#766): `registered` when a string
-# under its top-level "hooks" holds one, `none` when none does (a permission
-# rule naming the same path is no registration). A file that is not one
-# strict JSON object, or no jq to read it: `registered` when a BODY stands
-# anywhere in the text, else `unreadable`. So is anything but a regular file,
-# which is never opened (a FIFO would block for good).
+# BODYs, each the end of a body's path (#766):
+#   registered  the command (or an argument) of a hook under its "hooks" names
+#               a BODY as a whole path: another file's longer name is not it,
+#               nor is the path in a permission rule or a status message
+#   none        no hook does
+#   named       the file cannot be read as one strict JSON object, or there is
+#               no jq, and its text holds a BODY: it may register it
+#   unreadable  such a file whose text holds none, or anything but a regular
+#               file, which is never opened (a FIFO would block for good)
 hook_registration_state() {
   local file="$1" state body body_args=()
   shift
   if [[ -f "$file" ]]; then
     if state="$(jq -R -s -r "$strict_json_def"'
         strict_json
-        | if type != "object" then error("no object") else [.hooks | .. | strings] end
-        | . as $strings
-        | if any($ARGS.positional[]; . as $body | any($strings[]; contains($body)))
+        | if type != "object" then error("no object") else . end
+        | [.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[]
+            | objects | (.command, (.args | arrays | .[])) | strings] as $commands
+        | if any($ARGS.positional[];
+              ("(?<![A-Za-z0-9._~+@%-])" + gsub("\\."; "\\.") + "(?![A-Za-z0-9._~+@%/-])") as $path
+              | any($commands[]; test($path)))
           then "registered"
           else "none"
           end' --args "$@" 2>/dev/null < "$file")"; then
@@ -1171,7 +1184,7 @@ hook_registration_state() {
       body_args+=(-e "$body")
     done
     if grep -Fq "${body_args[@]}" "$file" 2>/dev/null; then
-      printf 'registered\n'
+      printf 'named\n'
       return 0
     fi
   fi
