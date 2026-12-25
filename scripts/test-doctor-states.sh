@@ -153,6 +153,12 @@ done
 check_state "a line doctor does not know is not left out" "" changed "s/^${tab}state = running/&\\"$'\n'"${tab}start calendar = noon/"
 check_state "a line without a value is not left out" "" changed "s/^${tab}state = running/${tab}state/"
 check_state "a line of a trigger doctor does not know" "" changed "s/^\\($tab*\\)keepalive = 0/&\\"$'\n'"\\1repeats = daily/"
+check_state "a trigger that does not say what it is" "" changed '/stream = /d'
+check_state "a block closed at another depth" "" changed "s/^$tab$tab}\$/$tab&/"
+check_state "a program that is not a path" "" changed 's/program = \//program = /'
+for line in "PATH => .bin" "OSLogRateLimit => 64" "PATH => .default"; do
+  check_state "a variable with a space in its name ($line)" "" changed "s/^$tab$tab\\($line\\)\$/$tab${tab}new \\1/"
+done
 check_state "a line told twice" "" changed "s/^${tab}state = running/&\\"$'\n'"&/"
 check_state "a line where a block should open" "" changed 's/resource coalition = {/resource coalition = 1/'
 check_state "a block where a line should be" "" changed 's/state = running/state = {/'
@@ -163,6 +169,18 @@ channels="$(printf '\\\n\t%s' "event channels = {" "${tab}\"com.apple.launchd.ca
 check_state "the channel of a calendar time is known" read known "s/^${tab}state = running/&$channels/"
 check_state "another channel is not" "" changed "s/^${tab}state = running/&${channels/calendarinterval/other}/"
 check_state "nor another line in one" "" changed "s/^${tab}state = running/&${channels/watching/hour}/"
+# The rules for a line hold in the blocks that are not compared too: closed
+# where it opened, told once, no control character.
+for line in "port = 0x1" "active = 0" "watching = 1"; do
+  check_state "a line of a channel told twice ($line)" "" changed "s/^${tab}state = running/&${channels/$line/$line\\$'\n'${tab}${tab}${tab}$line}/"
+done
+check_state "a channel that does not close" "" changed "s/^${tab}state = running/&${channels/\\$'\n'$tab$tab\}/}/"
+for line in "PATH => .default" "OSLogRateLimit => 64" "ID = 1" "name = local.x" "keepalive = 0"; do
+  check_state "a line of any block told twice ($line)" "" changed "s/^$tab$tab*$line\$/&\\"$'\n'"&/"
+  check_state "a control character in any block ($line)" "" changed "s/^$tab$tab*$line\$/&$tab/"
+  check_state "a line of any block with another indent ($line)" "" changed "s/^$tab$tab*$line\$/$tab&/"
+done
+check_state "a control character in a line that is not compared" "" changed "s/^${tab}state = running/&$tab/"
 check_state "a block not read must close too" "" changed "/^${tab}default/,/^${tab}}/ { /^${tab}}/d; }"
 for line in "exec x" "PATH => .bin" "PATH => .default" '.*"Hour" => 12' "ID = 1"; do
   check_state "an empty line in a block is a line break in a value ($line)" "" changed "s/^${tab}${tab}$line\$/&\\"$'\n'"/"
