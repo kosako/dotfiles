@@ -225,6 +225,14 @@ rm -f "$fixture/bin/find"
 mv "$fixture/bin/real-find" "$fixture/bin/find"
 : > "$fixture/installs"
 ok "a path find lists that bash cannot check leaves the Go inventory unknown; nothing is installed"
+# INVENTORY_RUNNER is doctor's own (#767): one from the environment (`true`
+# would make every brew entry read as absent) is never run.
+INVENTORY_RUNNER=true expect_ok "installer --apply with INVENTORY_RUNNER in the environment" "$installer" --apply
+if ! grep -Fq 'already installed: fixture-formula' <<< "$output" || [[ -s "$fixture/installs" ]]; then
+  printf '%s\n' "$output" >&2
+  fail "INVENTORY_RUNNER from the environment must not replace the inventory probes"
+  exit 1
+fi
 cp "$fixture/gobin/fixture-go" "$fixture/gopath/bin/fixture-go"
 INVENTORY_TEST_GO_STATE=gopath expect_ok "installer --apply with fixture-go in GOPATH/bin" "$installer" --apply
 if ! grep -Fq 'already installed: fixture-go' <<< "$output" || [[ -s "$fixture/installs" ]]; then

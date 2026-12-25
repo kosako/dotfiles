@@ -584,15 +584,15 @@ section "observer read form (doctor / preflight)"
 #    `git config --get` that names a scope skips the includes by default, so
 #    a correctly wired machine then misreports as unwired (found in the #196
 #    live smoke: wiring worked, the observers said "not set"). The read is
-#    git_config_outside_repo's (#767): pinned here are that both observers
-#    use it, that it follows an include, and that no read of their own is
-#    left.
+#    git_config_outside_repo's (#767), through git_path_setting: pinned here
+#    are that both observers use it, that it follows an include, and that no
+#    read of their own is left.
 for observer in doctor preflight; do
-  if grep -Fq 'git_config_outside_repo --get core.hooksPath' "$SCRIPT_DIR/$observer.sh" \
-    && ! grep -Eq '^[^#]*\$\(git config [^)]*core\.hooksPath' "$SCRIPT_DIR/$observer.sh"; then
-    ok "test passed: $observer reads core.hooksPath through git_config_outside_repo"
+  if grep -Fq 'git_path_setting core.hooksPath' "$SCRIPT_DIR/$observer.sh" \
+    && ! grep -Eq '^[^#]*\$\(git(_config_outside_repo| config) [^)]*core\.hooksPath' "$SCRIPT_DIR/$observer.sh"; then
+    ok "test passed: $observer reads core.hooksPath through git_path_setting"
   else
-    fail "test failed: $observer must read core.hooksPath through git_config_outside_repo (another read misses the include and misreports a wired machine as unwired)"
+    fail "test failed: $observer must read core.hooksPath through git_path_setting (another read misses the include and misreports a wired machine as unwired)"
     status=1
   fi
 done

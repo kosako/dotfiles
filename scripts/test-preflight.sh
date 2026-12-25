@@ -709,12 +709,37 @@ printf '[core\n' > "$pf_cv_home/.gitconfig"
 pf_rc=0
 pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
 if [[ "$pf_rc" -eq 0 ]] \
-  && grep -Fxq "[warn] git cannot read its global or system configuration, so whether global user.name, user.email and core.hooksPath are set is not checked — git -C / config --list > /dev/null names the file" <<< "$pf_out" \
+  && grep -Fxq "[warn] git cannot read its global or system configuration, so whether global user.name, user.email and core.hooksPath are set is not checked — env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --list > /dev/null names the file" <<< "$pf_out" \
   && ! grep -Eq "global user\.(name|email) (is|not) set|bad config" <<< "$pf_out"; then
   pass "values: a configuration git cannot read is not checked, never not set"
 else
   printf '%s\n' "$pf_out" >&2
   miss "values: a configuration git cannot read must be reported as not checked"
+fi
+#     A file git may not read, which git skips without a word: nothing is
+#     "not set" either. A core.hooksPath without a value is not "not set".
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  chmod 000 "$pf_cv_home/.gitconfig"
+  pf_rc=0
+  pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+    "[warn] git may not read $pf_cv_home/.gitconfig and goes on without it, with no message, so whether global user.name, user.email and core.hooksPath are set is not checked" \
+    "[warn] whether core.excludesFile is set is not checked: git cannot read it, or its global or system configuration — fix that before apply (see docs/git-ignore.md)" \
+    ! "global user.name not set" "global user.name is set" "global user.email not set" "global user.email is set" "global core.hooksPath already" "global core.hooksPath is set"; then
+    pass "values: a configuration file git may not read is not checked, never not set"
+  else
+    miss "values: a configuration file git may not read must be reported as not checked"
+  fi
+  chmod 600 "$pf_cv_home/.gitconfig"
+fi
+printf '[core]\n\thooksPath\n' > "$pf_cv_home/.gitconfig"
+pf_rc=0
+pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+  "[warn] whether global core.hooksPath is set is not checked: git cannot read its value (none, or a ~user that is not there)"; then
+  pass "values: a core.hooksPath without a value is not checked"
+else
+  miss "values: a core.hooksPath without a value must be reported as not checked"
 fi
 
 # 6. The only non-zero path: a failing policy validation aborts (a broken
@@ -787,10 +812,21 @@ else
   pf_cp_case "Node 24 without corepack -> warn" v24.22.1 "[warn] corepack: not found" ! "corepack: not on PATH"
   pf_cp_case "unreadable node version without corepack -> warn" not-a-version \
     "[warn] corepack: not found" ! "corepack: not on PATH"
+  #   A shim that does not run (#767) is never an ok: an item where the Node
+  #   ships without corepack, else a warn.
+  printf '#!/bin/sh\nexit 1\n' > "$pf_cp_bin/corepack"
+  chmod +x "$pf_cp_bin/corepack"
+  pf_cp_case "Node 26 with a corepack shim that does not run -> item" v26.13.0 \
+    "[info] - corepack: on PATH but not runnable: Node 26 ships without it (since Node 25)" ! "[ok] corepack"
+  pf_cp_case "Node 24 with a corepack shim that does not run -> warn" v24.22.1 \
+    "[warn] corepack: on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack"
   pf_cp_root="$fixture_home/corepack-enable-repo"
   copy_repo_fixture "$pf_cp_root"
   set_capability_all "$pf_cp_root" corepackMode enable
   pf_cp_preflight="$pf_cp_root/scripts/preflight.sh"
+  pf_cp_case "corepackMode=enable + Node 26 with a corepack shim that does not run -> warn" v26.13.0 \
+    "[warn] corepack: on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack"
+  rm -f "$pf_cp_bin/corepack"
   pf_cp_case "corepackMode=enable + Node 26 without corepack -> warn with the install hint" v26.13.0 \
     "[warn] corepack: not found, and corepackMode=enable needs it: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \
     ! "corepack: not on PATH"

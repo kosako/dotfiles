@@ -1296,7 +1296,7 @@ fi
 cp "$DOTFILES_ROOT/private_dot_config/git/ignore" "$gi_managed"
 mkdir -p "$gi_home/elsewhere"
 : > "$gi_other"
-gi_redirect="[warn] global gitignore: git reads $gi_other, not the managed $gi_managed (core.excludesFile in the global or system config, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
+gi_redirect="[warn] global gitignore: git reads another file, not the managed $gi_managed (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
 printf '[core]\n\texcludesFile = %s\n' "$gi_other" > "$gi_home/.gitconfig"
 gi_check personal "$gi_redirect" "redirected by core.excludesFile (global) -> warn"
 # GI-3b) the same key in the SYSTEM scope only: git honours it, so a
@@ -1317,42 +1317,82 @@ printf '[alias]\n\tst = status\n' > "$gi_home/.gitconfig"
 printf '[core]\n\texcludesFile = %s\n\thooksPath = /elsewhere/hooks\n[user]\n\tuseConfigOnly = true\n[transfer]\n\tcredentialsInUrl = die\n' "$gi_other" > "$gi_home/.config/git/config"
 doctor_expect "keys set only in ~/.config/git/config, next to a ~/.gitconfig, are the ones git reads" gi_doctor personal -- \
   "$gi_redirect" "[ok] user.useConfigOnly=true" "[ok] transfer.credentialsInUrl=die" \
-  "[warn] global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path"
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path"
 # GI-3c3) A syntax error in one of the two files fails every question git is
 #         asked, also about a key the other file sets (#767): one action, and
 #         each answer it takes away is "not checked", never "not set" (personal,
 #         gates on) or "not wired" (work, gates off).
 printf '[user]\n\tuseConfigOnly = true\n' > "$gi_home/.gitconfig"
 printf '[core\n' > "$gi_home/.config/git/config"
-gi_unread="[warn] git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail, and user.useConfigOnly, transfer.credentialsInUrl, the credential helper and core.hooksPath are not checked"
-gi_unread_step="        \$ git -C / config --list > /dev/null   # names the file, and the line when it is a syntax error"
+gi_unread="[warn] git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail, and user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
+gi_unread_step="        \$ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --list > /dev/null   # names the file, and the line when it is a syntax error"
+gi_ok="[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo"
+#         The deploy that is not there does not say "the wiring is also
+#         incomplete" beside a wiring that was not looked at.
+gi_deploy_unknown="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $gi_home/.claude/agent-tools/scripts, and whether the hooks are wired is not checked (see above): commits may run the gates, pass without them or be blocked"
 mkdir -p "$gi_home/.config/git-hook-gates"
 doctor_expect "a configuration git cannot read is not checked, with the gates on" gi_doctor personal -- \
   "$gi_unread" "$gi_unread_step" \
   "[warn] global core.hooksPath not checked: git cannot read its configuration (see the Git action)" \
-  ! "user.useConfigOnly is not true" "user.useConfigOnly=true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "global core.hooksPath points"
+  "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git cannot read its configuration (see the Git action)" \
+  "$gi_deploy_unknown" \
+  ! "user.useConfigOnly is not true" "user.useConfigOnly=true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "global core.hooksPath is empty" "the wiring is also incomplete" "$gi_ok"
 doctor_expect "a configuration git cannot read is not checked, with the gates off" gi_doctor work -- \
   "$gi_unread" "$gi_unread_step" \
-  "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read its configuration (see the Git action), or $gi_home/.config/git-hook-gates/hooks cannot be entered" \
+  "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read its configuration (see the Git action)" \
   ! "git hook gates not wired"
 rm -f "$gi_home/.gitconfig" "$gi_home/.config/git/config"
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  # A file git may not read: git goes on without it, with no message and exit
+  # 0, so none of what it could set is "not set" (#767; the ways a file is
+  # shut are test-doctor-states.sh's).
+  printf '[user]\n\tuseConfigOnly = true\n[core]\n\thooksPath = %s\n' "$gi_home/.config/git-hook-gates/hooks" > "$gi_home/.gitconfig"
+  chmod 000 "$gi_home/.gitconfig"
+  gi_shut="[warn] git may not read $gi_home/.gitconfig and goes on without it, with no message: what it sets is not in effect, and user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
+  gi_shut_step="        \$ ls -ld $(shell_quote_safe "$gi_home/.gitconfig")   # give this user read permission on it, and search permission on the directories above it"
+  gi_shut_why="git may not read one of its configuration files (see the Git action)"
+  doctor_expect "a ~/.gitconfig git may not read is not checked, with the gates on" gi_doctor personal -- \
+    "$gi_shut" "$gi_shut_step" "[warn] global core.hooksPath not checked: $gi_shut_why" \
+    "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: $gi_shut_why" "$gi_deploy_unknown" \
+    ! "user.useConfigOnly is not true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "the wiring is also incomplete" "$gi_ok"
+  doctor_expect "a ~/.gitconfig git may not read is not checked, with the gates off" gi_doctor work -- \
+    "$gi_shut" "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: $gi_shut_why" ! "git hook gates not wired"
+  rm -f "$gi_home/.gitconfig"
   mkdir "$gi_home/.config/git-hook-gates/hooks"
   chmod 000 "$gi_home/.config/git-hook-gates/hooks"
   doctor_expect "a shim directory that cannot be entered is not checked, with the gates off" gi_doctor work -- \
-    "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read its configuration (see the Git action), or $gi_home/.config/git-hook-gates/hooks cannot be entered" \
+    "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: whether $gi_home/.config/git-hook-gates/hooks holds a shim cannot be told" \
     ! "git hook gates not wired" "git cannot read its global"
   chmod 700 "$gi_home/.config/git-hook-gates/hooks"
 fi
 rm -rf "$gi_home/.config/git-hook-gates"
+# GI-3c4) core.hooksPath set to "" runs no hook of any repository, and with
+#         no value git stops at the first hook: neither is "not set" (#767).
+printf '[core]\n\thooksPath =\n' > "$gi_home/.gitconfig"
+doctor_expect "an empty core.hooksPath is not an unset one" gi_doctor personal -- \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path" \
+  ! "global core.hooksPath is not set"
+printf '[core]\n\thooksPath\n' > "$gi_home/.gitconfig"
+gi_novalue="git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook"
+doctor_expect "a core.hooksPath without a value is not checked, with the gates on" gi_doctor personal -- \
+  "[warn] global core.hooksPath not checked: $gi_novalue" "$gi_deploy_unknown" \
+  ! "global core.hooksPath is not set" "the wiring is also incomplete"
+doctor_expect "a core.hooksPath without a value is not checked, with the gates off" gi_doctor work -- \
+  "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read core.hooksPath (no value, or a ~user that is not there)" \
+  ! "git hook gates not wired"
+# GI-3c5) A URL set as core.excludesFile by mistake is not shown: it can
+#         carry a credential (Codex review on PR #776).
+gi_url_canary="gi-url-canary-7f3a"
+printf '[core]\n\texcludesFile = https://user:%s@example.invalid/x\n' "$gi_url_canary" > "$gi_home/.gitconfig"
+doctor_expect "a URL in core.excludesFile is not shown" gi_doctor personal -- "$gi_redirect" ! "$gi_url_canary"
+rm -f "$gi_home/.gitconfig"
 # GI-3d) XDG_CONFIG_HOME moves git's default location away from ~/.config.
-gi_check personal "[warn] global gitignore: git reads $gi_home/xdg/git/ignore, not the managed $gi_managed (core.excludesFile in the global or system config, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect" "redirected by XDG_CONFIG_HOME -> warn" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$gi_home/xdg"
+gi_check personal "[warn] global gitignore: git reads another file, not the managed $gi_managed (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect" "redirected by XDG_CONFIG_HOME -> warn" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$gi_home/xdg"
 # GI-3d2) ... but XDG_CONFIG_HOME naming ~/.config itself is the managed file,
 #         however it is spelled: with repeated trailing slashes, or through a
 #         symlink to ~/.config (-ef) — no false redirect warn (#309). doctor
 #         compares only while the file exists, where -ef already matches the
 #         slashed spelling, so the stripping is pinned on the helper itself.
-gi_ok="[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo"
 if [[ "$(XDG_CONFIG_HOME="$gi_home/.config//" git_default_excludes_file)" == "$gi_managed" ]]; then
   ok "test passed: global gitignore XDG_CONFIG_HOME=~/.config// resolves to the managed path (every trailing slash stripped)"
 else
@@ -1370,7 +1410,7 @@ gi_check personal "[warn] global gitignore: core.excludesFile is explicitly empt
 # GI-3f) a value-less key makes git refuse the config (fatal: missing
 #        value): unknown, reported as such rather than as ok.
 printf '[core]\n\texcludesFile\n' > "$gi_home/.gitconfig"
-gi_check personal "[warn] global gitignore: git cannot read its global/system config (core.excludesFile lookup failed), so whether the managed $gi_managed is in effect is unknown — fix the config error first (git config --global --list / git config --system --list)" "unreadable global config -> unknown warn"
+gi_check personal "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git cannot read core.excludesFile (no value, or a ~user that is not there)" "core.excludesFile without a value -> not checked"
 rm -f "$gi_home/.gitconfig"
 # GI-4) present, read by git, but a managed pattern line is gone -> drift action.
 grep -Fxv -- ".agent-packets/" "$DOTFILES_ROOT/private_dot_config/git/ignore" > "$gi_managed"
@@ -6477,7 +6517,7 @@ printf '#!/bin/sh\n' > "$hl_dir/hooks/commit-msg"
 printf '[core]\n\thooksPath = ~/.config/git-hook-gates/hooks\n' > "$hl_dir/hooks.gitconfig"
 printf '[include]\n\tpath = ~/.config/git-hook-gates/hooks.gitconfig\n' > "$hl_home/.gitconfig"
 hl_rm_step="\$ rm -i $(printf '%q' "$hl_dir/hooks.gitconfig") $(printf '%q' "$hl_dir/hooks/pre-commit") $(printf '%q' "$hl_dir/hooks/commit-msg")"
-hl_verify_step="\$ git -C / config --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
+hl_verify_step="\$ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
 if hl_out="$(hl_run work)"; then
   if grep -Fxq "$hl_foreign_msg" <<< "$hl_out" && ! grep -Fq "$hl_apply_msg" <<< "$hl_out" \
     && grep -Fxq -- "        $hl_rm_step" <<< "$hl_out" && grep -Fxq -- "        $hl_verify_step" <<< "$hl_out"; then
@@ -6963,7 +7003,7 @@ hg_canary="canary-hookspath-5c2a"
 printf '[core]\n\thooksPath = /elsewhere/%s/hooks\n' "$hg_canary" > "$hg_home/.gitconfig"
 hg_expect "a directory shim, a non-executable shim and a foreign hooksPath -> each named" -- \
   "[warn] shim missing, not a regular file, or not executable: post-merge pre-push in $hg_shims" \
-  "[warn] global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path" \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path" \
   "$hg_complete" \
   ! "shims present, executable and managed" "$hg_canary" "shim overwritten"
 # HG-3d) complete is the arming probe's condition, the owner-execute bit
@@ -7045,6 +7085,12 @@ else
     "$(hg_unrunnable_unwired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
     ! "$hg_complete" "$hg_both_incomplete" "after agent-tools has deployed the dispatcher"
   hg_fix_first_ok "not wired + an unreadable dispatcher (0100)"
+  #        Whether the hooks are wired not looked at (#767): neither line
+  #        may take one of the two for granted.
+  printf '[core\n' > "$hg_home/.gitconfig"
+  hg_listed=1 hg_expect "a configuration git cannot read + an unreadable dispatcher (0100) -> neither wired nor not wired" -- \
+    "[warn] agent-tools deploy not readable and executable by the current user: personal-git-hook-dispatcher in $hg_deploy — every git commit fails closed if the hooks are wired (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)" \
+    ! "$hg_complete" "$hg_both_incomplete" "$(hg_unrunnable_wired personal-git-hook-dispatcher)" "$(hg_unrunnable_unwired personal-git-hook-dispatcher)"
 fi
 if hg_other="$(other_owner_exec_file)"; then
   hg_fix_lines personal-ai-trailer-gate
@@ -9428,11 +9474,13 @@ fi
 # listing without --json=false print the JSON listing instead of the source
 # lines; FAKE_NPM_LIST_EXTRA adds one line to the listing;
 # FAKE_NPM_LIST_JSON replaces the whole JSON listing. FAKE_NPM_FAIL makes the
-# one call whose arguments it spells (e.g. `config get before`) exit 1 with
-# no output, as a failing read.
+# one call whose arguments it spells (e.g. `config get before`; without the
+# options npm_quiet ends every call with) exit 1 with no output, as a failing
+# read.
 cat > "$npm_fakebin/npm" <<'SH'
 #!/bin/sh
-if [ -n "${FAKE_NPM_FAIL:-}" ] && [ "$*" = "$FAKE_NPM_FAIL" ]; then
+asked="$*"
+if [ -n "${FAKE_NPM_FAIL:-}" ] && [ "${asked%% --logs-max=*}" = "$FAKE_NPM_FAIL" ]; then
   exit 1
 fi
 age="${FAKE_NPM_MIN_RELEASE_AGE:-null}"
@@ -9720,40 +9768,56 @@ if [[ -n "$(PATH="$cp_path"; hash -r; command -v corepack || true)" ]]; then
 else
   cp_node v26.13.0
   doctor_expect "corepackMode=report + Node 26 without corepack -> ok with the install hint, no warn" \
-    cp_doctor "$SCRIPT_DIR" -- "$cp_report_ok" ! "[warn] corepack not" "[warn] corepack on"
+    cp_doctor "$SCRIPT_DIR" -- "$cp_report_ok" ! "corepack not found" "corepack on PATH"
   cp_node v24.22.1
   doctor_expect "corepackMode=report + Node 24 without corepack -> warn" \
-    cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not on PATH" ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
-  #   A shim that finds no corepack in the active Node (#767) reads as none:
-  #   the same answers by Node version, never an ok with an empty version.
+    cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not found" ! "corepack not on PATH"
+  #   A shim that finds no corepack in the active Node (#767) ran nothing:
+  #   never an ok. Under Node 25 on and report mode there is nothing to fix,
+  #   so it is an item, else a warn.
   printf '#!/bin/sh\necho "corepack is not provided by the active node" >&2\nexit 1\n' > "$cp_bin/corepack"
   chmod +x "$cp_bin/corepack"
   doctor_expect "corepackMode=report + Node 24 with a corepack shim that does not run -> warn" \
     cp_doctor "$SCRIPT_DIR" -- "[warn] corepack on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
   cp_node v26.13.0
-  doctor_expect "corepackMode=report + Node 26 with a corepack shim that does not run -> ok with the install hint" \
+  doctor_expect "corepackMode=report + Node 26 with a corepack shim that does not run -> item with the install hint" \
     cp_doctor "$SCRIPT_DIR" -- \
-    "[ok] corepack on PATH but not runnable (shim without a runtime?): Node 26 ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it" \
-    ! "[ok] corepack: "
+    "[info] - corepack on PATH but not runnable: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it" \
+    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+  set_capability_all "$cp_root" corepackMode enable
+  doctor_expect "corepackMode=enable + Node 26 with a corepack shim that does not run -> warn with the install hint" \
+    cp_doctor "$cp_root/scripts" -- \
+    "[warn] corepackMode=enable but corepack on PATH is not runnable (shim without a runtime?); install it for the active Node with 'npm i -g corepack', then run 'corepack enable' manually" \
+    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
   rm -f "$cp_bin/corepack"
   cp_node not-a-version
   doctor_expect "corepackMode=report + unreadable node version without corepack -> warn" \
-    cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not on PATH" ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+    cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not found" ! "corepack not on PATH"
   cp_node v26.13.0
-  set_capability_all "$cp_root" corepackMode enable
   doctor_expect "corepackMode=enable + Node 26 without corepack -> warn with the install hint" \
     cp_doctor "$cp_root/scripts" -- \
-    "[warn] corepackMode=enable but corepack not on PATH: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \
+    "[warn] corepackMode=enable but corepack not found: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \
     ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
 fi
+# COREPACK-B) The same PATH without git (#767): what is git's to answer is
+# not checked, never "not set" (personal, gates on) or "not wired" (work).
+rm -f "$cp_bin/git" "$cp_sysbin/git"
+for cp_profile in personal work; do
+  cp_want="[warn] global core.hooksPath not checked: git is not on PATH"
+  [[ "$cp_profile" == personal ]] || cp_want="[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git is not on PATH"
+  doctor_expect "no git on PATH, $cp_profile: core.hooksPath is not checked" \
+    env -i PATH="$cp_path" HOME="$cp_bin" "$SCRIPT_DIR/doctor.sh" "$cp_profile" -- "$cp_want" \
+    ! "global core.hooksPath is not set" "the wiring is also incomplete" "git hook gates not wired"
+done
 rm -rf "$cp_bin" "$cp_sysbin"
 
 # SC) What doctor asks brew and npm (#767), with a fake of each. A brew that
 #     hangs in one of its three lists is ended at the deadline (3 seconds in
 #     this copy) with nothing left behind: that list is INCOMPLETE, the other
-#     two are still used. Every npm call gets the settings that keep npm from
-#     writing a log, from deleting the logs it finds, and from asking the
-#     registry for a newer npm.
+#     two are still used. The name it printed before it hung is not called
+#     undeclared, and the child it waits for ends with it. Every npm call gets
+#     the options that keep npm from writing a log, from deleting the logs it
+#     finds, and from asking the registry for a newer npm.
 sc_root="$fixture_home/.dotfiles-sc"
 sc_bin="$fixture_home/sc-bin"
 copy_repo_fixture "$sc_root"
@@ -9767,13 +9831,16 @@ cat "$sc_bin/doctor.tmp" > "$sc_root/scripts/doctor.sh"
 cat > "$sc_bin/brew" <<SH
 #!/bin/sh
 case "\$*" in
-  leaves) echo \$\$ > $(shell_single_quote "$sc_bin/brew.pid"); sleep 45 ;;
+  leaves) echo sc-partial-leaf; sleep 45 & echo "\$\$ \$!" > $(shell_single_quote "$sc_bin/brew.pid"); wait ;;
   "list --formula -1") echo age ;;
 esac
 SH
 cat > "$sc_bin/npm" <<SH
 #!/bin/sh
-echo "max=\$npm_config_logs_max dir=\$npm_config_logs_dir notifier=\$npm_config_update_notifier" >> $(shell_single_quote "$sc_bin/npm.env")
+case " \$* " in
+  *" --logs-max=0 --logs-dir=/dev/null --update-notifier=false ") echo quiet ;;
+  *) echo "\$*" ;;
+esac >> $(shell_single_quote "$sc_bin/npm.calls")
 [ "\$1" != --version ] || echo 11.20.0
 SH
 chmod +x "$sc_bin/brew" "$sc_bin/npm"
@@ -9781,18 +9848,19 @@ doctor_expect "a brew that hangs is ended at the deadline and its list is INCOMP
   env PATH="$sc_bin:$PATH" HOME="$fixture_home" "$sc_root/scripts/doctor.sh" personal -- \
   "[warn] catalog inventory INCOMPLETE: brew_leaves probe failed; absence and sprawl checks skipped for this source" \
   "[ok] installed: age (brew_formula)" \
-  ! "INCOMPLETE: brew_formula" "INCOMPLETE: brew_cask"
-if [[ -s "$sc_bin/brew.pid" ]] && ! kill -0 "$(cat "$sc_bin/brew.pid")" 2>/dev/null; then
-  ok "test passed: the brew ended at the deadline is gone"
+  ! "INCOMPLETE: brew_formula" "INCOMPLETE: brew_cask" "sc-partial-leaf"
+read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
+if [[ -n "${sc_child:-}" ]] && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
+  ok "test passed: the brew ended at the deadline is gone, with the child it waited for"
 else
-  fail "test failed: the brew ended at the deadline is still running, or never ran"
+  fail "test failed: the brew ended at the deadline or its child is still running, or never ran"
   status=1
 fi
-if [[ "$(LC_ALL=C sort -u "$sc_bin/npm.env" 2>/dev/null)" == "max=0 dir=/dev/null notifier=false" ]]; then
+if [[ "$(LC_ALL=C sort -u "$sc_bin/npm.calls" 2>/dev/null)" == quiet ]]; then
   ok "test passed: every npm call runs without logs, log cleaning or the update check"
 else
-  LC_ALL=C sort -u "$sc_bin/npm.env" >&2 || true
-  fail "test failed: an npm call without the settings that keep it from touching ~/.npm/_logs"
+  LC_ALL=C sort -u "$sc_bin/npm.calls" >&2 || true
+  fail "test failed: an npm call without the options that keep it from touching ~/.npm/_logs"
   status=1
 fi
 rm -rf "$sc_root" "$sc_bin"
@@ -9896,10 +9964,25 @@ if [[ "$(id -u)" != "0" ]]; then
   mkdir -p "$dr_home/.config/herdr"
   chmod 000 "$dr_home/.config/herdr"
   doctor_expect "a directory that cannot be entered leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
-    "[warn] whether $dr_home/.config/herdr/config.toml exists cannot be told (a parent directory could not be entered), so it is not checked for the managed-by header" \
+    "[warn] whether $dr_home/.config/herdr/config.toml exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header" \
     ! "no managed-path orphans" "could not read $dr_home/.npmrc"
   chmod 700 "$dr_home/.config/herdr"
   rmdir "$dr_home/.config/herdr"
+  # A link into a directory that cannot be entered (Codex review on PR #776).
+  mkdir "$dr_home/shut"
+  mv "$dr_home/.npmrc" "$dr_home/shut/npmrc"
+  ln -s shut/npmrc "$dr_home/.npmrc"
+  chmod 000 "$dr_home/shut"
+  doctor_expect "a ~/.npmrc linked into a directory that cannot be entered is not checked" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal -- \
+    "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked" \
+    ! "npmrc names no" "npmrc lacks"
+  doctor_expect "a ~/.npmrc linked into a directory that cannot be entered leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] whether $dr_home/.npmrc exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header" \
+    ! "no managed-path orphans"
+  chmod 700 "$dr_home/shut"
+  rm -f "$dr_home/.npmrc"
+  mv "$dr_home/shut/npmrc" "$dr_home/.npmrc"
+  rmdir "$dr_home/shut"
 fi
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the
@@ -10163,7 +10246,7 @@ rm -rf "$as_home" "$as_fakebin" "$as_nocz"
 #     tool's output (agent-tools status.sh, herdr, npm, git, chezmoi,
 #     corepack, go, brew, as doctor and its catalog drift read them) and
 #     names others can shape (a repo directory, OpenCode plugin files, the
-#     backup marker, a Codex project key, core.excludesFile, a go binary) —
+#     backup marker, a Codex project key, a go binary) —
 #     and expects each shown with `?` in its place and not one raw byte of
 #     them anywhere in the report. The usage reader's reason and the Codex
 #     rules file names are pinned in their own sections (UR-3b, AIP-5).
@@ -10319,7 +10402,6 @@ case "\$2" in
 esac
 SH
 chmod +x "$ds_bin/herdr" "$ds_bin/opencode" "$ds_bin/npm" "$ds_bin/git" "$ds_bin/chezmoi" "$ds_bin/corepack" "$ds_bin/brew" "$ds_bin/go"
-printf '[core]\n\texcludesFile = /ex%scl%sudes\n' "$ds_esc" "$ds_rlo" > "$ds_home/.gitconfig"
 mkdir -p "$ds_home/.config/git"
 : > "$ds_home/.config/git/ignore"
 # names others can shape: a repo directory, plugin files, the marker, a
@@ -10355,7 +10437,6 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
     "[ok] git: git version 2?[2J" \
     "[ok] chezmoi: chezmoi version v2?x" \
     "[ok] corepack: 0.3?1" \
-    "[warn] global gitignore: git reads /ex?cl?udes, not the managed" \
     "[warn] go install target is $ds_home/g?o/bin, not ~/go/bin" \
     "[info] - go bin: $ds_home/g?o/bin" \
     "[warn] undeclared: b?[31min (go binary not in catalog)" \

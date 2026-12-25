@@ -188,12 +188,12 @@ done < <(grep -E '^[a-z-]+=' "$NPMRC_TEMPLATE")
 # neither whether npm's own stderr is kept out of the report nor an argument
 # added to the call (e.g. `--location=global`, which lists one source only).
 # The whole command substitution is pinned here, on a line that is not a
-# comment.
-if awk -v call='"$(npm config list --json 2>/dev/null)"' \
+# comment; npm_quiet adds its three options to every call (#767).
+if awk -v call='"$(npm_quiet config list --json 2>/dev/null)"' \
   '$0 !~ /^[[:space:]]*#/ && index($0, call) { found = 1 } END { exit !found }' "$SCRIPT_DIR/doctor.sh"; then
   ok "test passed: doctor reads npm config list --json with no other argument and npm's stderr discarded"
 else
-  fail "test failed: doctor.sh must read \"\$(npm config list --json 2>/dev/null)\""
+  fail "test failed: doctor.sh must read \"\$(npm_quiet config list --json 2>/dev/null)\""
   status=1
 fi
 

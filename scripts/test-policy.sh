@@ -1986,7 +1986,7 @@ EOF
 #!/bin/sh
 case "$*" in
   "ls -g"*) cat "$DRIFT_DIR/npm.json" 2>/dev/null ;;
-  "root -g") echo "$DRIFT_DIR/npm-global" ;;
+  "root -g"*) echo "$DRIFT_DIR/npm-global" ;;
 esac
 exit 0
 EOF

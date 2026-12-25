@@ -13,7 +13,7 @@ VS Code は未使用のため管理しない(#16。将来採用する場合の�
   例外は検査に要る次の項目だけにする(ほかの `~/.zprofile.local`・`~/.ssh/config.local`・
   `~/.config/dotfiles/*.local`・`~/.config/agent-tools/checks.local.json` などは存在だけを見る)。
   例外でも、出すのは判定と file の path、照合に使った名前(doctor が持つ key や probe、配置中の plugin)、数(rule の行や
-  登録の数、root の数)だけで、読んだ値は表示しない(唯一、下の Git identity の項にある `core.excludesFile` の path は表示する)。
+  登録の数、root の数)だけで、読んだ値は表示しない。
   中身を読む検査を足すときは、この一覧も直す。
   - `~/.claude/settings.json` は、`enableClaudeTelemetry=false` のとき、telemetry の残置を調べる。
     profile が file を管理していなくても、`"CLAUDE_CODE_ENABLE_TELEMETRY"` を固定文字列で探す(#556)。
@@ -48,10 +48,8 @@ VS Code は未使用のため管理しない(#16。将来採用する場合の�
   - Git identity の local file(`~/.config/git/<context>.gitconfig`)は、在るときに git が parse できるかと、
     `user.name` / `user.email` に値があるかだけを見る(#202。[git-identity](git-identity.md) の「検査」)。
     global の `core.hooksPath`・`core.excludesFile`・`credential.helper` などの照会は、repo の外(`/`)から行う(#767)。
-    そのため、doctor をどの repo の中で実行しても、`gitdir` の条件の includeIf は当たらず、identity file を読まない。
-    `core.hooksPath` と `credential.helper` の値は出さない。managed な `~/.config/git/ignore` が在り、`core.excludesFile` が
-    それと別の file を指すときは、git が読む file としてその path を表示する
-    ([git-ignore](git-ignore.md) の「doctor / preflight」)。
+    そのため、doctor をどの repo の中で実行しても、`gitdir` の条件の includeIf は当たらず、その identity file を読まない
+    (`hasconfig` の条件は、global の設定に remote の URL があれば、repo の外でも当たる)。どの値も出さない。
 - 命名は managed file に `.local` を付ける(`~/.zshrc.local`、`~/.zprofile.local`、`~/.ssh/config.local`)。
   対応する managed file を持たない local 値(trust list・clone context など)は
   `~/.config/dotfiles/<name>.local` に置く(下記)。

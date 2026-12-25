@@ -2660,22 +2660,34 @@ go_bin_dir() {
   printf '%s' "$gobin"
 }
 
+# npm_quiet ARG... — npm for a question. Without these every call writes a
+# debug log to ~/.npm/_logs, and one report pushes out the ten logs npm keeps;
+# the last one asks the registry for a newer npm now and then (#767). The
+# directory has to go with the number: at 0, npm still cleans up, and deletes
+# every log it finds there. Options, not npm_config_* variables: one of the
+# same name in capitals can win over those.
+npm_quiet() {
+  npm "$@" --logs-max=0 --logs-dir=/dev/null --update-notifier=false
+}
+
 # Full installed inventory for SOURCE, one id per line. A successful empty
 # inventory means absent; any probe/read/parse failure returns nonzero and
 # callers must discard its output (#213). Report-only consumers warn and
 # continue; the installer must not turn an unknown inventory into installs.
 # Capture the WHOLE list before matching: `probe | grep -q` can lose an
 # installed entry to SIGPIPE under pipefail (#143).
-# INVENTORY_RUNNER, when the caller sets it, is the function brew runs
-# through: doctor's puts a deadline on it (#767). The installer sets none.
+# INVENTORY_RUNNER is the function brew runs through: doctor sets one that
+# puts a deadline on it (#767), the installer none. Emptied here, so that a
+# variable of that name in the environment is never run.
+INVENTORY_RUNNER=""
 installed_inventory() {
   local source="$1" inventory dir query_status names name
   case "$source" in
-    brew_formula) ${INVENTORY_RUNNER:-} brew list --formula -1 2>/dev/null ;;
-    brew_leaves) ${INVENTORY_RUNNER:-} brew leaves 2>/dev/null ;;
-    brew_cask) ${INVENTORY_RUNNER:-} brew list --cask -1 2>/dev/null ;;
+    brew_formula) $INVENTORY_RUNNER brew list --formula -1 2>/dev/null ;;
+    brew_leaves) $INVENTORY_RUNNER brew leaves 2>/dev/null ;;
+    brew_cask) $INVENTORY_RUNNER brew list --cask -1 2>/dev/null ;;
     npm_global)
-      inventory="$(npm ls -g --depth=0 --json 2>/dev/null)" || {
+      inventory="$(npm_quiet ls -g --depth=0 --json 2>/dev/null)" || {
         query_status=$?
         # A detail of the warning each caller gives for a failed inventory. Not
         # a warn: this runs in the caller's $(...), past its count (#763).
@@ -2790,7 +2802,7 @@ report_catalog_drift() {
     item "brew: not found (brew sources skipped)"
   fi
   if [[ "$have_npm" -eq 1 ]]; then
-    item "npm: $(command -v npm) (global root: $(display_safe "$(npm root -g 2>/dev/null || echo unknown)"))"
+    item "npm: $(command -v npm) (global root: $(display_safe "$(npm_quiet root -g 2>/dev/null || echo unknown)"))"
   else
     item "npm: not found (npm_global sources skipped)"
   fi
@@ -3131,6 +3143,21 @@ git_default_excludes_file() {
   printf '%s/git/ignore\n' "$xdg"
 }
 
+# target_missing PATH — for a PATH [[ -e ]] sees nothing at: whether nothing
+# is there for certain, a file a link at PATH points to included (#767).
+# Opening it tells the reason [[ -e ]] hides, as cd does in
+# absence_confirmed: ENOENT and ENOTDIR mean missing, EACCES, ELOOP and the
+# rest that it could not be told. It cannot block: what is not seen there
+# cannot be opened either.
+target_missing() {
+  local err
+  err="$( (LC_ALL=C; : < "$1") 2>&1)" && return 1
+  case "$err" in
+    *": No such file or directory" | *": Not a directory") return 0 ;;
+  esac
+  return 1
+}
+
 # git_config_outside_repo ARG... — `git config ARG...` as git resolves the key
 # outside any repository (#767): the system file, $XDG_CONFIG_HOME/git/config
 # and ~/.gitconfig, with their includes. `--global --get` is not that: with a
@@ -3138,33 +3165,58 @@ git_default_excludes_file() {
 # ~/.config/git/config would look unset. / is no repository, and the
 # variables that name one are dropped; so is GIT_CONFIG, which makes
 # `git config`, and no other git command, read the file it names instead.
+# The steps doctor shows run the same words.
+git_config_outside=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes)
 git_config_outside_repo() {
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes "$@"
+  "${git_config_outside[@]}" "$@"
 }
 
-# git_config_readable — whether git can read the files git_config_outside_repo
-# asks about. With a syntax error in one of them, or no permission to read
-# it, every question fails, also one about a key another file sets. Such a
-# failure is not "unset" (git config's exit 1): callers ask this first.
-git_config_readable() {
-  git_config_outside_repo --list >/dev/null 2>&1
+# git_config_state — whether what git_config_outside_repo answers is the whole
+# configuration. Callers ask this first: in the last two states "not set" may
+# be untrue. Prints one line:
+#   ok
+#   error         git cannot read a file: a syntax error, a system or an
+#                 included file it may not read. Every question fails then,
+#                 also one about a key another file sets
+#   shut <PATH>   git may not read this global file, or it cannot be told to
+#                 be absent. git goes on without it and says nothing (2.54.0)
+git_config_state() {
+  local file config_files
+  if ! git_config_outside_repo --list >/dev/null 2>&1; then
+    printf 'error\n'
+    return 0
+  fi
+  config_files=("${XDG_CONFIG_HOME:-$HOME/.config}/git/config" "$HOME/.gitconfig")
+  [[ -z "${GIT_CONFIG_GLOBAL+set}" ]] || config_files=("$GIT_CONFIG_GLOBAL")
+  for file in "${config_files[@]}"; do
+    # Set to "", GIT_CONFIG_GLOBAL means no global file: nothing is there.
+    [[ ! -r "$file" ]] || continue
+    if [[ ! -e "$file" ]] && target_missing "$file"; then continue; fi
+    printf 'shut %s\n' "$file"
+    return 0
+  done
+  printf 'ok\n'
 }
 
-# git_excludes_file_setting — classify core.excludesFile the way git resolves
-# it outside any repository (#248). Prints exactly one line:
-#   unset         no file sets the key: git reads its default file
-#                 (git_default_excludes_file)
-#   empty         it is set to "": git reads NO global excludes file at all —
-#                 the default is not used either
+# git_path_setting KEY — classify a key whose value is a path the way git
+# resolves it outside any repository (#248). Prints exactly one line:
+#   unset         no file sets the key
+#   empty         it is set to "": for core.excludesFile git then reads NO
+#                 global excludes file at all, not even its default; for
+#                 core.hooksPath it runs no hook of any repository
 #   path <PATH>   it is set (~ expanded by --type=path)
-#   error         git could not read its config (syntax error, a value-less
-#                 key, ...)
+#   error         git_config_state is not ok, or git cannot read this key (no
+#                 value, a ~user that is not there)
 # Repository-local config is deliberately not consulted: it would make the
 # answer depend on the cwd, and a repo-local core.excludesFile is that repo's
 # own business, not the global state these checks report on.
-git_excludes_file_setting() {
+git_path_setting() {
   local value rc=0
-  value="$(git_config_outside_repo --type=path --get core.excludesFile 2>/dev/null)" || rc=$?
+  if [[ "$(git_config_state)" != ok ]]; then
+    printf 'error\n'
+    return 0
+  fi
+  value="$(git_config_outside_repo --type=path --get "$1" 2>/dev/null)" || rc=$?
   case "$rc" in
     0)
       if [[ -z "$value" ]]; then
@@ -3176,6 +3228,12 @@ git_excludes_file_setting() {
     1) printf 'unset\n' ;;
     *) printf 'error\n' ;;
   esac
+}
+
+# git_path_setting_is SETTING PATH — whether SETTING, as git_path_setting
+# prints it, names PATH: spelled the same, or the same file.
+git_path_setting_is() {
+  [[ "$1" == "path $2" || ( "$1" == path\ * && "${1#path }" -ef "$2" ) ]]
 }
 
 # git_hook_gate_script_armable PATH — whether one agent-tools script meets

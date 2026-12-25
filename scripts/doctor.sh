@@ -266,27 +266,38 @@ if [[ "$npmrc_secret_lines" -gt 0 ]]; then
 fi
 
 section "Git"
-# Set when git cannot read its own configuration: this section and the ones
-# below that ask about it then say "not checked", never "not set" (#767).
-git_config_unread=0
+# Why git's configuration cannot be asked, "" when it can: this section and
+# the ones below that ask about it then say "not checked", never "not set"
+# (#767).
+git_config_why="git is not on PATH"
 if command -v git >/dev/null 2>&1; then
   ok "git: $(display_safe "$(git --version 2>/dev/null)")"
-  if ! git_config_readable; then
-    git_config_unread=1
-    action "git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail, and user.useConfigOnly, transfer.credentialsInUrl, the credential helper and core.hooksPath are not checked" \
-      "\$ git -C / config --list > /dev/null   # names the file, and the line when it is a syntax error"
-  fi
-  use_config_only="$(git_config_outside_repo --get user.useConfigOnly 2>/dev/null || true)"
-  credentials_in_url="$(git_config_outside_repo --get transfer.credentialsInUrl 2>/dev/null || true)"
-  if [[ "$use_config_only" == "true" ]]; then
-    ok "user.useConfigOnly=true"
-  elif [[ "$git_config_unread" -eq 0 ]]; then
-    warn "user.useConfigOnly is not true"
-  fi
-  if [[ "$credentials_in_url" == "die" ]]; then
-    ok "transfer.credentialsInUrl=die"
-  elif [[ "$git_config_unread" -eq 0 ]]; then
-    warn "transfer.credentialsInUrl is not die"
+  git_config_unchecked="user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
+  git_config_answer="$(git_config_state)"
+  case "$git_config_answer" in
+    ok) git_config_why="" ;;
+    shut\ *)
+      git_config_why="git may not read one of its configuration files (see the Git action)"
+      action "git may not read ${git_config_answer#shut } and goes on without it, with no message: what it sets is not in effect, and $git_config_unchecked" \
+        "\$ ls -ld $(shell_quote_safe "${git_config_answer#shut }")   # give this user read permission on it, and search permission on the directories above it"
+      ;;
+    *)
+      git_config_why="git cannot read its configuration (see the Git action)"
+      action "git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail, and $git_config_unchecked" \
+        "\$ ${git_config_outside[*]} --list > /dev/null   # names the file, and the line when it is a syntax error"
+      ;;
+  esac
+  if [[ -z "$git_config_why" ]]; then
+    if [[ "$(git_config_outside_repo --type=bool --get user.useConfigOnly 2>/dev/null)" == "true" ]]; then
+      ok "user.useConfigOnly=true"
+    else
+      warn "user.useConfigOnly is not true"
+    fi
+    if [[ "$(git_config_outside_repo --get transfer.credentialsInUrl 2>/dev/null)" == "die" ]]; then
+      ok "transfer.credentialsInUrl=die"
+    else
+      warn "transfer.credentialsInUrl is not die"
+    fi
   fi
   # enableGitSigning gates the managed SSH-signing mechanism
   # (~/.config/git/signing.gitconfig: gpg.format=ssh + 1Password signer).
@@ -453,8 +464,8 @@ if command -v git >/dev/null 2>&1; then
       # running a command that is not there.
       gh_cred_bin="${gh_cred_managed#!}"
       gh_cred_bin="${gh_cred_bin% auth git-credential}"
-      if [[ "$git_config_unread" -eq 1 ]]; then
-        warn "GitHub HTTPS credential helper not checked: git cannot read its configuration (see the Git action)"
+      if [[ -n "$git_config_why" ]]; then
+        warn "GitHub HTTPS credential helper not checked: $git_config_why"
       elif [[ "$gh_cred_valueless" -eq 1 ]]; then
         warn "GitHub HTTPS credential helper broken: a global credential helper entry for github.com (or a URL under it) has no value (\`helper\` without \`=\`), and git stops its credential lookup there with an error"
       elif [[ "$gh_cred_unmatched" -eq 1 ]]; then
@@ -498,14 +509,14 @@ if command -v git >/dev/null 2>&1; then
   # deliberately does not pin core.excludesFile: an explicit value would
   # silently override a host's own excludesFile (an unmanaged
   # ~/.config/git/config on a work machine). So doctor reports whether the
-  # managed file is the one git actually reads (git_excludes_file_setting,
+  # managed file is the one git actually reads (git_path_setting,
   # shared with preflight), and whether it still carries the agent
   # local-only patterns. Patterns are checked as exact lines: `git
   # check-ignore` needs a repository and doctor creates nothing; the real
   # ignore behaviour is pinned by test-git-ignore.sh.
   if module_active_for_profile "$profile" git-ignore; then
     managed_ignore="$HOME/.config/git/ignore"
-    excludes_setting="$(git_excludes_file_setting)"
+    excludes_setting="$(git_path_setting core.excludesFile)"
     case "$excludes_setting" in
       unset) effective_ignore="$(git_default_excludes_file)" ;;
       path\ *) effective_ignore="${excludes_setting#path }" ;;
@@ -515,11 +526,12 @@ if command -v git >/dev/null 2>&1; then
       action "global gitignore missing: $managed_ignore (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" \
         "$(chezmoi_apply_step "$managed_ignore")"
     elif [[ "$excludes_setting" == error ]]; then
-      warn "global gitignore: git cannot read its global/system config (core.excludesFile lookup failed), so whether the managed $managed_ignore is in effect is unknown — fix the config error first (git config --global --list / git config --system --list)"
+      warn "global gitignore: whether the managed $managed_ignore is in effect is not checked: ${git_config_why:-git cannot read core.excludesFile (no value, or a ~user that is not there)}"
     elif [[ "$excludes_setting" == empty ]]; then
       warn "global gitignore: core.excludesFile is explicitly empty (global or system config), so git reads NO global excludes file — the managed $managed_ignore is not in effect; unset the key to restore git's default location"
     elif [[ "$effective_ignore" != "$managed_ignore" && ! "$effective_ignore" -ef "$managed_ignore" ]]; then
-      warn "global gitignore: git reads $(display_safe "$effective_ignore"), not the managed $managed_ignore (core.excludesFile in the global or system config, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
+      # The value may be a URL with a credential in it, set there by mistake.
+      warn "global gitignore: git reads another file, not the managed $managed_ignore (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect"
     else
       missing_ignore_patterns=""
       for ignore_pattern in '.agent-packets/' '.agent-session-progress/' '**/.claude/settings.local.json'; do
@@ -643,37 +655,28 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ "$hook_gates_all_shims_ok" -eq 1 ]]; then
       ok "shims present, executable and managed (each execs the dispatcher): all $hook_gates_present declared stages in $hook_gates_dir/hooks"
     fi
-    if [[ "$git_config_unread" -eq 1 ]]; then
-      warn "global core.hooksPath not checked: git cannot read its configuration (see the Git action)"
+    # The value lives in the INCLUDED hooks.gitconfig (#196). Without git,
+    # git_path_setting cannot ask: that is an error too, never "not set".
+    hook_gates_setting="$(git_path_setting core.hooksPath)"
+    if [[ "$hook_gates_setting" == error ]]; then
+      warn "global core.hooksPath not checked: ${git_config_why:-git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook}"
+      hook_gates_wired=2
+    elif git_path_setting_is "$hook_gates_setting" "$hook_gates_dir/hooks"; then
+      ok "global core.hooksPath -> managed shim directory"
+    elif [[ "$hook_gates_setting" == unset ]]; then
+      if [[ "$hook_gates_fix_first" -eq 1 ]]; then
+        # --actions-only drops the warns that say this apply would arm
+        # scripts this user cannot run; the fix is the first next action
+        # (registered before the Git section), and the step says so.
+        action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+          "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+      else
+        action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
+          "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
+      fi
       hook_gates_wired=0
-    elif command -v git >/dev/null 2>&1; then
-      # The value lives in the INCLUDED hooks.gitconfig (#196).
-      hook_gates_path="$(git_config_outside_repo --get core.hooksPath 2>/dev/null || true)"
-      # shellcheck disable=SC2088 # the first pattern is the literal value stored in gitconfig (git expands the tilde, not the shell)
-      case "$hook_gates_path" in
-        "~/.config/git-hook-gates/hooks" | "$hook_gates_dir/hooks")
-          ok "global core.hooksPath -> managed shim directory"
-          ;;
-        "")
-          if [[ "$hook_gates_fix_first" -eq 1 ]]; then
-            # --actions-only drops the warns that say this apply would arm
-            # scripts this user cannot run; the fix is the first next action
-            # (registered before the Git section), and the step says so.
-            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-              "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
-          else
-            action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-              "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
-          fi
-          hook_gates_wired=0
-          ;;
-        *)
-          warn "global core.hooksPath points somewhere else (value not shown); the managed gates are NOT on the commit path"
-          hook_gates_wired=0
-          ;;
-      esac
     else
-      warn "git not found, cannot check core.hooksPath"
+      warn "global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path"
       hook_gates_wired=0
     fi
     # A script apply does not arm on: the next apply removes the wiring that
@@ -704,6 +707,11 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of:$hook_gates_armunknown in $hook_gates_deploy_dir could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)$hook_gates_unknown_tail"
     elif [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
+    elif [[ "$hook_gates_wired" -eq 2 && -z "$hook_gates_unarmable" ]]; then
+      warn_listed "agent-tools deploy not readable and executable by the current user:$hook_gates_unrunnable in $hook_gates_deploy_dir — every git commit fails closed if the hooks are wired (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
+    elif [[ "$hook_gates_wired" -eq 2 ]]; then
+      action_first "agent-tools deploy incomplete, or without the owner-execute bit, in $hook_gates_deploy_dir, and whether the hooks are wired is not checked (see above): commits may run the gates, pass without them or be blocked" \
+        "$hook_gates_redeploy" "do this before any chezmoi apply: an apply now removes the wiring of the gates, or leaves them off"
     elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
       warn_listed "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unarmable" ]]; then
@@ -733,15 +741,19 @@ else
   # switch the module is unlisted, .chezmoiignore skips the targets and apply
   # never touches them, so the remedy is removing them by hand (#201, #258).
   hook_gates_lingering=0
+  hook_gates_unread=""
   for hook_stage in ${hook_gates_stages[@]+"${hook_gates_stages[@]}"}; do
-    [[ -e "$hook_gates_dir/hooks/$hook_stage" ]] && hook_gates_lingering=1
+    if [[ -e "$hook_gates_dir/hooks/$hook_stage" ]]; then
+      hook_gates_lingering=1
+    elif ! target_missing "$hook_gates_dir/hooks/$hook_stage"; then
+      hook_gates_unread="whether $hook_gates_dir/hooks holds a shim cannot be told"
+    fi
   done
-  if command -v git >/dev/null 2>&1; then
-    hook_gates_path="$(git_config_outside_repo --get core.hooksPath 2>/dev/null || true)"
-    # shellcheck disable=SC2088 # literal gitconfig value comparison, as above
-    case "$hook_gates_path" in
-      "~/.config/git-hook-gates/hooks" | "$hook_gates_dir/hooks") hook_gates_lingering=1 ;;
-    esac
+  hook_gates_setting="$(git_path_setting core.hooksPath)"
+  if [[ "$hook_gates_setting" == error ]]; then
+    hook_gates_unread+="${hook_gates_unread:+, and }${git_config_why:-git cannot read core.hooksPath (no value, or a ~user that is not there)}"
+  elif git_path_setting_is "$hook_gates_setting" "$hook_gates_dir/hooks"; then
+    hook_gates_lingering=1
   fi
   if [[ "$hook_gates_lingering" -eq 1 ]] && module_active_for_profile "$profile" git-hook-gates; then
     action "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present) — run chezmoi apply to prune it" \
@@ -755,13 +767,13 @@ else
     if [[ -n "$hook_gates_leftovers" ]]; then
       action "enableGitHookGates=false but gate wiring lingers (shim and/or core.hooksPath still present), left by another profile — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT remove it (#201); remove it by hand" \
         "\$ rm -i$hook_gates_leftovers" \
-        "\$ git -C / config --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
+        "\$ ${git_config_outside[*]} --show-origin --get core.hooksPath   # must no longer point at ~/.config/git-hook-gates/hooks; if it still does, remove that line at the origin shown"
     else
       action "enableGitHookGates=false but global core.hooksPath still points at the managed shim directory, set outside the managed include — this profile does not manage ~/.config/git-hook-gates, so chezmoi apply will NOT change it (#201)" \
-        "\$ git -C / config --show-origin --get core.hooksPath   # find where it is set, then remove that line"
+        "\$ ${git_config_outside[*]} --show-origin --get core.hooksPath   # find where it is set, then remove that line"
     fi
-  elif [[ "$git_config_unread" -eq 1 ]] || ! absence_confirmed "$hook_gates_dir/hooks/pre-commit"; then
-    warn "enableGitHookGates=false but whether gate wiring lingers is not checked: git cannot read its configuration (see the Git action), or $hook_gates_dir/hooks cannot be entered"
+  elif [[ -n "$hook_gates_unread" ]]; then
+    warn "enableGitHookGates=false but whether gate wiring lingers is not checked: $hook_gates_unread"
   else
     ok "git hook gates not wired (enableGitHookGates=false)"
   fi
@@ -943,18 +955,12 @@ else
 fi
 
 section "npm hardening"
-# Without these every npm call below writes a debug log to ~/.npm/_logs, and
-# one report pushes out the ten logs npm keeps; the last one asks the registry
-# for a newer npm now and then (#767). The directory has to go with the
-# number: at 0, npm still cleans up, and deletes every log it finds there.
-# For the whole report, the software catalog's npm included.
-export npm_config_logs_max=0 npm_config_logs_dir=/dev/null npm_config_update_notifier=false
 ok "npmHardeningMode=$npm_mode"
 if [[ "$npm_mode" == "off" ]]; then
   ok "npm hardening intentionally unmanaged"
 elif ! command -v npm >/dev/null 2>&1; then
   warn "npm not found"
-elif ! npm_version="$(npm --version 2>/dev/null)" || [[ -z "$npm_version" ]]; then
+elif ! npm_version="$(npm_quiet --version 2>/dev/null)" || [[ -z "$npm_version" ]]; then
   # A mise shim resolves on PATH even when no node runtime is installed; the
   # unguarded probe used to kill the whole doctor here via set -e, breaking
   # the report-only contract (#144).
@@ -962,7 +968,7 @@ elif ! npm_version="$(npm --version 2>/dev/null)" || [[ -z "$npm_version" ]]; th
 else
   ok "npm: $(display_safe "$npm_version")"
   for key in min-release-age before ignore-scripts save-exact fund audit userconfig globalconfig; do
-    value="$(npm config get "$key" 2>/dev/null || true)"
+    value="$(npm_quiet config get "$key" 2>/dev/null || true)"
     item "npm $key=$(display_safe "$value")"
   done
   npm_major="${npm_version%%.*}"
@@ -982,7 +988,7 @@ else
   if [[ "$npm_mode" == "enforce" ]]; then
     while IFS='=' read -r key expected; do
       [[ -z "$key" ]] && continue
-      actual="$(npm config get "$key" 2>/dev/null || true)"
+      actual="$(npm_quiet config get "$key" 2>/dev/null || true)"
       if [[ "$actual" == "$expected" ]]; then
         ok "npm $key=$expected"
       else
@@ -1027,11 +1033,11 @@ EOF
     # wait off). Anything else warns. node ships with npm, so it is available
     # to parse npm's Date string portably; an unparseable/empty value yields
     # no epoch and fails the window check.
-    npm_age="$(npm config get min-release-age 2>/dev/null || true)"
-    npm_before="$(npm config get before 2>/dev/null || true)"
+    npm_age="$(npm_quiet config get min-release-age 2>/dev/null || true)"
+    npm_before="$(npm_quiet config get before 2>/dev/null || true)"
     npm_before_listed=unknown
     if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true ]] \
-      && npm_listing="$(npm config list --long=false --json=false 2>/dev/null)"; then
+      && npm_listing="$(npm_quiet config list --long=false --json=false 2>/dev/null)"; then
       case $'\n'"$npm_listing" in
         *$'\n''before = '*) npm_before_listed=true ;;
         *) npm_before_listed=false ;;
@@ -1078,7 +1084,7 @@ EOF
     # config); node reads it to the end before it writes the count, so the
     # pipe cannot cut a count short. Only the count is shown: the names can
     # be private package names.
-    if npm_list_json="$(npm config list --json 2>/dev/null)"; then
+    if npm_list_json="$(npm_quiet config list --json 2>/dev/null)"; then
       npm_exclude_count="$(printf '%s' "$npm_list_json" | node -e '
         let s = ""
         process.stdin.setEncoding("utf8")
@@ -1113,21 +1119,28 @@ corepack_mode="$(capability_value "$profile" corepackMode)"
 ok "corepackMode=$corepack_mode"
 if [[ "$corepack_mode" == "off" ]]; then
   ok "corepack intentionally unmanaged"
-elif ! corepack_version="$(corepack --version 2>/dev/null)" || [[ -z "$corepack_version" ]]; then
-  # A mise shim on PATH that finds no corepack in the active Node is the same
-  # as none (#767), as for npm above.
-  corepack_absent="not on PATH"
-  ! command -v corepack >/dev/null 2>&1 || corepack_absent="on PATH but not runnable (shim without a runtime?)"
+elif ! command -v corepack >/dev/null 2>&1; then
   # Node 25 ships without corepack (#500): there, report mode has nothing to
   # report, while enable mode still needs it for the pnpm / yarn shims.
   if corepack_node_major="$(node_without_corepack)"; then
     if [[ "$corepack_mode" == "enable" ]]; then
-      warn "corepackMode=enable but corepack $corepack_absent: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually"
+      warn "corepackMode=enable but corepack not found: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually"
     else
-      ok "corepack $corepack_absent: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it"
+      ok "corepack not on PATH: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it"
     fi
   else
-    warn "corepack $corepack_absent"
+    warn "corepack not found"
+  fi
+elif ! corepack_version="$(corepack --version 2>/dev/null)" || [[ -z "$corepack_version" ]]; then
+  # As for npm above: a mise shim resolves on PATH though the active Node has
+  # no corepack (#767). From Node 25 on that is how mise leaves it as long as
+  # an older Node is installed too; still, nothing ran, so it is no ok.
+  if [[ "$corepack_mode" == "enable" ]]; then
+    warn "corepackMode=enable but corepack on PATH is not runnable (shim without a runtime?); install it for the active Node with 'npm i -g corepack', then run 'corepack enable' manually"
+  elif corepack_node_major="$(node_without_corepack)"; then
+    item "corepack on PATH but not runnable: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it"
+  else
+    warn "corepack on PATH but not runnable (shim without a runtime?)"
   fi
 else
   ok "corepack: $(display_safe "$corepack_version")"
@@ -1812,9 +1825,9 @@ while IFS= read -r module; do
     [[ -z "$managed_path" ]] && continue
     target="$HOME/$managed_path"
     if [[ ! -f "$target" ]]; then
-      if [[ ! -e "$target" && ! -L "$target" ]] && ! absence_confirmed "$target"; then
+      if [[ ! -e "$target" ]] && ! target_missing "$target"; then
         orphan_unread=$((orphan_unread + 1))
-        warn "whether $target exists cannot be told (a parent directory could not be entered), so it is not checked for the managed-by header"
+        warn "whether $target exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header"
       fi
       continue
     fi
@@ -1913,7 +1926,8 @@ else
 fi
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" && ! -r "$HOME/.npmrc" ]]; then
+if [[ "$npm_mode" == "enforce" && ! -r "$HOME/.npmrc" ]] \
+  && { [[ -e "$HOME/.npmrc" ]] || ! target_missing "$HOME/.npmrc"; }; then
   warn "$HOME/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked"
 elif [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
   # Credential lines are an action near the top, before every chezmoi apply.
