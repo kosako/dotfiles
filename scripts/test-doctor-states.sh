@@ -78,6 +78,31 @@ check_state "an unreadable count comes before a held-back entry" uncounted agent
 check_state "an empty count is unreadable" unreadable agent_tools_missing_state "" 0 0
 check_state "a null count is unreadable" unreadable agent_tools_missing_state null 0 0
 
+section "unit: whether npm waits 7 days before it installs a new version (#443, #767)"
+npm_now=1781000000
+npm_week=$((npm_now - 7 * 86400))
+check_state "current npm: the age, and no source sets before" age npm_wait_verdict 7 null true no "" ""
+for npm_age in 0 1 5 6 8 14 70 07 "7 " "" null undefined; do
+  check_state "no other age is the wait ('$npm_age')" off npm_wait_verdict "$npm_age" null true no "" ""
+done
+check_state "an npm not known to enforce the age" npm-too-old npm_wait_verdict 7 null false no "" ""
+check_state "nor is one no answer was taken from" npm-too-old npm_wait_verdict 7 null "" no "" ""
+check_state "a source sets before to null" before-null npm_wait_verdict 7 null true yes "" ""
+check_state "whether one does is not known" before-unknown npm_wait_verdict 7 null true unknown "" ""
+check_state "an empty answer to that is not no" before-unknown npm_wait_verdict 7 null true "" "" ""
+check_state "older npm: before 7 days ago, the age gone" before npm_wait_verdict null some-date true unknown "$npm_week" "$npm_now"
+check_state "also on an npm not known to enforce the age" before npm_wait_verdict null some-date false unknown "$npm_week" "$npm_now"
+check_state "the same before beside the age" before npm_wait_verdict 7 some-date true unknown "$npm_week" "$npm_now"
+check_state "beside another age, which can replace it" off npm_wait_verdict 1 some-date true unknown "$npm_week" "$npm_now"
+check_state "12 hours early is in the window" before npm_wait_verdict null some-date true unknown "$((npm_week - 43200))" "$npm_now"
+check_state "a second more is not" off npm_wait_verdict null some-date true unknown "$((npm_week - 43201))" "$npm_now"
+check_state "12 hours late is in the window" before npm_wait_verdict null some-date true unknown "$((npm_week + 43200))" "$npm_now"
+check_state "a second more is not either" off npm_wait_verdict null some-date true unknown "$((npm_week + 43201))" "$npm_now"
+check_state "a before at another time can replace the age" before-other npm_wait_verdict 7 some-date true unknown "$((npm_now - 86400))" "$npm_now"
+check_state "so can one that is no date" before-other npm_wait_verdict 7 some-date true unknown "" "$npm_now"
+check_state "without a time to compare with there is no window" before-other npm_wait_verdict 7 some-date true unknown "$npm_week" ""
+check_state "an empty before is not an unset one" off npm_wait_verdict 7 "" true no "" ""
+
 section "unit: whether settings.json turns every hook off (#766)"
 hooks_dir="$step_dir/hooks" # step_dir is removed at the end
 mkdir "$hooks_dir"

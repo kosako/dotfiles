@@ -945,8 +945,11 @@ elif ! npm_version="$(npm --version 2>/dev/null)" || [[ -z "$npm_version" ]]; th
 else
   ok "npm: $(display_safe "$npm_version")"
   for key in min-release-age before ignore-scripts save-exact fund audit userconfig globalconfig; do
-    value="$(npm config get "$key" 2>/dev/null || true)"
-    item "npm $key=$(display_safe "$value")"
+    if value="$(npm config get "$key" 2>/dev/null)"; then
+      item "npm $key=$(display_safe "$value")"
+    else
+      item "npm $key: npm config get failed"
+    fi
   done
   npm_major="${npm_version%%.*}"
   npm_minor="$(printf '%s' "$npm_version" | LC_ALL=C cut -d. -f2 2>/dev/null)"
@@ -965,8 +968,10 @@ else
   if [[ "$npm_mode" == "enforce" ]]; then
     while IFS='=' read -r key expected; do
       [[ -z "$key" ]] && continue
-      actual="$(npm config get "$key" 2>/dev/null || true)"
-      if [[ "$actual" == "$expected" ]]; then
+      # What a failed npm printed before it failed is no answer.
+      if ! actual="$(npm config get "$key" 2>/dev/null)"; then
+        warn "enforce expects npm $key=$expected, but it is not checked: npm config get failed"
+      elif [[ "$actual" == "$expected" ]]; then
         ok "npm $key=$expected"
       else
         warn "enforce expects npm $key=$expected, current: $(display_safe "$actual") (apply pending?)"
@@ -980,18 +985,20 @@ EOF
     # The 7-day wait has two forms, by npm version (#443). Current npm (11.19
     # checked) keeps min-release-age as its own key and computes the cutoff
     # only when flattening, so `npm config get min-release-age` reads 7 and
-    # `before` stays null. When both are set, `before` wins within one source
-    # and the higher source wins across them; `npm config get` does not show
-    # which source each came from, so the age form is honored only with
-    # `before` unset, and only on an npm that knows the key (>= 11.10, checked
-    # above): an older one echoes the unknown key back without enforcing it.
+    # `before` stays null. Older npm (the #91 era) flattened the age into
+    # `before` (now - <days>) and deleted the key. npm_wait_verdict (lib)
+    # tells the two and what is neither; every answer it rests on is asked
+    # for here first, and one that did not come ends as "not checked" (#767).
     # `npm config get before` prints null both for an unset `before` and for
     # one a source sets to null, and that null replaces the wait like any set
     # `before`. `npm config list` prints only the keys a source sets, a
     # `key = value` line each (one a higher source overrides is commented out
     # with `;`), so unset means the listing reads and has no uncommented
-    # `before = ` line in any source. `--long=false` keeps a `long=true` in
-    # some source from adding npm's defaults, `before = null` among them, and
+    # `before = ` line in any source. It reads when it has the age just
+    # answered, which some source sets (11.20.0); without that line it is no
+    # listing, whatever else it says.
+    # `--long=false` keeps a `long=true` in some source from adding npm's
+    # defaults, `before = null` among them, and
     # `--json=false` keeps a `json=true` from turning the listing into the
     # merged JSON config, which has no such line even for a set `before`.
     # Inside a package npm also lists its package.json publishConfig (used at
@@ -1001,47 +1008,48 @@ EOF
     # variable: a here-string needs a temp file on bash 3.2 (doctor must not
     # need TMPDIR, #446), and `printf | grep -q` under pipefail reads a match
     # as a miss when grep exits early and printf dies of SIGPIPE.
-    # Older npm (the #91 era) flattened the age into `before` (now - <days>)
-    # and deleted the key, so there the operative cutoff must be ~7 days ago:
-    # a non-empty `before` alone is not enough (a shorter age, or a hand-set
-    # far-future date, is non-empty too). That form also needs
-    # min-release-age null (the deleted key) or 7: on current npm a different
-    # age in a higher source than a ~7-day `before` replaces it (0 turns the
-    # wait off). Anything else warns. node ships with npm, so it is available
-    # to parse npm's Date string portably; an unparseable/empty value yields
-    # no epoch and fails the window check.
-    npm_age="$(npm config get min-release-age 2>/dev/null || true)"
-    npm_before="$(npm config get before 2>/dev/null || true)"
+    # node ships with npm, so it is there to parse npm's Date string portably;
+    # one it cannot parse yields no epoch, which is no time ~7 days ago.
+    npm_wait_gap=""
     npm_before_listed=unknown
-    if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true ]] \
-      && npm_listing="$(npm config list --long=false --json=false 2>/dev/null)"; then
-      case $'\n'"$npm_listing" in
-        *$'\n''before = '*) npm_before_listed=true ;;
-        *) npm_before_listed=false ;;
-      esac
-    fi
     npm_before_epoch=""
-    if [[ -n "$npm_before" && "$npm_before" != "null" ]]; then
-      npm_before_epoch="$(node -e 'const t=Date.parse(process.argv[1]||"");process.stdout.write(Number.isNaN(t)?"":String(Math.floor(t/1000)))' "$npm_before" 2>/dev/null || true)"
-    fi
-    if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true && "$npm_before_listed" == false ]]; then
-      ok "npm min-release-age=7 honored (before unset)"
-    elif [[ "$npm_age" == "null" || "$npm_age" == "7" ]] \
-      && npm_before_within_age_window "$npm_before_epoch" "$(date +%s)" 7 43200; then
-      ok "npm min-release-age=7 honored (before=$(display_safe "$npm_before"))"
-    else
-      if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" != true ]]; then
-        npm_age_hint="npm version not confirmed to enforce it, see above"
-      elif [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_before_listed" == true ]]; then
-        npm_age_hint="a config source sets before explicitly, and a set before replaces the wait when in the same or a higher source, even as null"
-      elif [[ "$npm_age" == "7" && "$npm_before" == "null" ]]; then
-        npm_age_hint="npm config list could not be read, so a before set explicitly to null cannot be ruled out"
-      elif [[ "$npm_age" == "7" && -n "$npm_before" ]]; then
-        npm_age_hint="a set before replaces the wait when in the same or a higher config source"
-      else
-        npm_age_hint="apply pending?"
+    npm_now=""
+    if ! npm_age="$(npm config get min-release-age 2>/dev/null)"; then
+      npm_wait_gap="npm config get min-release-age failed"
+    elif ! npm_before="$(npm config get before 2>/dev/null)"; then
+      npm_wait_gap="npm config get before failed"
+    elif [[ "$npm_age" != 7 && "$npm_age" != null ]]; then
+      : # whatever before is, the wait is another one
+    elif [[ -n "$npm_before" && "$npm_before" != null ]]; then
+      if ! npm_before_epoch="$(node -e 'const t=Date.parse(process.argv[1]||"");process.stdout.write(Number.isNaN(t)?"":String(Math.floor(t/1000)))' "$npm_before" 2>/dev/null)"; then
+        npm_wait_gap="node could not read the date before is set to"
+      elif ! npm_now="$(date +%s 2>/dev/null)" || [[ ! "$npm_now" =~ ^[0-9]+$ ]]; then
+        npm_wait_gap="date gave no time to compare before with"
       fi
-      warn "enforce expects npm min-release-age=7 with before unset (or before ~= now-7d), current: min-release-age=$(display_safe "${npm_age:-(no value)}") before=$(display_safe "${npm_before:-(no value)}") ($npm_age_hint)"
+    elif [[ "$npm_age" == 7 && "$npm_before" == null && "$npm_age_supported" == true ]] \
+      && npm_listing=$'\n'"$(npm config list --long=false --json=false 2>/dev/null)"$'\n' \
+      && [[ "$npm_listing" == *$'\n''min-release-age = 7'$'\n'* ]]; then
+      npm_before_listed=no
+      [[ "$npm_listing" != *$'\n''before = '* ]] || npm_before_listed=yes
+    fi
+    if [[ -n "$npm_wait_gap" ]]; then
+      warn "enforce expects npm min-release-age=7, but it is not checked: $npm_wait_gap"
+    else
+      npm_wait="$(npm_wait_verdict "$npm_age" "$npm_before" "$npm_age_supported" "$npm_before_listed" "$npm_before_epoch" "$npm_now")"
+      case "$npm_wait" in
+        age) ok "npm min-release-age=7 honored (before unset)" ;;
+        before) ok "npm min-release-age=7 honored (before=$(display_safe "$npm_before"))" ;;
+        *)
+          case "$npm_wait" in
+            npm-too-old) npm_age_hint="npm version not confirmed to enforce it, see above" ;;
+            before-null) npm_age_hint="a config source sets before explicitly, and a set before replaces the wait when in the same or a higher source, even as null" ;;
+            before-unknown) npm_age_hint="npm config list could not be read, so a before set explicitly to null cannot be ruled out" ;;
+            before-other) npm_age_hint="a set before replaces the wait when in the same or a higher config source" ;;
+            *) npm_age_hint="apply pending?" ;;
+          esac
+          warn "enforce expects npm min-release-age=7 with before unset (or before ~= now-7d), current: min-release-age=$(display_safe "${npm_age:-(no value)}") before=$(display_safe "${npm_before:-(no value)}") ($npm_age_hint)"
+          ;;
+      esac
     fi
     # min-release-age-exclude names packages (or globs) the wait and `before`
     # skip; the managed ~/.npmrc sets none, so any entry loosens the wait.
@@ -1053,8 +1061,10 @@ EOF
     # string, split on commas, trimmed with JavaScript's trim (CR and NBSP
     # too), empty and repeated names dropped. An absent key counts as empty,
     # as that npm excludes nothing. A value that is not a list, a listing that
-    # is not a JSON object or an npm error object (an `error` key holding an
-    # object; a config key named error holds a string and is no error) cannot
+    # is not a JSON object, one without `registry` (every npm has a value for
+    # it, so that is not the merged config) or an npm error object (an `error`
+    # key holding an object; a config key named error holds a string and is
+    # no error) cannot
     # be counted, and an npm that fails cannot be read (it still prints an
     # error object, so its status is checked before node runs): both warn.
     # The listing reaches node on stdin, never in argv (it holds the whole
@@ -1072,12 +1082,13 @@ EOF
           const has = k => Object.prototype.hasOwnProperty.call(c, k)
           if (c === null || typeof c !== "object" || Array.isArray(c)) process.exit(1)
           if (has("error") && c.error !== null && typeof c.error === "object") process.exit(1)
+          if (!has("registry")) process.exit(1)
           if (!has("min-release-age-exclude")) { process.stdout.write("0"); return }
           const v = c["min-release-age-exclude"]
           if (!Array.isArray(v)) process.exit(1)
           const names = v.flatMap(e => String(e).split(",")).map(e => e.trim()).filter(Boolean)
           process.stdout.write(String(new Set(names).size))
-        })' 2>/dev/null || true)"
+        })' 2>/dev/null)" || npm_exclude_count=""
       if [[ ! "$npm_exclude_count" =~ ^[0-9]+$ ]]; then
         warn "npm min-release-age-exclude could not be counted; cannot confirm no package skips the 7-day wait"
       elif [[ "$npm_exclude_count" -eq 0 ]]; then
