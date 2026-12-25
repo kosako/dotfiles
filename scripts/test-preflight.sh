@@ -154,6 +154,21 @@ else
   printf '%s\n' "$pf_out" >&2
   miss "preflight must exit 0 with a 0700 config dir"
 fi
+# A symlink: the diff it names is of that directory alone. A bare chezmoi diff
+# shows every drifted file, a ~/.npmrc with a credential among them (#767).
+mv "$perm_home/.config" "$perm_home/config-target"
+ln -s "$perm_home/config-target" "$perm_home/.config"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] \
+  && grep -Fxq "[warn] $perm_home/.config is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$perm_home/.config"))" <<< "$pf_out"; then
+  pass "a symlinked config dir is warned, with a diff of that directory alone"
+else
+  printf '%s\n' "$pf_out" >&2
+  miss "a symlinked config dir should be warned with a diff of that directory alone (exit $pf_rc)"
+fi
+rm -f "$perm_home/.config"
+mv "$perm_home/config-target" "$perm_home/.config"
 
 # 5b. git-ignore apply impact (#248): personal manages ~/.config/git/ignore
 #     (git's default global excludes file), so an existing one warns with the

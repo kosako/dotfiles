@@ -948,15 +948,17 @@ sg_kinds=(
   "SSH signing mechanism not deployed yet"
   "[warn] whether $sg_file exists"
 )
-# sg_expect LABEL WANT [EXPECT...] — doctor prints the line WANT (and every
+# sg_expect LABEL WANT [EXPECT...] [! ABSENT...] — doctor prints the line WANT (and every
 # EXPECT, in doctor_expect's form) and no signer line of another kind.
 sg_expect() {
-  local label="$1" want="$2" kind absent=()
+  local label="$1" want="$2" kind absent=() present=()
   shift 2
+  while [[ $# -gt 0 && "$1" != '!' ]]; do present+=("$1"); shift; done
+  [[ $# -eq 0 ]] || { shift; absent=("$@"); }
   for kind in "${sg_kinds[@]}"; do
     [[ "$want" == *"$kind"* ]] || absent+=("$kind")
   done
-  doctor_expect "SSH signer ($label, #621)" sg_doctor -- "$want" "$@" ! "${absent[@]}"
+  doctor_expect "SSH signer ($label, #621)" sg_doctor -- "$want" ${present[@]+"${present[@]}"} ! "${absent[@]}"
 }
 sg_tail="(gpg.ssh.program in $sg_file)"
 sg_fails="a commit or tag that asks for signing (commit.gpgsign=true, -S) fails"
@@ -991,6 +993,24 @@ fi
 #     SG-f) no gpg.ssh.program -> not checked.
 sg_point ""
 sg_expect "no program" "[warn] SSH signer not checked: $sg_file sets no gpg.ssh.program, or one that is not an absolute path (the managed file sets an absolute one; a change shows in the managed drift section)"
+#     SG-f2) git's answer counts only when it succeeds: a path it prints and
+#     then fails, or that a git without a version prints, is not the signer
+#     and is not shown (#767).
+sg_failgit="$fixture_home/sg-failgit"
+mkdir -p "$sg_failgit"
+{
+  printf '#!/bin/sh\ncase " $* " in *" --get gpg.ssh.program "*) echo %s; exit "$SG_RC" ;; esac\n' "$(shell_single_quote "$sg_bin/op-ssh-sign")"
+  printf 'if [ "$SG_RC" = 0 ]; then echo no developer tools; exit 0; fi\nexec %s "$@"\n' "$(shell_single_quote "$(command -v git)")"
+} > "$sg_failgit/git"
+chmod +x "$sg_failgit/git"
+sg_point "$sg_bin/op-ssh-sign"
+PATH="$sg_failgit:$PATH" SG_RC=1 sg_expect "a path printed with exit 1" "[warn] SSH signer not checked: $sg_file sets no gpg.ssh.program, or one that is not an absolute path (the managed file sets an absolute one; a change shows in the managed drift section)" \
+  ! "$sg_bin/op-ssh-sign"
+PATH="$sg_failgit:$PATH" SG_RC=128 sg_expect "a path printed with exit 128" "[warn] SSH signer not checked: git cannot read gpg.ssh.program from $sg_file (value not shown)" \
+  ! "$sg_bin/op-ssh-sign"
+PATH="$sg_failgit:$PATH" SG_RC=0 sg_expect "a git that does not run" "[warn] SSH signer not checked: git is on PATH but does not run" \
+  ! "$sg_bin/op-ssh-sign"
+rm -rf "$sg_failgit"
 #     SG-g) no deployed file -> the chezmoi apply action (in next actions too).
 rm -f "$sg_file"
 sg_expect "no deployed file" "[warn] SSH signing mechanism not deployed yet: $sg_file missing (git-signing module), so a commit that asks for signing does not use the SSH signer" \
@@ -1277,11 +1297,23 @@ doctor_expect "gh credential helper off without a file -> ok" gc_doctor "$gc_roo
 # GH-8) ... with a file left by another profile -> action: remove it by hand.
 gc_write_managed "$gc_helper"
 gc_action_check "gh credential helper off with a file left by another profile -> action rm" "$gc_root" personal "$PATH" \
-  "enableGhCredentialHelper=false but $gc_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
+  "enableGhCredentialHelper=false but $gc_file lingers, left by another profile; ~/.gitconfig still includes it, so a helper it sets stays in effect, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
   "\$ rm -i $(shell_quote_safe "$gc_file")"
 # GH-9) work turned off with the module still listed -> action: apply prunes it.
 gc_action_check "gh credential helper off with the module listed and the file present -> action chezmoi apply" "$gc_off" work "$PATH" \
-  "enableGhCredentialHelper=false but $gc_file lingers; the ~/.gitconfig include still sends GitHub HTTPS to gh — run chezmoi apply to prune it" "\$ chezmoi apply"
+  "enableGhCredentialHelper=false but $gc_file lingers; ~/.gitconfig still includes it, so a helper it sets stays in effect — run chezmoi apply to prune it" "\$ chezmoi apply"
+# GH-10) ... with something else in its place, whatever the profile: it is
+#        left over, and whether git takes a helper from it is not said (#767).
+rm -f "$gc_file"
+mkdir "$gc_file"
+gc_other="enableGhCredentialHelper=false but $gc_file lingers, and it is not a regular file doctor can reach (a directory, or a link that leads nowhere?), so whether git takes a helper from it is not checked"
+gc_action_check "gh credential helper off with a directory for its file, not listed -> action: look and remove" "$gc_root" personal "$PATH" \
+  "$gc_other" "\$ ls -ld $(shell_quote_safe "$gc_file")   # then remove it by hand"
+rmdir "$gc_file"
+ln -s "$gc_home/gone" "$gc_file"
+gc_action_check "gh credential helper off with a dangling link for its file, listed -> action: look and remove" "$gc_off" work "$PATH" \
+  "$gc_other" "\$ ls -ld $(shell_quote_safe "$gc_file")   # then remove it by hand"
+rm -f "$gc_file"
 rm -rf "${gc_home:?}" "${gc_nogh_bin:?}" "${gc_sysbin:?}" "${gc_space_bin:?}"
 
 fi # end of part 1
@@ -1374,13 +1406,18 @@ gi_ok="[ok] global gitignore: managed $gi_managed is what git reads; excludes .a
 #         The deploy that is not there does not say "the wiring is also
 #         incomplete" beside a wiring that was not looked at.
 gi_deploy_unknown="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $gi_home/.claude/agent-tools/scripts, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked"
+#         Nor is a sound identity file, or a repository, to blame for it.
 mkdir -p "$gi_home/.config/git-hook-gates"
+printf '[user]\n\tname = x\n\temail = x@example.invalid\n' > "$gi_home/.config/git/work.gitconfig"
 doctor_expect "a configuration git cannot read is not checked, with the gates on" gi_doctor personal -- \
   "$gi_unread" "$gi_unread_step" "~[ok] git: git version " \
+  "[info] - identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked: git does not read all of its configuration (see the Git action))" \
+  "[warn] remote URLs not scanned: git does not read all of its configuration (see the Git action)" \
   "[warn] global core.hooksPath not checked: git does not read all of its configuration (see the Git action)" \
   "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git does not read all of its configuration (see the Git action)" \
   "$gi_deploy_unknown" \
-  ! "user.useConfigOnly is not true" "user.useConfigOnly=true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "global core.hooksPath is empty" "the wiring is also incomplete" "$gi_ok"
+  ! "user.useConfigOnly is not true" "user.useConfigOnly=true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "global core.hooksPath is empty" "the wiring is also incomplete" "$gi_ok" \
+  "git cannot parse it" "the remote config of repo=" "scanned repositories" "no credential-like userinfo"
 doctor_expect "a configuration git cannot read is not checked, with the gates off" gi_doctor work -- \
   "$gi_unread" "$gi_unread_step" \
   "[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git does not read all of its configuration (see the Git action)" \
@@ -1395,7 +1432,11 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   gi_shut="[warn] git may not read $gi_home/.gitconfig and goes on without it, with no message, so what it sets is not in effect; user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
   gi_shut_step="        \$ ls -ld $(shell_quote_safe "$gi_home/.gitconfig")   # give this user read permission on it, and search permission on the directories above it"
   gi_shut_why="git does not read all of its configuration (see the Git action)"
+  #         git goes on without that file, so an identity file it then fails
+  #         to read is broken itself.
+  printf '[user\n' > "$gi_home/.config/git/work.gitconfig"
   doctor_expect "a ~/.gitconfig git may not read is not checked, with the gates on" gi_doctor personal -- \
+    "[warn] identity file exists but git cannot parse it: $gi_home/.config/git/work.gitconfig (syntax error?) — commits under $gi_home/src/work fail until it is fixed" \
     "$gi_shut" "$gi_shut_step" "[warn] global core.hooksPath not checked: $gi_shut_why" \
     "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: $gi_shut_why" "$gi_deploy_unknown" \
     ! "user.useConfigOnly is not true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "the wiring is also incomplete" "$gi_ok"
@@ -7114,8 +7155,8 @@ chmod +x "$hg_fakecz/chezmoi"
 hg_listed=1 PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
   "[info] 1. ${hg_wired_incomplete#"[warn] "}" "${hg_redeploy_steps}personal-git-identity-gate" "$hg_disarms_step" \
   "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)" \
-  "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff)" \
-  "[warn] drift: MM .npmrc (inspect with: chezmoi diff)" \
+  "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-push"))" \
+  "[warn] drift: MM .npmrc (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.npmrc"))" \
   ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply" \
   "enableGitHookGates=false"
 #        --actions-only ends with the same list and the same count.
@@ -7130,8 +7171,8 @@ fi
 # HG-2c) with the deploy complete the same status is plain drift, file by file.
 hg_setup 1 "${hg_all[@]}"
 PATH="$hg_fakecz:$PATH" hg_expect "wired + complete deploy + the same chezmoi status -> each file its own drift action" -- \
-  "[warn] drift:  D .config/git-hook-gates/hooks.gitconfig (inspect with: chezmoi diff)" \
-  "[warn] drift: MD .config/git-hook-gates/hooks/pre-commit (inspect with: chezmoi diff)" \
+  "[warn] drift:  D .config/git-hook-gates/hooks.gitconfig (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks.gitconfig"))" \
+  "[warn] drift: MD .config/git-hook-gates/hooks/pre-commit (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-commit"))" \
   ! "files of the git hook gates, which the next chezmoi apply removes" "agent-tools deploy is incomplete"
 rm -rf "$hg_fakecz"
 # HG-3) wired + all four present but one gate not executable -> the same.
@@ -9643,7 +9684,8 @@ fi
 # null` among them); FAKE_NPM_JSON sets json=true there, which makes a
 # listing without --json=false print the JSON listing instead of the source
 # lines; FAKE_NPM_LIST_EXTRA adds one line to the listing;
-# FAKE_NPM_LIST_JSON replaces the whole JSON listing. FAKE_NPM_FAIL makes the
+# FAKE_NPM_LIST_TEXT and FAKE_NPM_LIST_JSON replace the whole listing of
+# their kind, the first also when it is set to nothing. FAKE_NPM_FAIL makes the
 # one call whose arguments it spells (e.g. `config get before`; without the
 # options npm_quiet ends every call with) exit 1 with its usual output, which
 # is no answer then (Codex review on PR #776).
@@ -9692,6 +9734,8 @@ case "$1" in
           printf '  "ignore-scripts": %s,\n' "${FAKE_NPM_IGNORE_SCRIPTS:-true}"
           [ "$exclude" = absent ] || printf '  "min-release-age-exclude": %s,\n' "$exclude"
           printf '  "registry": "https://registry.npmjs.org/"\n}\n'
+        elif [ -n "${FAKE_NPM_LIST_TEXT+set}" ]; then
+          printf '%s' "$FAKE_NPM_LIST_TEXT"
         else
           if [ "$long" = true ]; then
             printf '; "default" config from default values\n\nbefore = null\n; long = false ; overridden by user\n\n'
@@ -9857,6 +9901,15 @@ npm_wait_case "an npm config list that cannot be read leaves an explicit null be
   "$npm_wait_warn min-release-age=7 before=null (npm config list could not be read, so a before set explicitly to null cannot be ruled out)"$'\n'"$npm_exclude_empty" \
   "npm min-release-age=7 honored" \
   FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config list --long=false --json=false"
+# A listing that succeeds has the age `config get` just answered, set in some
+# source; without it npm did not list the configuration (#767). The same for
+# the merged one, where every npm has a registry.
+for npm_text in '' 'npm is not set up' '; min-release-age = 7 ; overridden by env' 'min-release-age = 70'; do
+  npm_wait_case "an npm config list that succeeds and is no listing ('$npm_text') is not read as before unset; a JSON object that is not the merged config cannot be counted (#767)" \
+    "$npm_wait_warn min-release-age=7 before=null (npm config list could not be read, so a before set explicitly to null cannot be ruled out)"$'\n'"$npm_exclude_uncounted" \
+    "npm min-release-age=7 honored"$'\n'"$npm_exclude_empty" \
+    FAKE_NPM_VERSION=11.20.0 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_LIST_TEXT="$npm_text" FAKE_NPM_LIST_JSON='{}'
+done
 npm_wait_case "a long=true in a config source does not make npm's listed defaults a set before; a JSON listing that is an array cannot be counted (#443)" \
   "$npm_honored_unset"$'\n'"$npm_exclude_uncounted" \
   "enforce expects npm min-release-age"$'\n'"$npm_exclude_empty" \
@@ -9870,7 +9923,7 @@ npm_wait_case "a 'before = ' inside another key's listed value is not a set befo
   "enforce expects npm min-release-age"$'\n'"$npm_exclude_uncounted" \
   FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_LIST_EXTRA='init-author-name = "before = x"' \
   FAKE_NODE_ARGV_CANARY=npmx-canary-listing \
-  FAKE_NPM_LIST_JSON='{"error": "x", "init-author-name": "npmx-canary-listing", "min-release-age-exclude": []}'
+  FAKE_NPM_LIST_JSON='{"error": "x", "init-author-name": "npmx-canary-listing", "min-release-age-exclude": [], "registry": "x"}'
 
 # COREPACK-A) corepackMode=off says intentionally unmanaged; B) report mode
 # with a corepack on PATH reports its version line (fake for determinism —
@@ -10105,7 +10158,8 @@ fi
 #     With a chezmoi that reports ~/.npmrc as drifted, the credentials' action
 #     still comes before every chezmoi step of the list, and no step diffs
 #     the file: the diff would show them, and an apply first would take away
-#     what revoking them needs (Codex review on PR #769). Each kind of line
+#     what revoking them needs (Codex review on PR #769). Another drifted
+#     file's diff names that file, since a bare chezmoi diff shows them all. Each kind of line
 #     alone gets its own steps only.
 dr_fakecz="$fixture_home/dr-fakecz"
 mkdir -p "$dr_fakecz"
@@ -10127,8 +10181,8 @@ dr_drifted() {
     && steps_consecutive "$out" "$2" "$dr_apply" \
     && expect_report "$out" \
       "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps" \
-      "[warn] drift:  M .zshrc (inspect with: chezmoi diff)" \
-      ! "$3" "\$ npm logout" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
+      "[warn] drift:  M .zshrc (inspect with: chezmoi diff $(shell_quote_safe "$dr_home/.zshrc"))" \
+      ! "chezmoi diff)" "chezmoi diff   #" "$3" "\$ npm logout" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
     && unlisted_count_ok "$out" 1; then
     ok "test passed: a drifted npmrc with $1 -> its steps come before every chezmoi step, and no diff of the file"
   else
@@ -10194,7 +10248,7 @@ if [[ "$(id -u)" != "0" ]]; then
       ! "npmrc names no" "npmrc lacks" "chezmoi diff $dr_npmrc" "that name a credential"
   done
   dr_broken "a count that ended with 1 is none, whatever it printed" DR_FAIL='_(auth|password)' DR_RC=1 DR_SAYS=9 -- \
-    "[ok] npmrc names no credential (_auth, _authToken, _password)" "[warn] drift: MM .npmrc (inspect with: chezmoi diff)" \
+    "[ok] npmrc names no credential (_auth, _authToken, _password)" "[warn] drift: MM .npmrc (inspect with: chezmoi diff $dr_npmrc)" \
     ! "that name a credential" "cannot be read"
   dr_broken "a ~/.npmrc whose first line cannot be read keeps its credential steps" DR_FAIL="-n 1 $dr_home/.npmrc" -- \
     "[warn] $dr_home/.npmrc cannot be read, so whether it carries the managed-by header is not checked" \

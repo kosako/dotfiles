@@ -346,9 +346,12 @@ if command -v git >/dev/null 2>&1; then
   if [[ "$(capability_value "$profile" enableGitSigning)" == "true" ]]; then
     if module_active_for_profile "$profile" git-signing; then
       ok "enableGitSigning=true; SSH signing mechanism managed (signing.gitconfig); commit.gpgsign defaults off (managed), opt in per repo/context (local key + commit.gpgsign=true)"
-      if [[ -f "$git_sign_file" && -r "$git_sign_file" ]]; then
+      if [[ "$git_config_answer" == norun ]]; then
+        warn "SSH signer not checked: $git_config_why"
+      elif [[ -f "$git_sign_file" && -r "$git_sign_file" ]]; then
         git_sign_rc=0
         git_sign_program="$(git config --file "$git_sign_file" --get gpg.ssh.program 2>/dev/null)" || git_sign_rc=$?
+        [[ "$git_sign_rc" -eq 0 ]] || git_sign_program=""
         if [[ "$git_sign_rc" -gt 1 ]]; then
           warn "SSH signer not checked: git cannot read gpg.ssh.program from $git_sign_file (value not shown)"
         elif [[ "$git_sign_program" == "~"* ]]; then
@@ -532,14 +535,17 @@ if command -v git >/dev/null 2>&1; then
     else
       warn "gh not on PATH: GitHub HTTPS uses the system credential helper (once gh is installed, chezmoi apply renders the managed one)"
     fi
-  elif [[ -e "$gh_cred_file" || -L "$gh_cred_file" ]]; then
+  elif [[ -f "$gh_cred_file" ]]; then
     if module_active_for_profile "$profile" gh-credential-helper; then
-      action "enableGhCredentialHelper=false but $gh_cred_file lingers; the ~/.gitconfig include still sends GitHub HTTPS to gh — run chezmoi apply to prune it" \
+      action "enableGhCredentialHelper=false but $gh_cred_file lingers; ~/.gitconfig still includes it, so a helper it sets stays in effect — run chezmoi apply to prune it" \
         "\$ chezmoi apply"
     else
-      action "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; the ~/.gitconfig include still sends GitHub HTTPS to gh, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
+      action "enableGhCredentialHelper=false but $gh_cred_file lingers, left by another profile; ~/.gitconfig still includes it, so a helper it sets stays in effect, and this profile does not manage the file, so chezmoi apply will NOT remove it; remove it by hand" \
         "\$ rm -i $(shell_quote_safe "$gh_cred_file")"
     fi
+  elif [[ -e "$gh_cred_file" || -L "$gh_cred_file" ]]; then
+    action "enableGhCredentialHelper=false but $gh_cred_file lingers, and it is not a regular file doctor can reach (a directory, or a link that leads nowhere?), so whether git takes a helper from it is not checked" \
+      "\$ ls -ld $(shell_quote_safe "$gh_cred_file")   # then remove it by hand"
   elif target_unknown "$gh_cred_file"; then
     warn "enableGhCredentialHelper=false but whether $gh_cred_file lingers cannot be told"
   else
@@ -897,7 +903,13 @@ for context in personal work client sandbox agent; do
     # large file, and under pipefail that reads as "no match" (Codex review,
     # PR #250 — same trap as module_active_for_profile).
     elif ! identity_listing="$(git config --file "$identity_file" --list 2>/dev/null)"; then
-      warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed"
+      case "$git_config_answer" in
+        # git reads its global and system files first, for this question too,
+        # and fails it over an error there (2.54.0). One it may not read
+        # ("shut") it goes on without: a failure is the identity file's own.
+        error | relative\ *) item "identity file exists: $identity_file (completeness not checked: $git_config_why)" ;;
+        *) warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed" ;;
+      esac
     else
       # Two kinds of "no value": a key that is UNSET (git config --get exits
       # 1) and a key set to an explicit EMPTY value (exits 0, prints nothing).
@@ -983,9 +995,10 @@ for context in personal work client sandbox agent; do
 done
 
 section "Git remote URLs"
-if [[ "$git_config_answer" == none || "$git_config_answer" == norun ]]; then
+if [[ "$git_config_answer" == none || "$git_config_answer" == norun || "$git_config_answer" == error ]]; then
   # A git that does not run fails every question, and 1 would read as "no
-  # remote".
+  # remote". An error in its global or system configuration fails every
+  # question too (2.54.0): one line here, not one that blames each repo.
   warn "remote URLs not scanned: $git_config_why"
 else
   scanned_repos=0
@@ -1111,8 +1124,10 @@ EOF
     # `before`. `npm config list` prints only the keys a source sets, a
     # `key = value` line each (one a higher source overrides is commented out
     # with `;`), so unset means the listing reads and has no uncommented
-    # `before = ` line in any source. `--long=false` keeps a `long=true` in
-    # some source from adding npm's defaults, `before = null` among them, and
+    # `before = ` line in any source. It reads when it has the age just
+    # answered, which some source sets (11.20.0); an empty one is no listing.
+    # `--long=false` keeps a `long=true` in some source from adding npm's
+    # defaults, `before = null` among them, and
     # `--json=false` keeps a `json=true` from turning the listing into the
     # merged JSON config, which has no such line even for a set `before`.
     # Inside a package npm also lists its package.json publishConfig (used at
@@ -1137,9 +1152,9 @@ EOF
     npm_before_listed=unknown
     if [[ "$npm_age" == "7" && "$npm_before" == "null" && "$npm_age_supported" == true ]] \
       && npm_listing="$(npm_quiet config list --long=false --json=false 2>/dev/null)"; then
-      case $'\n'"$npm_listing" in
+      case $'\n'"$npm_listing"$'\n' in
         *$'\n''before = '*) npm_before_listed=true ;;
-        *) npm_before_listed=false ;;
+        *$'\n''min-release-age = 7'$'\n'*) npm_before_listed=false ;;
       esac
     fi
     npm_before_epoch=""
@@ -1177,8 +1192,10 @@ EOF
     # string, split on commas, trimmed with JavaScript's trim (CR and NBSP
     # too), empty and repeated names dropped. An absent key counts as empty,
     # as that npm excludes nothing. A value that is not a list, a listing that
-    # is not a JSON object or an npm error object (an `error` key holding an
-    # object; a config key named error holds a string and is no error) cannot
+    # is not a JSON object, one without `registry` (every npm has a value for
+    # it, so that is not the merged config) or an npm error object (an `error`
+    # key holding an object; a config key named error holds a string and is
+    # no error) cannot
     # be counted, and an npm that fails cannot be read (it still prints an
     # error object, so its status is checked before node runs): both warn.
     # The listing reaches node on stdin, never in argv (it holds the whole
@@ -1196,6 +1213,7 @@ EOF
           const has = k => Object.prototype.hasOwnProperty.call(c, k)
           if (c === null || typeof c !== "object" || Array.isArray(c)) process.exit(1)
           if (has("error") && c.error !== null && typeof c.error === "object") process.exit(1)
+          if (!has("registry")) process.exit(1)
           if (!has("min-release-age-exclude")) { process.stdout.write("0"); return }
           const v = c["min-release-age-exclude"]
           if (!Array.isArray(v)) process.exit(1)
@@ -2022,8 +2040,11 @@ else
     # `chezmoi status` lines are two status columns, a space, then the path
     # (" M x" / "MM x"), so the path starts at offset 3 — a split on the
     # first space would keep the second column (Codex review, PR #228).
-    action "drift: $line (inspect with: chezmoi diff)" \
-      "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
+    # Never a bare chezmoi diff, which shows every drifted file, a ~/.npmrc
+    # with a credential among them.
+    drift_diff="chezmoi diff $(shell_quote_safe "$HOME/${line:3}")"
+    action "drift: $line (inspect with: $drift_diff)" \
+      "\$ $drift_diff   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
     warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"

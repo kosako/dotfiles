@@ -265,7 +265,7 @@ section "config directory permission"
 # docs/directory-convention.md).
 config_dir="$HOME/.config"
 if [[ -L "$config_dir" ]]; then
-  warn "$config_dir is a symlink; apply may replace or follow it (verify with chezmoi diff)"
+  warn "$config_dir is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$config_dir"))"
 elif [[ -d "$config_dir" ]]; then
   config_mode="$(file_mode "$config_dir" 2>/dev/null || echo unknown)"
   if [[ "$config_mode" == "700" ]]; then
