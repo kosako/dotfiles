@@ -66,6 +66,39 @@ else
   ok "test passed: every step that applies one target comes from chezmoi_apply_step"
 fi
 
+section "unit: what is at a path, and what cannot be told (#767)"
+at_dir="$step_dir/at"
+mkdir -p "$at_dir/dir" "$at_dir/shut"
+: > "$at_dir/file"
+: > "$at_dir/shut/file"
+ln -s file "$at_dir/link"
+ln -s none "$at_dir/dangling"
+ln -s loop "$at_dir/loop"
+ln -s shut/file "$at_dir/link-shut"
+check_state "a file" file path_state "$at_dir/file"
+check_state "a link to one" file path_state "$at_dir/link"
+check_state "a directory" other path_state "$at_dir/dir"
+check_state "a device" other path_state /dev/null
+check_state "nothing at a path" absent path_state "$at_dir/none"
+check_state "nor in a directory that is not there" absent path_state "$at_dir/none/x"
+check_state "nothing at the end of a link" absent path_state "$at_dir/dangling"
+check_state "a file where a directory should be" absent path_state "$at_dir/file/x"
+check_state "a link to itself cannot be told" unknown path_state "$at_dir/loop"
+# path_seen PATH — target_unknown's answer in a word.
+path_seen() { if target_unknown "$1"; then echo unknown; else echo told; fi; }
+check_state "only that is unknown" unknown path_seen "$at_dir/loop"
+check_state "a file is told" told path_seen "$at_dir/file"
+check_state "and so is a missing one" told path_seen "$at_dir/none"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 000 "$at_dir/shut"
+  check_state "a file in a directory that cannot be entered" unknown path_state "$at_dir/shut/file"
+  check_state "one that is not there cannot be told either" unknown path_state "$at_dir/shut/none"
+  check_state "a link into such a directory" unknown path_state "$at_dir/link-shut"
+  chmod 700 "$at_dir/shut"
+fi
+chmod 000 "$at_dir/file"
+check_state "a file that cannot be read is there" file path_state "$at_dir/file"
+
 section "unit: agent-tools targets that are not deployed (#761)"
 check_state "nothing missing" none agent_tools_missing_state 0 0 0
 check_state "nothing missing does not depend on the register" none agent_tools_missing_state 0 null 2

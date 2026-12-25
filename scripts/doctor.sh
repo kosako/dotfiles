@@ -240,22 +240,40 @@ fi
 # name of the key only — values are never read or printed. Gated on enforce,
 # as the header check in the managed drift section is.
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
+# Whether the file names one: yes (on npmrc_secret_lines lines), no, or
+# unknown. In every mode, for the drift section, whose diff would show it.
+npmrc_state="$(path_state "$HOME/.npmrc")"
+npmrc_secret=no
 npmrc_secret_lines=0
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || true)"
-  npmrc_secret_lines="${npmrc_secret_lines:-0}"
+if [[ "$npmrc_state" == unknown ]]; then
+  npmrc_secret=unknown
+elif [[ "$npmrc_state" == file ]]; then
+  # grep exits 1 for a count of 0 and above that when it could not read.
+  npmrc_rc=0
+  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null)" || npmrc_rc=$?
+  if [[ "$npmrc_rc" -eq 0 && "$npmrc_secret_lines" =~ ^[1-9][0-9]*$ ]]; then
+    npmrc_secret=yes
+  elif [[ "$npmrc_rc" -ne 1 ]]; then
+    npmrc_secret=unknown
+  fi
 fi
-if [[ "$npmrc_secret_lines" -gt 0 ]]; then
+if [[ "$npm_mode" == "enforce" && "$npmrc_secret" == yes ]]; then
   section "npmrc credentials (before any chezmoi apply)"
   # npm logout revokes a token with its registry in front and nothing else,
   # and with an unscoped credential in the file npm runs no command at all
   # (ERR_INVALID_AUTH; npm 11.20.0).
-  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
+  npmrc_rc=0
+  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null)" || npmrc_rc=$?
+  if [[ "$npmrc_rc" -eq 1 ]]; then
+    npmrc_logout_lines=0
+  elif [[ "$npmrc_rc" -ne 0 || ! "$npmrc_logout_lines" =~ ^[1-9][0-9]*$ ]]; then
+    npmrc_logout_lines="" # which kind the lines are is not known: both steps
+  fi
   npmrc_steps=()
-  if [[ "$npmrc_secret_lines" -gt "${npmrc_logout_lines:-0}" ]]; then
+  if [[ -z "$npmrc_logout_lines" || "$npmrc_secret_lines" -gt "$npmrc_logout_lines" ]]; then
     npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
   fi
-  if [[ "${npmrc_logout_lines:-0}" -gt 0 ]]; then
+  if [[ "$npmrc_logout_lines" != 0 ]]; then
     # Not a command to paste: without --registry npm logs out of the default
     # one, whose token may be none of these, and a registry is not shown.
     npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
@@ -1783,13 +1801,27 @@ section "managed-path orphans"
 # bootout (Codex review on PR #731). They still count as orphans. A launchd
 # module without such a section fails the LP case of test-doctor.sh (#765).
 orphan_count=0
+orphan_unread=0
 while IFS= read -r module; do
   [[ -z "$module" ]] && continue
   while IFS= read -r managed_path; do
     [[ -z "$managed_path" ]] && continue
     target="$HOME/$managed_path"
-    [[ -f "$target" ]] || continue
-    grep -q "Managed by chezmoi" "$target" 2>/dev/null || continue
+    if [[ ! -f "$target" ]]; then
+      if target_unknown "$target"; then
+        orphan_unread=$((orphan_unread + 1))
+        warn "whether $target exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header"
+      fi
+      continue
+    fi
+    orphan_rc=0
+    grep -q "Managed by chezmoi" "$target" 2>/dev/null || orphan_rc=$?
+    if [[ "$orphan_rc" -gt 1 ]]; then
+      orphan_unread=$((orphan_unread + 1))
+      warn "could not read $target, so whether it carries the managed-by header is not checked"
+      continue
+    fi
+    [[ "$orphan_rc" -eq 0 ]] || continue
     if module_active_for_profile "$profile" "$module"; then
       item "managed and active: $target"
     elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
@@ -1802,7 +1834,7 @@ while IFS= read -r module; do
     fi
   done < <(module_paths "$module")
 done < <(known_modules)
-if [[ "$orphan_count" -eq 0 ]]; then
+if [[ "$orphan_count" -eq 0 && "$orphan_unread" -eq 0 ]]; then
   ok "no managed-path orphans"
 fi
 
@@ -1855,16 +1887,28 @@ else
       drift_gates=$((drift_gates + 1))
       continue
     fi
-    # The diff of a ~/.npmrc with a credential shows the credential.
-    if [[ "$npmrc_secret_lines" -gt 0 && "$line" == ??" .npmrc" ]]; then
-      warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
+    # The diff of a ~/.npmrc with a credential shows the credential: only one
+    # that names none for certain gets it.
+    if [[ "$npmrc_secret" != no && "$line" == ??" .npmrc" ]]; then
+      if [[ "$npmrc_secret" == unknown ]]; then
+        action "drift: $line — do not run chezmoi diff on it: it could not be read, and the diff would show a credential it may name" \
+          "\$ ls -ld $(shell_quote_safe "$HOME/.npmrc")   # give this user read permission on it, and search permission on the directories above it, then run doctor again"
+      elif [[ "$npm_mode" == "enforce" ]]; then
+        warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
+      else
+        action "drift: $line — do not run chezmoi diff on it, which would show the credential it names" \
+          "edit $(shell_quote_safe "$HOME/.npmrc"): take the credential out, and revoke it where it was issued if it is no longer used, before a chezmoi apply that writes or removes the file"
+      fi
       continue
     fi
     # `chezmoi status` lines are two status columns, a space, then the path
     # (" M x" / "MM x"), so the path starts at offset 3 — a split on the
     # first space would keep the second column (Codex review, PR #228).
-    action "drift: $line (inspect with: chezmoi diff)" \
-      "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
+    # Never a bare chezmoi diff, which shows every drifted file, a ~/.npmrc
+    # with a credential among them.
+    drift_diff="chezmoi diff $(shell_quote_safe "$HOME/${line:3}")"
+    action "drift: $line (inspect with: $drift_diff)" \
+      "\$ $drift_diff   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
     warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
@@ -1877,14 +1921,23 @@ else
 fi
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  # Credential lines are an action near the top, before every chezmoi apply.
-  [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
-  if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then
+if [[ "$npm_mode" == "enforce" && ( "$npmrc_state" == file || "$npmrc_state" == unknown ) ]]; then
+  # Two questions, and one can be answered without the other. Credential
+  # lines are an action near the top, before every chezmoi apply.
+  npmrc_unread=""
+  case "$npmrc_secret" in
+    no) ok "npmrc names no credential (_auth, _authToken, _password)" ;;
+    unknown) npmrc_unread="credentials" ;;
+  esac
+  if ! npmrc_head="$(head -n 1 "$HOME/.npmrc" 2>/dev/null)"; then
+    npmrc_unread+="${npmrc_unread:+ or }the managed-by header"
+  elif [[ "$npmrc_head" == *"Managed by chezmoi"* ]]; then
     ok "npmrc managed-by header present"
   else
     warn "npmrc lacks the managed-by header (overwritten by a tool? chezmoi apply restores it)"
   fi
+  [[ -z "$npmrc_unread" ]] \
+    || warn "$HOME/.npmrc cannot be read, so whether it carries $npmrc_unread is not checked"
 fi
 
 # Probe commands shared by the AI-harness accumulation watchers (#139,

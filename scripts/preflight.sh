@@ -46,14 +46,21 @@ else
   warn "Xcode Command Line Tools: not configured"
 fi
 
-section "existing home files"
-for file in "$HOME/.gitconfig" "$HOME/.npmrc"; do
-  if [[ -e "$file" ]]; then
-    warn "exists: $file"
+# report_existing FILE [EXISTS_NOTE [ABSENT_NOTE]] — whether there is a file,
+# or a link, that apply would replace; "absent" only when that is certain.
+report_existing() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    warn "exists: $1${2:-}"
+  elif target_unknown "$1"; then
+    warn "whether $1 exists cannot be told (a directory on its path cannot be entered)"
   else
-    ok "absent: $file"
+    ok "absent: $1${3:-}"
   fi
-done
+}
+
+section "existing home files"
+report_existing "$HOME/.gitconfig"
+report_existing "$HOME/.npmrc"
 
 section "shell config (apply impact)"
 # When shell-extra is active for this profile, apply replaces ~/.zshenv,
@@ -258,7 +265,7 @@ section "config directory permission"
 # docs/directory-convention.md).
 config_dir="$HOME/.config"
 if [[ -L "$config_dir" ]]; then
-  warn "$config_dir is a symlink; apply may replace or follow it (verify with chezmoi diff)"
+  warn "$config_dir is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$config_dir"))"
 elif [[ -d "$config_dir" ]]; then
   config_mode="$(file_mode "$config_dir" 2>/dev/null || echo unknown)"
   if [[ "$config_mode" == "700" ]]; then
@@ -271,15 +278,13 @@ else
 fi
 
 section "existing Git config"
-if [[ -e "$HOME/.config/git/config" ]]; then
-  warn "exists: $HOME/.config/git/config"
-else
-  ok "absent: $HOME/.config/git/config"
-fi
+report_existing "$HOME/.config/git/config"
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   if [[ -e "$identity_file" ]]; then
     item "identity file already present: $identity_file"
+  elif target_unknown "$identity_file"; then
+    warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)"
   fi
 done
 # git-ignore apply impact (#248): with the module active, apply replaces
@@ -293,11 +298,9 @@ done
 # the managed ~/.gitconfig does not pin it (docs/git-ignore.md).
 global_ignore="$HOME/.config/git/ignore"
 if module_active_for_profile "$profile" git-ignore; then
-  if [[ -e "$global_ignore" ]]; then
-    warn "exists: $global_ignore — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)"
-  else
-    ok "absent: $global_ignore (apply creates the managed global gitignore)"
-  fi
+  report_existing "$global_ignore" \
+    " — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)" \
+    " (apply creates the managed global gitignore)"
   if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_excludes_file_setting)"
     case "$excludes_setting" in

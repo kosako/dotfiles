@@ -6861,8 +6861,8 @@ chmod +x "$hg_fakecz/chezmoi"
 hg_listed=1 PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
   "[info] 1. ${hg_wired_incomplete#"[warn] "}" "${hg_redeploy_steps}personal-git-identity-gate" "$hg_disarms_step" \
   "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)" \
-  "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff)" \
-  "[warn] drift: MM .npmrc (inspect with: chezmoi diff)" \
+  "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-push"))" \
+  "[warn] drift: MM .npmrc (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.npmrc"))" \
   ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply" \
   "enableGitHookGates=false"
 #        --actions-only ends with the same list and the same count.
@@ -6877,8 +6877,8 @@ fi
 # HG-2c) with the deploy complete the same status is plain drift, file by file.
 hg_setup 1 "${hg_all[@]}"
 PATH="$hg_fakecz:$PATH" hg_expect "wired + complete deploy + the same chezmoi status -> each file its own drift action" -- \
-  "[warn] drift:  D .config/git-hook-gates/hooks.gitconfig (inspect with: chezmoi diff)" \
-  "[warn] drift: MD .config/git-hook-gates/hooks/pre-commit (inspect with: chezmoi diff)" \
+  "[warn] drift:  D .config/git-hook-gates/hooks.gitconfig (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks.gitconfig"))" \
+  "[warn] drift: MD .config/git-hook-gates/hooks/pre-commit (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-commit"))" \
   ! "files of the git hook gates, which the next chezmoi apply removes" "agent-tools deploy is incomplete"
 rm -rf "$hg_fakecz"
 # HG-3) wired + all four present but one gate not executable -> the same.
@@ -9805,7 +9805,8 @@ fi
 #     With a chezmoi that reports ~/.npmrc as drifted, the credentials' action
 #     still comes before every chezmoi step of the list, and no step diffs
 #     the file: the diff would show them, and an apply first would take away
-#     what revoking them needs (Codex review on PR #769). Each kind of line
+#     what revoking them needs (Codex review on PR #769). Another drifted
+#     file's diff names that file, since a bare chezmoi diff shows them all. Each kind of line
 #     alone gets its own steps only.
 dr_fakecz="$fixture_home/dr-fakecz"
 mkdir -p "$dr_fakecz"
@@ -9827,8 +9828,8 @@ dr_drifted() {
     && steps_consecutive "$out" "$2" "$dr_apply" \
     && expect_report "$out" \
       "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps" \
-      "[warn] drift:  M .zshrc (inspect with: chezmoi diff)" \
-      ! "$3" "\$ npm logout" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
+      "[warn] drift:  M .zshrc (inspect with: chezmoi diff $(shell_quote_safe "$dr_home/.zshrc"))" \
+      ! "chezmoi diff)" "chezmoi diff   #" "$3" "\$ npm logout" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
     && unlisted_count_ok "$out" 1; then
     ok "test passed: a drifted npmrc with $1 -> its steps come before every chezmoi step, and no diff of the file"
   else
@@ -9843,6 +9844,95 @@ dr_plant "; //registry.npmjs.org/:_authToken=secret-placeholder-value"
 dr_drifted "a token in a comment" "$dr_by_hand" "$dr_logout"
 dr_plant "_authToken=secret-placeholder-value"
 dr_drifted "a token without a registry" "$dr_by_hand" "$dr_logout"
+#     Where the mode does not manage the file, there is no npmrc action to
+#     point at, and still no diff (#767).
+dr_report="$fixture_home/.dotfiles-npm-report"
+copy_repo_fixture "$dr_report"
+set_capability_all "$dr_report" npmHardeningMode report
+doctor_expect "a drifted npmrc with a credential under npmHardeningMode=report -> no diff of the file" \
+  env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$dr_report/scripts/doctor.sh" personal -- \
+  "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential it names" \
+  "        edit $dr_npmrc: take the credential out, and revoke it where it was issued if it is no longer used, before a chezmoi apply that writes or removes the file" \
+  ! "chezmoi diff $dr_npmrc" "the npmrc action has the steps" "that name a credential" "secret-placeholder-value"
+rm -rf "$dr_report"
+
+# DRIFT-A2) Unreadable (#767), it is neither clean nor headerless; and for
+# work, which does not manage it, the orphan scan says it could not look
+# instead of "no managed-path orphans". Skipped as root (root reads mode 000).
+if [[ "$(id -u)" != "0" ]]; then
+  chmod 000 "$dr_home/.npmrc"
+  doctor_expect "an unreadable ~/.npmrc is not checked, never clean" env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$SCRIPT_DIR/doctor.sh" personal -- \
+    "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked" \
+    "~[warn] drift: MM .npmrc — do not run chezmoi diff on it: it could not be read" \
+    ! "npmrc names no" "npmrc lacks" "Permission denied" "no managed-path orphans" "chezmoi diff $dr_npmrc"
+  doctor_expect "an unreadable ~/.npmrc leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] could not read $dr_home/.npmrc, so whether it carries the managed-by header is not checked" \
+    ! "no managed-path orphans"
+  chmod 600 "$dr_home/.npmrc"
+  # Readable, but one of the two reads of it gives no answer: a grep that
+  # failed, whatever it printed, or that ended with 0 and printed no count.
+  # The other read keeps its line, and a file that may name a credential
+  # gets no diff.
+  dr_bin="$fixture_home/dr-bin"
+  mkdir -p "$dr_bin"
+  printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) printf "%%s" "$DR_SAYS"; exit "$DR_RC" ;; esac\nexec /usr/bin/grep "$@"\n' > "$dr_bin/grep"
+  printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) echo "# Managed by chezmoi"; exit 1 ;; esac\nexec /usr/bin/head "$@"\n' > "$dr_bin/head"
+  chmod +x "$dr_bin/grep" "$dr_bin/head"
+  # dr_broken LABEL VAR=VALUE... -- EXPECT... — one run with those two and a
+  # chezmoi that reports the file as drifted.
+  dr_broken() {
+    local label="$1" vars=()
+    shift
+    while [[ "$1" != -- ]]; do vars+=("$1"); shift; done
+    doctor_expect "$label" env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_bin:$dr_fakecz:$PATH" "${vars[@]}" "$SCRIPT_DIR/doctor.sh" personal "$@"
+  }
+  for dr_says in "2 0" "2 9" "0 " "0 text"; do
+    dr_broken "a ~/.npmrc whose count gives no answer (exit ${dr_says%% *}, printed '${dr_says#* }') may name a credential" \
+      DR_FAIL='_(auth|password)' DR_RC="${dr_says%% *}" DR_SAYS="${dr_says#* }" -- \
+      "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials is not checked" "[ok] npmrc managed-by header present" \
+      "[warn] drift: MM .npmrc — do not run chezmoi diff on it: it could not be read, and the diff would show a credential it may name" \
+      "        \$ ls -ld $dr_npmrc   # give this user read permission on it, and search permission on the directories above it, then run doctor again" \
+      ! "npmrc names no" "npmrc lacks" "chezmoi diff $dr_npmrc" "that name a credential"
+  done
+  dr_broken "a count that ended with 1 is none, whatever it printed" DR_FAIL='_(auth|password)' DR_RC=1 DR_SAYS=9 -- \
+    "[ok] npmrc names no credential (_auth, _authToken, _password)" "[warn] drift: MM .npmrc (inspect with: chezmoi diff $dr_npmrc)" \
+    ! "that name a credential" "cannot be read"
+  dr_broken "a ~/.npmrc whose first line cannot be read keeps its credential steps" DR_FAIL="-n 1 $dr_home/.npmrc" -- \
+    "[warn] $dr_home/.npmrc cannot be read, so whether it carries the managed-by header is not checked" \
+    "~[warn] npmrc has 1 line(s) that name a credential" "$dr_by_hand" \
+    "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps" \
+    ! "npmrc names no" "npmrc lacks" "npmrc managed-by header present" "chezmoi diff $dr_npmrc"
+  for dr_says in "2 0" "2 9" "0 " "0 text"; do
+    dr_broken "credential lines whose kind gives no answer (exit ${dr_says%% *}, printed '${dr_says#* }') get the steps of both kinds" \
+      DR_FAIL=':_authToken[' DR_RC="${dr_says%% *}" DR_SAYS="${dr_says#* }" -- \
+      "~[warn] npmrc has 1 line(s) that name a credential" "$dr_by_hand" "$dr_logout"
+  done
+  dr_broken "a count of the kind that ended with 1 is none, whatever it printed" DR_FAIL=':_authToken[' DR_RC=1 DR_SAYS=1 -- \
+    "~[warn] npmrc has 1 line(s) that name a credential" "$dr_by_hand" ! "$dr_logout"
+  rm -rf "$dr_bin"
+  mkdir -p "$dr_home/.config/herdr"
+  chmod 000 "$dr_home/.config/herdr"
+  doctor_expect "a directory that cannot be entered leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] whether $dr_home/.config/herdr/config.toml exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header" \
+    ! "no managed-path orphans" "could not read $dr_home/.npmrc"
+  chmod 700 "$dr_home/.config/herdr"
+  rmdir "$dr_home/.config/herdr"
+  # A link into a directory that cannot be entered (Codex review on PR #776).
+  mkdir "$dr_home/shut"
+  mv "$dr_home/.npmrc" "$dr_home/shut/npmrc"
+  ln -s shut/npmrc "$dr_home/.npmrc"
+  chmod 000 "$dr_home/shut"
+  doctor_expect "a ~/.npmrc linked into a directory that cannot be entered is not checked" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal -- \
+    "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked" \
+    ! "npmrc names no" "npmrc lacks"
+  doctor_expect "a ~/.npmrc linked into a directory that cannot be entered leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] whether $dr_home/.npmrc exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header" \
+    ! "no managed-path orphans"
+  chmod 700 "$dr_home/shut"
+  rm -f "$dr_home/.npmrc"
+  mv "$dr_home/shut/npmrc" "$dr_home/.npmrc"
+  rmdir "$dr_home/shut"
+fi
 rm -rf "$dr_fakecz"
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the

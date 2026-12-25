@@ -154,6 +154,49 @@ else
   printf '%s\n' "$pf_out" >&2
   miss "preflight must exit 0 with a 0700 config dir"
 fi
+# A symlink: the diff it names is of that directory alone. A bare chezmoi diff
+# shows every drifted file, a ~/.npmrc with a credential among them (#767).
+mv "$perm_home/.config" "$perm_home/config-target"
+ln -s "$perm_home/config-target" "$perm_home/.config"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] \
+  && grep -Fxq "[warn] $perm_home/.config is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$perm_home/.config"))" <<< "$pf_out"; then
+  pass "a symlinked config dir is warned, with a diff of that directory alone"
+else
+  printf '%s\n' "$pf_out" >&2
+  miss "a symlinked config dir should be warned with a diff of that directory alone (exit $pf_rc)"
+fi
+rm -f "$perm_home/.config"
+mv "$perm_home/config-target" "$perm_home/.config"
+# A link that leads nowhere is not "absent" either: apply replaces it (#767).
+ln -s none "$perm_home/.npmrc"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "[warn] exists: $perm_home/.npmrc" "[ok] absent: $perm_home/.gitconfig"; then
+  pass "a link that leads nowhere is there, a missing file is absent"
+else
+  miss "a link that leads nowhere should be reported as there (exit $pf_rc)"
+fi
+rm -f "$perm_home/.npmrc"
+# A file in a directory that cannot be entered is not "absent" (#767).
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  mkdir "$perm_home/.config/git"
+  chmod 000 "$perm_home/.config/git"
+  pf_rc=0
+  pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+    "[warn] whether $perm_home/.config/git/config exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether $perm_home/.config/git/ignore exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether the identity file $perm_home/.config/git/work.gitconfig exists cannot be told (a directory on its path cannot be entered)" \
+    "[ok] absent: $perm_home/.npmrc" ! "absent: $perm_home/.config/git/"; then
+    pass "files in a directory that cannot be entered are not called absent"
+  else
+    miss "files in a directory that cannot be entered must not be called absent (exit $pf_rc)"
+  fi
+  chmod 700 "$perm_home/.config/git"
+  rmdir "$perm_home/.config/git"
+fi
 
 # 5b. git-ignore apply impact (#248): personal manages ~/.config/git/ignore
 #     (git's default global excludes file), so an existing one warns with the
