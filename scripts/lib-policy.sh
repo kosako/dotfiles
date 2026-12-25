@@ -1156,13 +1156,16 @@ deployed_executable() {
 # BODYs, each the end of a body's path (#766). It does not read shell: only
 # the form the templates render says yes, and only no trace of a BODY says no.
 #   registered  a hook's command is a BODY's absolute path, bare or in single
-#               quotes, with at most ` 2>/dev/null` after it
-#   mentioned   a hook's command or arguments hold a BODY in any other form
-#               (an argument after it, double quotes, a variable, a script
-#               given to sh -c, a comment): it may run it, or not
+#               quotes, with at most ` 2>/dev/null` after it, and no "args"
+#   mentioned   a hook holds a BODY in any other form (an argument after it,
+#               double quotes, a variable, a script given to sh -c, a
+#               comment): it may run it, or not. Quotes, backslashes and line
+#               continuations are taken off for the search, so a path with
+#               some in the middle is found
 #   none        none holds one. A longer file name or directory name (-local,
-#               .bak, my-…) is another file; a status message or a permission
-#               rule runs nothing
+#               .bak, my-…) is another file, unless the text has a backslash
+#               (what looks like a letter may be a \n). A status message or
+#               a permission rule runs nothing
 #   no-json     the file is not one strict JSON object, and its text holds a
 #               BODY: it may register it
 #   no-jq       there is no jq that runs, so the file is not judged
@@ -1172,19 +1175,20 @@ hook_registration_state() {
   local file="$1" state body body_args=()
   shift
   if [[ -f "$file" ]]; then
-    # Quotes, backslashes and line continuations are taken off before the
-    # search, so a path with some in the middle is found too.
     if state="$(jq -R -s -r "$strict_json_def"'
         strict_json
         | if type != "object" then error("no object") else . end
         | [.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects] as $hooks
         | ("(?:" + ($ARGS.positional | map(gsub("\\."; "\\.")) | join("|")) + ")") as $body
-        | if any($hooks[].command | strings;
+        | ("(?<![A-Za-z0-9._-]|[^ -~\\t\\n])" + $body + "(?![A-Za-z0-9._-]|[^ -~\\t\\n])") as $whole
+        | if any($hooks[] | select(has("args") | not) | .command | strings;
               test("\\A/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + "(?: 2>/dev/null)?\\z")
               or test("\\A\u0027/(?:[^\u0027]*/)?" + $body + "\u0027(?: 2>/dev/null)?\\z"))
           then "registered"
-          elif any($hooks[] | .command, .args | .. | strings | gsub("\\\\\\n|[\"\u0027\\\\]"; "");
-              test("(?<![A-Za-z0-9._-]|[^ -~\\t\\n])" + $body + "(?![A-Za-z0-9._-]|[^ -~\\t\\n])"))
+          elif any($hooks[] | del(.statusMessage) | .. | strings;
+              gsub("\\\\\\n|[\"\u0027\\\\]"; "") as $bare
+              | if contains("\\") then $bare | test($body)
+                else (., $bare) | test($whole) end)
           then "mentioned"
           else "none"
           end' --args "$@" 2>/dev/null < "$file")"; then

@@ -140,6 +140,13 @@ check_state "in a command substitution" mentioned hook_reg 'X=\"$(/x/scripts/per
 check_state "as a variable's default" mentioned hook_reg '${HOOK:-/x/scripts/personal-a-hook}'
 check_state "in the arguments" mentioned hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-ec", "exec /x/scripts/personal-a-hook --flag"]}]}]}}'
+check_state "the body with arguments of its own" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "/x/scripts/personal-a-hook", "args": ["--flag"]}]}]}}'
+check_state "in a field doctor does not know" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "$HOOK", "env": {"HOOK": "/x/scripts/personal-a-hook"}}]}]}}'
+check_state "before a newline written as an escape" mentioned hook_reg "printf 'scripts/personal-a-hook\\\\n' | sh"
+check_state "after a newline written as an escape" mentioned hook_reg "printf 'cd /x\\\\nscripts/personal-a-hook --flag' | sh"
+check_state "a name that goes on after its quotes" mentioned hook_reg '\"/x/scripts/personal-a-hook\"-local'
 check_state "a name that goes on with a variable" mentioned hook_reg '/x/scripts/personal-a-hook$SUFFIX'
 check_state "a name that goes on with a blank in quotes" mentioned hook_reg "'/x/scripts/personal-a-hook copy'"
 check_state "the same after a command substitution" mentioned hook_reg '\"$(pwd)/scripts/personal-a-hook copy\"'
@@ -150,7 +157,7 @@ check_state "as what another command prints" mentioned hook_reg "'/bin/echo' '/x
 check_state "in a comment of a script for a shell" mentioned hook_reg "sh -c 'true # /x/scripts/personal-a-hook'"
 check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
 check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a-hook-local"
-check_state "also after quotes" none hook_reg '\"/x/scripts/personal-a-hook\"-local'
+check_state "also in quotes" none hook_reg '\"$HOME/scripts/personal-a-hook-local\" --flag'
 check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
 check_state "so is one that goes on in Japanese" none hook_reg "/x/scripts/personal-a-hook旧"
 check_state "so is one in a directory whose name ends the same" none hook_reg "/x/my-scripts/personal-a-hook"
