@@ -1155,17 +1155,18 @@ deployed_executable() {
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
 # BODYs, each the end of a body's path (#766). It does not read shell: only
 # the form the templates render says yes, and only no trace of a BODY says no.
-#   registered  a hook's command is a BODY's absolute path, bare or in single
-#               quotes, with at most ` 2>/dev/null` after it, and no "args"
-#   mentioned   a hook holds a BODY in any other form (an argument after it,
-#               double quotes, a variable, a script given to sh -c, a
-#               comment): it may run it, or not. Quotes, backslashes and line
-#               continuations are taken off for the search, so a path with
-#               some in the middle is found
-#   none        none holds one. A longer file name or directory name (-local,
-#               .bak, my-…) is another file, unless the text has a backslash
-#               (what looks like a letter may be a \n). A status message or
-#               a permission rule runs nothing
+#   registered  a command hook without "args" whose command is a BODY's
+#               absolute path, bare or in single quotes, with at most
+#               ` 2>/dev/null` after it
+#   mentioned   anything else under "hooks", whatever its shape, holds a BODY
+#               (an argument after it, double quotes, a variable, a script
+#               given to sh -c, a comment, another field): it may run it, or
+#               not. Quotes, backslashes and line continuations are taken off
+#               for the search, so a path with some in the middle is found
+#   none        nothing there holds one, a status message aside. A longer
+#               file name (-local, .bak) is another file, but only in a text
+#               of path characters, blanks and quotes: with any other
+#               character in it ($, \, ;), what follows may be no file name
 #   no-json     the file is not one strict JSON object, and its text holds a
 #               BODY: it may register it
 #   no-jq       there is no jq that runs, so the file is not judged
@@ -1178,17 +1179,17 @@ hook_registration_state() {
     if state="$(jq -R -s -r "$strict_json_def"'
         strict_json
         | if type != "object" then error("no object") else . end
-        | [.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects] as $hooks
         | ("(?:" + ($ARGS.positional | map(gsub("\\."; "\\.")) | join("|")) + ")") as $body
-        | ("(?<![A-Za-z0-9._-]|[^ -~\\t\\n])" + $body + "(?![A-Za-z0-9._-]|[^ -~\\t\\n])") as $whole
-        | if any($hooks[] | select(has("args") | not) | .command | strings;
+        | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
+              | select(.type == "command" and (has("args") | not)) | .command | strings;
               test("\\A/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + "(?: 2>/dev/null)?\\z")
               or test("\\A\u0027/(?:[^\u0027]*/)?" + $body + "\u0027(?: 2>/dev/null)?\\z"))
           then "registered"
-          elif any($hooks[] | del(.statusMessage) | .. | strings;
+          elif any(.hooks | walk(if type == "object" then del(.statusMessage) else . end) | .. | strings;
               gsub("\\\\\\n|[\"\u0027\\\\]"; "") as $bare
-              | if contains("\\") then $bare | test($body)
-                else (., $bare) | test($whole) end)
+              | if test("\\A(?:[A-Za-z0-9 \\t\"\u0027/._~-]|[^\\x00-\\x7f])*\\z")
+                then (., $bare) | test($body + "(?![A-Za-z0-9._-]|[^\\x00-\\x7f])")
+                else $bare | test($body) end)
           then "mentioned"
           else "none"
           end' --args "$@" 2>/dev/null < "$file")"; then

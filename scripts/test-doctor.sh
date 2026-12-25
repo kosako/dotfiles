@@ -4058,7 +4058,7 @@ doctor_expect "HK-b: disableAllHooks is an action, another CLAUDE_CONFIG_DIR a w
   "~[warn] enableGitHubIsolatedReader=true; PreToolUse hook registered in managed settings.json but the body is absent, or not a file this user can read and execute ($hk_bodies/personal-safe-gh-hook; " \
   "~[warn] enableQualityLoopHooks=true; managed ~/.claude/settings.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-fast-edit-check (in " \
   ! "$hk_switch_on" "no project-level Claude allow rule covers"
-printf '{"hooks": {"Stop": [{"hooks": [{"command": "%s/personal-tool-call-record-hook"}, {"command": "%s/personal-ja-reply-guard"}, {"command": "%s/personal-instruction-update-notice"}, {"command": "%s/.local/share/bridge-one/hook/current/bin/permission-request"}]}]}}\n' \
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "%s/personal-tool-call-record-hook"}, {"type": "command", "command": "%s/personal-ja-reply-guard"}, {"type": "command", "command": "%s/personal-instruction-update-notice"}, {"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin/permission-request"}]}]}}\n' \
   "$hk_bodies" "$hk_bodies" "$hk_bodies" "$hk_home" > "$hk_live"
 hk_dir=""
 hk_left="registration lingers in $hk_live (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand"
@@ -5225,8 +5225,8 @@ doctor_expect "a live file that is no JSON but names a hook body says to make it
 printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c %s"}]}]}}\n' "'true # /x/agent-tools/scripts/personal-changed-scope-qa'" > "$fixture_home/.claude/settings.json"
 doctor_expect "a hook command that only names a hook body is to be looked at" \
   env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal --actions-only -- \
-  "~enableQualityLoopHooks=false but a hook command in $fixture_home/.claude/settings.json names the quality-loop hook's script in a form doctor does not judge, so it may still run" \
-  "        open $ql_claude_q, look at the hook commands that name personal-fast-edit-check or personal-changed-scope-qa, and delete the entry of each that runs it, keeping the rest of the file" \
+  "~enableQualityLoopHooks=false but something under \"hooks\" in $fixture_home/.claude/settings.json holds the path of the quality-loop hook's script in a form doctor does not judge, so it may still run" \
+  "        open $ql_claude_q, look at each hook entry that holds personal-fast-edit-check or personal-changed-scope-qa in any of its fields, and delete those that run it, keeping the rest of the file" \
   ! "quality-loop hook registration lingers in $fixture_home/.claude"
 #     QL-f3c) valid JSON and no jq that runs: nothing is wrong with the file,
 #            so there is no step for it (Codex review, PR #775).

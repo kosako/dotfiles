@@ -235,9 +235,10 @@ section ごとの内容は次のとおり。
 - OpenCode(report-only): `opencode` の presence、`opencode-settings` module が active な profile では managed な permission 床 `~/.config/opencode/opencode.json` の presence — 無ければ apply 手順の action、非 active なら not managed。credential store `~/.local/share/opencode/auth.json` は**存在のみ**で中身も provider 名も読まない(#234)。agent-tools の plugin(`plugins/personal-*.js`)は静的に、global の plugins dir にあるかと、`personal-agent-tools` の init(OpenCode の既存の log の目印の行で「確認できた / 未確認(理由つき)」。いちばん新しい目印の build_id が配置中の marker と一致するときだけ確認できた。過去の起動の証拠で、直近の起動の成功ではない。log の行は出さない。#311)と、二重読込(`.ts` / `.mjs` の併置・単数形 `plugin/` dir・OpenCode が読む設定 — managed の床と `OPENCODE_CONFIG` の指す file — の `plugin` 欄に同じ名前。読まれていない `opencode.local.json` だけなら注記)を報告する — OpenCode は起動しない(`opencode debug config` でさえ DB に書き込むため)、設定ファイルは `plugin` 欄だけを読み表示しない。`opencode.local.json` があるのに `OPENCODE_CONFIG` が未設定 / 別 file を指す場合も報告する(未設定のときは `~/.zshrc.local` に `OPENCODE_CONFIG` という文字列があるかだけを見て、あれば非対話 shell 由来として中立表示。中身は表示しない。#263)。この section の末尾に enforceAiSandbox(sandbox ブロックと human-legit write gate の live state)の行も出る。
 - hook の節に共通(#766): agent-tools や Bridge One が配備する body は、読んで実行できる通常の file でなければ warn にする。
   capability が off のときは、live の `~/.claude/settings.json` に登録が残っていないかを見る。safe-gh と quality loop は `~/.codex/hooks.json` も見る。
-  shell の書き方は読み解かない。template が書く形(絶対 path そのままか、一重引用符で囲んだもの。後ろは ` 2>/dev/null` だけで、`args` は無い)なら、残っているとする。
-  ほかの形で hook の項目に body の path があれば(引数付き、二重引用符、変数、`sh -c` の中、コメントなど)、動くかは判定せず、開いて見る手順を action に出す。
-  path がどこにも無ければ、残っていないとする。名前の続く別の file(`-local`、`.bak`)、許可の rule、表示の文は数えない。
+  shell の書き方は読み解かない。template が書く形なら、残っているとする。`type` が `command` で `args` が無く、command が絶対 path そのままか一重引用符で囲んだもの(後ろは ` 2>/dev/null` だけ)のこと。
+  `hooks` の下に、ほかの形で body の path があれば(引数付き、二重引用符、変数、`sh -c` の中、コメント、別の項目など)、動くかは判定せず、開いて見る手順を action に出す。
+  path がどこにも無ければ、残っていないとする。許可の rule と、表示の文(`statusMessage`)は数えない。
+  `-local` や `.bak` のように名前の続く別の file も数えないが、これは文字列が path の文字、空白、引用符だけのときに限る。`$` や `\` などを含むか、閉じ引用符の後に名前が続くときは、別の file と決めずに見る手順を出す。
   残るのは、apply 前の flip、profile の切替、手で書いた登録。file ごとに action にし、`--actions-only` にも出す。中身は出さない。
   その profile が file を管理していれば `chezmoi apply` を、管理していなければ hook の項目を手で消す手順を出す(#200 / #201)。手で書いた設定と見分けられないので、file ごと消す手順は出さない。
   JSON でない file では、本文に path があれば、JSON に直して doctor をやり直す action を出す。

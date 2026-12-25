@@ -3027,7 +3027,7 @@ fi
 # chezmoiignore drops the source but never prunes the target, so it is
 # removed by hand (#201). Report each such file as an action (it must reach
 # --actions-only), as hook_registration_state in lib-policy.sh reads it;
-# never echo its contents. A command that names a body in a form not judged
+# never echo its contents. An entry that holds a body in a form not judged
 # there is an action to look at it, not to delete it. One that jq cannot read as JSON but whose text
 # names a body is an action too: made JSON first, then looked at again (Codex
 # review, PR #775). Any other that is there but not a regular file, or cannot
@@ -3060,8 +3060,8 @@ report_lingering_hook() {
       none) continue ;;
       mentioned)
         found=1
-        action "$capability=false but a hook command in $live names the $label's script in a form doctor does not judge, so it may still run" \
-          "open $(shell_quote_safe "$live"), look at the hook commands that name $bodies, and delete the entry of each that runs it, keeping the rest of the file"
+        action "$capability=false but something under \"hooks\" in $live holds the path of the $label's script in a form doctor does not judge, so it may still run" \
+          "open $(shell_quote_safe "$live"), look at each hook entry that holds $bodies in any of its fields, and delete those that run it, keeping the rest of the file"
         continue
         ;;
       no-json)
