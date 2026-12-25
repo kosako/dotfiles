@@ -195,10 +195,11 @@ launchd の job を見る 3 つの節(private-backup auto、CI runner autostart�
 - 読み込まれていれば、状態と、最後の run の終わり方(終了コード、signal、まだ終わっていない)を読む。signal で終わった run には
   終了コードの行が無い。どちらの行も無ければ、終わり方は未確認の warn にする。
 - 答えない、ほかの失敗、状態の行が無いときは、未確認の warn。`launchctl` が無ければ item。
-- 読み込まれている定義を、置いた plist と比べる(program の引数、`PATH`、間隔、時刻)。launchd は読み込んだときの定義で動き
+- 読み込まれている定義を、置いた plist と比べる(program と引数、`PATH`、間隔、時刻)。launchd は読み込んだときの定義で動き
   続けるので、plist を変えて apply しただけでは効かない。違えば、違う項目の名前と、bootout と bootstrap の action を出す。
-  `RunAtLoad`、`KeepAlive`、時間の上限は比べない(`launchctl` の出す形が plist と違うため)。wrapper の中身を変えたことも
-  ここでは分からない。
+  どちらかに読み切れない形があれば(型の違う値、改行を含む値、2 つ以上の時刻、知らない形の行)、同じとも違うとも
+  言わず、未確認の warn にする。`RunAtLoad`、`KeepAlive`、時間の上限は比べない(`launchctl` の出す形が plist と違うため)。
+  wrapper の中身を変えたこともここでは分からない。
 - 状態と終わり方の意味は job で違うので、ok と warn の分け方はそれぞれの節が決める。動き続ける CI runner は、動いていなければ
   warn。ときどき動く残りの 2 つは、最後の run が失敗か signal なら warn。
   自動の backup だけは、wrapper が失敗を記録して返す終了コード 1 を、記録に失敗があるときに限って item にする。

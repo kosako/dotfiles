@@ -126,22 +126,41 @@ job_print() {
   printf '\tresource coalition = {\n\t\tID = 1\n\t}\n}\n'
 }
 loaded_form() { job_print "$@" | launchd_loaded_definition | paste -s -d '|' -; }
-check_state "arguments in order, PATH and interval" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|interval 30" loaded_form "exec x" /bin 30 ""
-check_state "the calendar time, sorted" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|at Hour=12|at Minute=0" loaded_form "exec x" /bin "" 12
-no_arguments() { printf 'gui/501/local.x = {\n\tstate = running\n\trun interval = 30 seconds\n}\n' | launchd_loaded_definition; }
-check_state "an answer without arguments has no definition" "" no_arguments
+check_state "arguments in order, PATH and interval" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|interval 30|program /bin/sh" loaded_form "exec x" /bin 30 ""
+check_state "the calendar time, sorted" "PATH /bin|argument 0 /bin/sh|argument 1 -c|argument 2 exec x|at Hour=12|at Minute=0|program /bin/sh" loaded_form "exec x" /bin "" 12
+# changed SED... — the definition read from an answer with an interval and a
+# calendar time after sed changed it: "" for a form that is not known.
+changed() { job_print "exec x" /bin 30 12 | sed "$@" | launchd_loaded_definition; }
+known() { [[ -n "$(changed "$@")" ]] && echo read; }
+check_state "the answer the changes below are made to is read" read known -e ''
+tab=$'\t'
+check_state "an answer without arguments has no definition" "" changed "/^${tab}arguments/,/^${tab}}/d"
+check_state "an answer without the program has none" "" changed "/^${tab}program/d"
+check_state "an answer without the environment has none" "" changed "/^${tab}environment/,/^${tab}}/d"
+check_state "an interval in another form is not left out" "" changed 's/run interval = 30 seconds/run interval = 30 sec/'
+check_state "an interval by another name is not left out" "" changed 's/run interval/start interval/'
+check_state "a calendar value in another form is not left out" "" changed 's/"Hour" => 12/"Hour" => noon/'
+check_state "a trigger without a time is not left out" "" changed '/"Hour"/d; /"Minute"/d'
+check_state "two calendar times are not one time with both keys" "" changed "s/^\\($tab*\\)\"Hour\"/${tab}${tab}${tab}}\\"$'\n'"${tab}${tab}${tab}descriptor = {\\"$'\n'"\\1\"Hour\"/"
+check_state "a value with a line break does not end its block" "" changed "s/^${tab}${tab}exec x/${tab}${tab}exec\\"$'\n'"x/"
+check_state "nor does one that looks like the end of the block" "" changed "s/^${tab}${tab}-c/${tab}${tab}-c\\"$'\n'"${tab}}/"
+check_state "nor at the end of the last value" "" changed "s/^${tab}${tab}exec x/&\\"$'\n'"${tab}}/"
+check_state "an answer cut short has none" "" changed "/^${tab}environment/,\$d"
+check_state "an answer cut short inside a block has none" "" changed "/^${tab}resource/,\$ { /^${tab}}/d; }"
+check_state "a second PATH line has none" "" changed "s/^\\(${tab}${tab}PATH => \\)\\/bin/&\\"$'\n'"\\1\\/usr/"
 # definition_of A B C D E F G H — job_print's four for the installed one, and
 # the four for the loaded one.
 definition_of() { launchd_definition_state "$(job_print "$1" "$2" "$3" "$4" | launchd_loaded_definition)" "$(job_print "$5" "$6" "$7" "$8" | launchd_loaded_definition)"; }
 check_state "the same definition" same definition_of x /bin 30 "" x /bin 30 ""
 check_state "another interval" "differs interval" definition_of x /bin 30 "" x /bin 60 ""
 check_state "an interval that became a calendar time" "differs interval, at" definition_of x /bin "" 12 x /bin 30 ""
-check_state "another program and PATH" "differs argument, PATH" definition_of x /bin "" 12 y /usr/bin "" 12
+check_state "another program" "differs program" launchd_definition_state $'argument 0 x\nprogram /a' $'argument 0 x\nprogram /b'
+check_state "other arguments and PATH" "differs argument, PATH" definition_of x /bin "" 12 y /usr/bin "" 12
 check_state "no installed definition is not a difference" no-installed launchd_definition_state "" "argument 0 x"
 check_state "no loaded definition is not a difference" no-loaded launchd_definition_state "argument 0 x" ""
 # The three plists, read by plutil (macOS only), against what launchctl
 # print showed for each of them loaded (2026-12-24, macOS 26.7).
-if command -v plutil >/dev/null 2>&1; then
+if command -v plutil >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   brew_path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
   plist_state() {
     launchd_definition_state "$(launchd_plist_definition "$DOTFILES_ROOT/private_Library/private_LaunchAgents/local.dotfiles.$1.plist")" \
@@ -155,17 +174,32 @@ if command -v plutil >/dev/null 2>&1; then
   plist_of() {
     local file
     file="$(mktemp "${TMPDIR:-/tmp}/doctor-states.XXXXXX")" || return 1
-    printf '<plist version="1.0"><dict>%s</dict></plist>\n' "$1" > "$file"
+    printf '<plist version="1.0"><dict>%b</dict></plist>\n' "$1" > "$file"
     launchd_plist_definition "$file" | paste -s -d '|' -
     rm -f "$file"
   }
   one_argument='<key>ProgramArguments</key><array><string>/bin/sh</string></array>'
   a_time='<dict><key>Hour</key><integer>1</integer></dict>'
-  check_state "one calendar time is read" "argument 0 /bin/sh|at Hour=1" plist_of "$one_argument<key>StartCalendarInterval</key>$a_time"
+  check_state "one calendar time is read" "argument 0 /bin/sh|at Hour=1|program /bin/sh" plist_of "$one_argument<key>StartCalendarInterval</key>$a_time"
   check_state "a list of calendar times is not read, never a difference" "" plist_of "$one_argument<key>StartCalendarInterval</key><array>$a_time$a_time</array>"
   check_state "a plist without arguments has no definition" "" plist_of "<key>StartInterval</key><integer>30</integer>"
+  check_state "an interval is a whole number" "argument 0 /bin/sh|interval 30|program /bin/sh" plist_of "$one_argument<key>StartInterval</key><integer>30</integer>"
+  for wrong in '<string>30</string>' '<real>30</real>' '<true/>' '<integer>-30</integer>'; do
+    check_state "an interval of $wrong is not read" "" plist_of "$one_argument<key>StartInterval</key>$wrong"
+  done
+  check_state "a calendar time of a string is not read" "" plist_of "$one_argument<key>StartCalendarInterval</key><dict><key>Hour</key><string>1</string></dict>"
+  check_state "a calendar time without a key, which is every minute, is not read" "" plist_of "$one_argument<key>StartCalendarInterval</key><dict></dict>"
+  check_state "a calendar key launchd does not have is not read" "" plist_of "$one_argument<key>StartCalendarInterval</key><dict><key>Second</key><integer>1</integer></dict>"
+  check_state "arguments in a dictionary are not a list" "" plist_of "<key>ProgramArguments</key><dict><key>0</key><string>/bin/sh</string></dict>"
+  check_state "an empty list of arguments has no program" "" plist_of "<key>ProgramArguments</key><array></array>"
+  check_state "a program that is not a path is not read" "" plist_of "<key>ProgramArguments</key><array><string>sh</string></array>"
+  check_state "an argument that is a number is not read" "" plist_of "<key>ProgramArguments</key><array><string>/bin/sh</string><integer>1</integer></array>"
+  check_state "an argument with a line break is not two" "" plist_of "<key>ProgramArguments</key><array><string>/bin/sh</string><string>echo a\\nargument 2 b</string></array>"
+  check_state "a PATH with a line break is not read" "" plist_of "$one_argument<key>EnvironmentVariables</key><dict><key>PATH</key><string>/bin\\ninterval 30</string></dict>"
+  check_state "a Program of its own is not read" "" plist_of "$one_argument<key>Program</key><string>/bin/ls</string>"
+  check_state "an escape is read as its character" "argument 0 /bin/sh|argument 1 a && b|program /bin/sh" plist_of "<key>ProgramArguments</key><array><string>/bin/sh</string><string>a &amp;&amp; b</string></array>"
 else
-  ok "test skipped: reading a plist needs plutil (macOS)"
+  ok "test skipped: reading a plist needs plutil (macOS) and jq"
 fi
 
 exit "$status"

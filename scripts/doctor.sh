@@ -1300,6 +1300,10 @@ report_launchd_definition() {
     item "$name: the loaded definition is not compared with the plist: plutil not on PATH (not macOS?)"
     return 0
   fi
+  if ! command -v jq >/dev/null 2>&1; then
+    item "$name: the loaded definition is not compared with the plist: jq not on PATH"
+    return 0
+  fi
   domain="gui/$(id -u)"
   state="$(launchd_definition_state "$(launchd_plist_definition "$plist")" "$(launchd_loaded_definition <<< "$probe_lines")")"
   case "$state" in
@@ -1309,8 +1313,8 @@ report_launchd_definition() {
         "\$ launchctl bootout $domain/$label   # stops a run in progress" \
         "\$ launchctl bootstrap $domain $(shell_quote_safe "$plist")"
       ;;
-    no-installed) warn "$name: the loaded definition is not compared with the plist: $plist could not be read" ;;
-    *) warn "$name: the loaded definition is not compared with the plist: launchctl print showed no arguments" ;;
+    no-installed) warn "$name: the loaded definition is not compared with the plist: $plist could not be read, or holds a value of a form doctor does not compare" ;;
+    *) warn "$name: the loaded definition is not compared with the plist: the answer of launchctl print has not the form doctor reads" ;;
   esac
 }
 

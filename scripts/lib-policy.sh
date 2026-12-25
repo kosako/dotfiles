@@ -489,60 +489,106 @@ utc_time_age() {
 # launchd_plist_definition PLIST and launchd_loaded_definition (launchctl
 # print's output on stdin) — the parts of a job's definition that both a
 # plist and `launchctl print` show, in one form, so the two can be compared
-# (#765): a line per argument (`argument N X`), `PATH X`, `interval SECONDS`
-# and `at KEY=N` for each key of the calendar time, sorted. Nothing is
-# printed for a plist that cannot be read, without arguments, or with a list
-# of calendar times (not read here), nor for an answer without arguments.
-# KeepAlive, RunAtLoad and the timeouts are not compared: launchctl shows
-# them in words of its own, or cut to a limit of its own.
+# (#765): `program X`, a line per argument (`argument N X`), `PATH X`,
+# `interval SECONDS` and `at KEY=N` for each key of the calendar time, sorted.
+# Each prints nothing for what it does not read for certain, so that two
+# definitions are never called the same, or different, by a guess: a plist
+# with a value of another type than launchd.plist(5) names, a control
+# character in a value (a line per value would hide it), more than one
+# calendar time, or a Program of its own; an answer without the program, the
+# arguments or the environment, with one of the lines read here in another
+# form or twice, cut short, or with blocks that do not close where they should
+# (a value with a line break). KeepAlive, RunAtLoad and the timeouts are not
+# compared: launchctl shows them in words of its own, or cut to a limit of
+# its own. launchctl escapes nothing, so a loaded value with line breaks and
+# tabs that look like this output is read as such.
 launchd_plist_definition() {
-  local json out
+  local xml json out
+  xml="$(plutil -convert xml1 -o - "$1" 2>/dev/null)" || return 0
+  # JSON has one kind of number: a <real> would pass for an <integer>.
+  [[ "$xml" != *"<real>"* ]] || return 0
   json="$(plutil -convert json -o - "$1" 2>/dev/null)" || return 0
-  out="$(yq -p=json -o=tsv '(.ProgramArguments | to_entries | .[] | "argument " + (.key | tostring) + " " + .value),
-    (.EnvironmentVariables.PATH | select(. != null) | "PATH " + .),
-    (.StartInterval | select(. != null) | "interval " + tostring),
-    (.StartCalendarInterval | select(. != null) | to_entries | .[] | "at " + .key + "=" + (.value | tostring))' \
-    <<< "$json" 2>/dev/null)" || return 0
-  case $'\n'"$out" in
-    *$'\nat '[0-9]*) return 0 ;;
-    *$'\nargument 0 '*) LC_ALL=C sort <<< "$out" ;;
-  esac
+  out="$(jq -r 'def bad: error("not read");
+    def text: if type == "string" and (test("[[:cntrl:]]") | not) then . else bad end;
+    def count: if type == "number" and . == floor and . >= 0 and . < 1000000000 then tostring else bad end;
+    if type != "object" or has("Program") then bad else . end
+    | .ProgramArguments as $args
+    | ("program " + ($args[0] | text | if startswith("/") then . else bad end)),
+      ($args | to_entries[] | "argument \(.key) " + (.value | text)),
+      (if has("EnvironmentVariables") then .EnvironmentVariables
+        | if type != "object" then bad elif has("PATH") then "PATH " + (.PATH | text) else empty end
+        else empty end),
+      (if has("StartInterval") then "interval " + (.StartInterval | count) else empty end),
+      (if has("StartCalendarInterval") then .StartCalendarInterval
+        | if type == "object" and length > 0 then to_entries[] else bad end
+        | if IN(.key; "Month", "Day", "Weekday", "Hour", "Minute") then "at \(.key)=" + (.value | count) else bad end
+        else empty end)' <<< "$json" 2>/dev/null)" || return 0
+  LC_ALL=C sort <<< "$out"
 }
 launchd_loaded_definition() {
-  local line block="" out="" n=0
+  local line block="" seen="|" out="" n=0 paths=0 times=0 keys=0
+  local interval_re=$'^\t[a-z ]*interval' time_re=$'^\t\t"([A-Za-z]+)" => ([0-9]+)$'
   while IFS= read -r line; do
-    case "$line" in
-      $'\targuments = {') block=arguments ;;
-      $'\tenvironment = {') block=environment ;;
-      $'\tevent triggers = {') block=triggers ;;
-      $'\t}') block="" ;;
-      $'\trun interval = '*' seconds')
-        line="${line#$'\trun interval = '}"
-        out+="interval ${line% seconds}"$'\n'
-        ;;
-      $'\t\t'*)
-        case "$block" in
-          arguments)
-            out+="argument $n ${line#$'\t\t'}"$'\n'
-            n=$((n + 1))
-            ;;
-          environment) [[ "$line" != $'\t\tPATH => '* ]] || out+="PATH ${line#$'\t\tPATH => '}"$'\n' ;;
-          triggers)
-            if [[ "$line" =~ ^$'\t'+\"([A-Za-z]+)\"\ =\>\ ([0-9]+)$ ]]; then
-              out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
-            fi
-            ;;
-        esac
-        ;;
-    esac
+    if [[ "$line" == $'\t}' ]]; then
+      [[ -n "$block" ]] || return 0
+      block=""
+    elif [[ "$block" == other ]]; then
+      continue
+    elif [[ -n "$block" ]]; then
+      [[ "$line" == $'\t\t'* ]] || return 0
+      line="${line#$'\t\t'}"
+      case "$block:$line" in
+        arguments:*)
+          out+="argument $n $line"$'\n'
+          n=$((n + 1))
+          ;;
+        environment:"PATH => "*)
+          out+="PATH ${line#PATH => }"$'\n'
+          paths=$((paths + 1))
+          ;;
+        "event triggers:"$'\tdescriptor = {') times=$((times + 1)) ;;
+        "event triggers:"$'\t\t'*)
+          [[ "$line" =~ $time_re ]] || return 0
+          out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
+          keys=$((keys + 1))
+          ;;
+      esac
+    else
+      case "$line" in
+        $'\targuments = {' | $'\tenvironment = {' | $'\tevent triggers = {')
+          block="${line#$'\t'}"
+          block="${block% = \{}"
+          [[ "$seen" != *"|$block|"* ]] || return 0
+          seen+="$block|"
+          ;;
+        $'\tprogram = '*)
+          [[ "$seen" != *"|program|"* ]] || return 0
+          seen+="program|"
+          out+="program ${line#$'\tprogram = '}"$'\n'
+          ;;
+        $'\trun interval = '[0-9]*' seconds')
+          line="${line#$'\trun interval = '}"
+          line="${line% seconds}"
+          [[ "$line" != *[!0-9]* && "$seen" != *"|interval|"* ]] || return 0
+          seen+="interval|"
+          out+="interval $line"$'\n'
+          ;;
+        $'\t\t'*) return 0 ;;
+        $'\t'*'= {') block=other ;;
+        *) [[ ! "$line" =~ $interval_re ]] || return 0 ;;
+      esac
+    fi
   done
-  [[ "$n" -gt 0 ]] || return 0
+  [[ -z "$block" && "$n" -gt 0 && "$paths" -le 1 && "$seen" == *"|program|"* && "$seen" == *"|environment|"* ]] || return 0
+  if [[ "$seen" == *"|event triggers|"* ]]; then
+    [[ "$times" -eq 1 && "$keys" -gt 0 ]] || return 0
+  fi
   printf '%s' "$out" | LC_ALL=C sort
 }
 
 # launchd_definition_state INSTALLED LOADED — compares the two forms above:
 # `same`, `differs WHAT` (the kinds of line that are not the same),
-# `no-installed` or `no-loaded` (nothing to compare).
+# `no-installed` or `no-loaded` (not read, so nothing to compare).
 launchd_definition_state() {
   local kind what=""
   if [[ -z "$1" ]]; then
@@ -552,7 +598,7 @@ launchd_definition_state() {
   elif [[ "$1" == "$2" ]]; then
     printf 'same\n'
   else
-    for kind in argument PATH interval at; do
+    for kind in program argument PATH interval at; do
       [[ "$(grep "^$kind " <<< "$1" || true)" == "$(grep "^$kind " <<< "$2" || true)" ]] || what="$what, $kind"
     done
     printf 'differs %s\n' "${what#, }"

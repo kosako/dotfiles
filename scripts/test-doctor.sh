@@ -106,9 +106,10 @@ launchd_print() {
   printf '\tendpoints = {\n\t\tstate = active\n\t}\n\t%s\n%s}\n' "$4" "$times"
 }
 # launchd_definition_line NAME — the line for a job loaded from its plist:
-# the plist is read with plutil, which only macOS has.
+# the plist is read with plutil, which only macOS has, and jq.
 launchd_definition_line() {
   if command -v plutil >/dev/null 2>&1; then
+    command -v jq >/dev/null 2>&1 || fail "the launchd definition cases need jq"
     printf "[ok] %s: the loaded definition is the plist's (program, PATH, times)" "$1"
   else
     printf '[info] - %s: the loaded definition is not compared with the plist: plutil not on PATH (not macOS?)' "$1"
@@ -2990,19 +2991,36 @@ else
   status=1
 fi
 # The plist changed after launchd read it (#765): the job runs on by the
-# older definition -> action with bootout, then bootstrap. An answer without
-# the arguments is not compared. (Without plutil neither is.)
+# older definition -> action with bootout and bootstrap right after it, and
+# doctor itself only asks launchctl print, once. An answer of a form it does
+# not know is not compared, and so is a plist. (Without plutil neither is.)
 if command -v plutil >/dev/null 2>&1; then
   sdh_ready "not running" 0
   sed -i.bak 's/run interval = 30/run interval = 86400/' "$sdh_state/print-out"
-  sdh_expect "an older definition loaded -> action naming bootout and bootstrap" -- \
-    "[warn] Stream Deck heal: launchd runs $sdh_label by an older definition than $sdh_plist (not the same: interval); it reads the plist again when the job is loaded again, or at the next login" \
-    "        \$ launchctl bootout $sdh_domain/$sdh_label   # stops a run in progress" \
-    "        \$ launchctl bootstrap $sdh_domain $(shell_quote_safe "$sdh_plist")" \
-    ! "definition is the plist's"
+  sdh_bootout="        \$ launchctl bootout $sdh_domain/$sdh_label   # stops a run in progress"
+  sdh_bootstrap="        \$ launchctl bootstrap $sdh_domain $(shell_quote_safe "$sdh_plist")"
+  sdh_rc=0
+  sdh_out="$(sdh_doctor "$sdh_fakebin:$PATH" personal 2>&1)" || sdh_rc=$?
+  if [[ "$sdh_rc" -eq 0 && "$(cat "$sdh_state/calls")" == "$sdh_print_call" ]] \
+    && steps_consecutive "$sdh_out" "$sdh_bootout" "$sdh_bootstrap" \
+    && expect_report "$sdh_out" \
+      "[warn] Stream Deck heal: launchd runs $sdh_label by an older definition than $sdh_plist (not the same: interval); it reads the plist again when the job is loaded again, or at the next login" \
+      ! "definition is the plist's"; then
+    ok "test passed: an older definition loaded -> action naming bootout, then bootstrap, and doctor runs only launchctl print"
+  else
+    printf '%s\n' "$sdh_out" >&2
+    cat "$sdh_state/calls" >&2
+    fail "test failed: an older definition loaded -> action naming bootout, then bootstrap, and doctor runs only launchctl print (exit $sdh_rc)"
+    status=1
+  fi
   sed -i.bak '/arguments = {/d' "$sdh_state/print-out"
   sdh_expect "an answer without the arguments -> the definition not compared" -- \
-    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: launchctl print showed no arguments" \
+    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: the answer of launchctl print has not the form doctor reads" \
+    ! "older definition" "definition is the plist's"
+  sdh_ready "not running" 0
+  sed -i.bak 's#<integer>30</integer>#<string>30</string>#' "$sdh_plist"
+  sdh_expect "a plist with a value of another type -> the definition not compared" -- \
+    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: $sdh_plist could not be read, or holds a value of a form doctor does not compare" \
     ! "older definition" "definition is the plist's"
 else
   ok "test skipped: comparing the loaded definition needs plutil (macOS)"
