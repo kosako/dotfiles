@@ -1465,11 +1465,6 @@ pba_time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 pba_day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 pba_int_re='^(0|[1-9][0-9]{0,14})$'
 pba_name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
-# pba_utc_of EPOCH — EPOCH as the wrapper writes a time (UTC; BSD date -r,
-# GNU date -d).
-pba_utc_of() {
-  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
-}
 # report_pba_record CONFIGURED — the wrapper's record. With CONFIGURED 0 (no
 # destination file: the job is stopped) nothing is warned about its age.
 # Every field must have the JSON type and the form the wrapper writes, and
@@ -1481,16 +1476,26 @@ pba_utc_of() {
 # pba_result is the last run's result once the record is found sound, and
 # empty otherwise. No record at all, when the destination file has been there
 # for longer than a backup may be old, is a warning (#765): the job never ran,
-# or stopped each time before it could write one.
+# or stopped each time before it could write one. That there is none, and how
+# long the file has been there, are each read or said to be not checked.
 pba_result=""
 report_pba_record() {
   local configured="$1" fields pipes schema attempt attempt_epoch day result code archive complete epoch archives since pending bad="" age days
   if [[ ! -e "$pba_record" && ! -L "$pba_record" ]]; then
+    if ! absence_confirmed "$pba_record"; then
+      warn "private-backup auto: record $pba_record not checked: its directory cannot be entered"
+      return 0
+    fi
+    [[ "$configured" -eq 1 ]] || return 0
     age="$(file_mtime "$pba_dest_file" 2>/dev/null)" || age=""
-    [[ "$age" =~ ^[0-9]+$ ]] && age=$(($(date +%s) - age)) || age=0
-    if [[ "$configured" -eq 1 && "$age" -gt $((pba_stale_days * 86400)) ]]; then
+    if [[ ! "$age" =~ ^[0-9]+$ ]]; then
+      warn "private-backup auto: no automatic run recorded, and whether one is overdue is not checked: the modification time of $pba_dest_file could not be read"
+      return 0
+    fi
+    age=$(($(date +%s) - age))
+    if [[ "$age" -gt $((pba_stale_days * 86400)) ]]; then
       warn "private-backup auto: no automatic run recorded, although $pba_dest_file is $((age / 86400)) days old, over $pba_stale_days: the job does not run, or stops before it can write its record; see $pba_log"
-    elif [[ "$configured" -eq 1 ]]; then
+    else
       item "private-backup auto: no automatic run recorded yet (launchd starts the wrapper at the next login and daily at 12:00)"
     fi
     return 0
@@ -1554,10 +1559,10 @@ report_pba_record() {
   # without a complete backup), and a complete run names its archive and
   # that time.
   if [[ -z "$bad" ]]; then
-    [[ "$(pba_utc_of "$attempt_epoch")" == "$attempt" ]] || bad="$bad last_attempt"
+    [[ "$(utc_time_of "$attempt_epoch")" == "$attempt" ]] || bad="$bad last_attempt"
     if [[ "$epoch" == 0 ]]; then
       [[ -z "$complete" ]] || bad="$bad last_complete"
-    elif [[ "$(pba_utc_of "$epoch")" != "$complete" ]]; then
+    elif [[ "$(utc_time_of "$epoch")" != "$complete" ]]; then
       bad="$bad last_complete"
     fi
     # Each result with the fields the wrapper writes with it.
@@ -1617,8 +1622,10 @@ report_pba_record() {
 }
 # report_pba_job — the job as launchd sees it, after the record. Loaded and
 # not running is the healthy state between runs. The wrapper exits 1 after
-# each failure it records, so a failed end is news only when the record does
-# not already tell of one: then the wrapper stopped before it could write.
+# each failure it records, so that end says nothing new when the record holds
+# a failure. Any other failed end is a warning of its own: a signal and any
+# other code are not the wrapper's answer to a failure, and a record of an
+# older failure would hide them.
 report_pba_job() {
   launchd_job_loaded "private-backup auto" "$pba_label" "$pba_plist" || return 0
   case "$launchd_job_end" in
@@ -1629,11 +1636,14 @@ report_pba_job() {
       warn "private-backup auto: job $pba_label is loaded ($launchd_job_state), but how its last run ended is not checked: launchctl print shows neither an exit code nor a signal"
       ;;
     *)
-      if [[ -n "$pba_result" && "$pba_result" != complete ]]; then
-        item "private-backup auto: job $pba_label is loaded ($launchd_job_state, last run: $launchd_job_end; the record above tells of a failure)"
-      else
-        warn "private-backup auto: job $pba_label is loaded, but its last run ended with $launchd_job_end and the record above does not tell of a failure: the wrapper stopped before it could write one; see $pba_log"
-      fi
+      case "$launchd_job_end|$pba_result" in
+        "exit 1|failed" | "exit 1|incomplete" | "exit 1|unknown")
+          item "private-backup auto: job $pba_label is loaded ($launchd_job_state, last run: $launchd_job_end; the record above tells of a failure)"
+          ;;
+        *)
+          warn "private-backup auto: job $pba_label is loaded, but its last run ended with $launchd_job_end, and the record above does not account for that; see $pba_log"
+          ;;
+      esac
       ;;
   esac
 }
@@ -4483,11 +4493,15 @@ ci_autostart_runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
 ci_autostart_config="$HOME/.config/agent-tools/ci-runner.json"
 ci_autostart_log="$HOME/Library/Logs/dotfiles-ci-runner.log"
 # report_ci_autostart_job — the job as launchd sees it. It serves all the
-# time, so loaded and not running is a stop.
+# time, so loaded and not running is a stop. How the run before this one ended
+# is not a verdict on a running job, but not knowing it is said.
 report_ci_autostart_job() {
   launchd_job_loaded "CI runner autostart" "$ci_autostart_label" "$ci_autostart_plist" || return 0
   if [[ "$launchd_job_state" == running ]]; then
     ok "CI runner autostart: job $ci_autostart_label is loaded and running"
+    if [[ "$launchd_job_end" == unknown ]]; then
+      warn "CI runner autostart: how the run of job $ci_autostart_label before this one ended is not checked: launchctl print shows neither an exit code nor a signal"
+    fi
   else
     warn "CI runner autostart: job $ci_autostart_label is loaded but $launchd_job_state (last run: $launchd_job_end); launchd starts it again after 60s, and the wrapper writes why it stopped to $ci_autostart_log"
   fi

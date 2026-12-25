@@ -285,8 +285,8 @@ secret ではないが repo にはコミットしない)。
   止まっているので warn(#765)。記録の値は「動き」に書いた規則で確かめ、合わない記録は 1 行の warn にして、その値を
   結果としては出さない。
 - job の状態の読み方は、ほかの launchd の job と同じ([scripts/README.md](../scripts/README.md) の `doctor.sh`)。run の合間の
-  not running は正常。最後の run が失敗か signal で終わっていれば warn。その失敗が記録にも出ているときは、記録の warn に
-  まとめて、job の行は item にする。
+  not running は正常。最後の run が失敗か signal で終わっていれば warn。ただし、wrapper は失敗を記録すると終了コード 1 を
+  返すので、1 で終わっていて記録にも失敗(失敗・不完全・不明)があるときは、記録の warn にまとめて、job の行は item にする。
 - 手で取る backup の節は、最後の backup の日時に経過日数を添える。古さは warn にしない(自動の job を使わない Mac では、
   いつも出る warn になるため)。
 - preflight: 2 つの file の置換の warn。

@@ -84,6 +84,8 @@ check_state "under a day" ", 0 days ago" utc_time_age 2026-06-19T00:00:00Z 17818
 check_state "later than now" ", dated in the future" utc_time_age 2026-06-19T00:00:00Z 1781827199
 check_state "a text that is not such a time adds nothing" "" utc_time_age "2026?[2J" 1781827200
 check_state "a time no calendar has adds nothing" "" utc_time_age 2026-13-45T00:00:00Z 1781827200
+check_state "a day the month does not have adds nothing (BSD date gives 2 March)" "" utc_time_age 2026-02-30T00:00:00Z 1781827200
+check_state "the 29th of February of a leap year is a day" ", 1 days ago" utc_time_age 2028-02-29T00:00:00Z 1835481600
 
 section "unit: what launchctl print says about a job (#765)"
 # job_answer RC LINE... — launchd_job_answer's three lines joined by "|",

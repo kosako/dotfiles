@@ -464,13 +464,21 @@ file_mtime() {
   fi
 }
 
-# utc_time_age TIME NOW — how old TIME, a UTC time in the form
-# private-backup.sh writes (2026-06-19T00:00:00Z), is at the epoch NOW:
-# ", N days ago" or ", dated in the future"; nothing for any other text.
+# utc_time_of EPOCH — EPOCH as private-backup.sh and its wrapper write a time
+# (2026-06-19T00:00:00Z; BSD date -r, GNU date -d).
+utc_time_of() {
+  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# utc_time_age TIME NOW — how old TIME, a UTC time in that form, is at the
+# epoch NOW: ", N days ago" or ", dated in the future"; nothing for any other
+# text. BSD date turns a day the month does not have into one of the next
+# month, so the epoch must give TIME back.
 utc_time_age() {
   local epoch
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 0
   epoch="$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null)" || return 0
+  [[ "$(utc_time_of "$epoch" 2>/dev/null)" == "$1" ]] || return 0
   if [[ "$2" -lt "$epoch" ]]; then
     printf ', dated in the future'
   else

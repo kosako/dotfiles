@@ -2769,6 +2769,12 @@ ca_print 'not running' 1 > "$ca_state/print-out"
 ca_expect "loaded but not running -> warn with the last exit code" -- \
   "[warn] CI runner autostart: job $ca_label is loaded but not running (last run: exit 1); launchd starts it again after 60s, and the wrapper writes why it stopped to $ca_log" \
   ! "$ca_running"
+# CA-3b) running, with neither a code nor a signal of the run before -> the
+#        running line, and that the end is not checked.
+ca_healthy
+sed -i.bak '/last exit code/d' "$ca_state/print-out"
+ca_expect "running, how the run before ended not shown -> ok and a warn" -- "$ca_running" \
+  "[warn] CI runner autostart: how the run of job $ca_label before this one ended is not checked: launchctl print shows neither an exit code nor a signal"
 # CA-4) launchctl print failing otherwise -> not checked, never not loaded.
 ca_healthy
 printf '5' > "$ca_state/print-rc"
@@ -3284,22 +3290,33 @@ pa_expect "wrapper and its directory missing -> action naming the apply with the
   "        \$ chezmoi apply -P $(shell_quote_safe "$pa_wrapper")" \
   ! "$pa_loaded" "not loaded"
 mkdir -p "${pa_wrapper%/*}"
-# PA-6b) the job's last run failed (#765): with a complete record the wrapper
-#        stopped before it could write one -> warn; with a failure in the
-#        record -> one warn (the record's), the job an item. An answer with
-#        neither a code nor a signal -> not checked.
+# PA-6b) the job's last run failed (#765). Exit 1, the wrapper's own answer to
+#        a failure it recorded, is an item when the record holds one, and a
+#        warn otherwise. A signal or another code is always a warn: the
+#        failure in the record may be an older one. An answer with neither a
+#        code nor a signal -> not checked.
 pa_healthy
 sed -i.bak 's/last exit code = 0/last exit code = 1/' "$pa_state/print-out"
 pa_expect "failed run that the record does not tell of -> warn" -- \
   "$(pa_run_ok_line)" \
-  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 1 and the record above does not tell of a failure: the wrapper stopped before it could write one; see $pa_log" \
+  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 1, and the record above does not account for that; see $pa_log" \
   ! "[ok] private-backup auto: job"
 pa_write_record failed 3 "" 2 3
 pa_expect "failed run that the record tells of -> the record's warn, the job an item" -- \
   "[warn] private-backup auto: last run $pa_attempt_at failed (exit 3); the wrapper tries again the next day; see $pa_log" \
   "[info] - private-backup auto: job $pa_label is loaded (not running, last run: exit 1; the record above tells of a failure)" \
   ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
-sed -i.bak '/last exit code/d' "$pa_state/print-out"
+sed -i.bak 's/last exit code = 1/last exit code = 78: EX_CONFIG/' "$pa_state/print-out"
+pa_expect "another exit code beside a recorded failure -> warn" -- \
+  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 78: EX_CONFIG, and the record above does not account for that; see $pa_log" \
+  ! "[ok] private-backup auto: job"
+sed -i.bak 's/last exit code = .*/last terminating signal = Killed: 9/' "$pa_state/print-out"
+pa_signal="[warn] private-backup auto: job $pa_label is loaded, but its last run ended with signal Killed: 9, and the record above does not account for that; see $pa_log"
+pa_expect "a signal beside an older recorded failure -> warn" -- "$pa_signal" ! "[ok] private-backup auto: job"
+pa_write_record started null "" 2 3 private-backup-auto-20261130T030000Z-0123abcd.age
+pa_expect "a signal beside a record of a run that only started -> warn" -- "$pa_signal" \
+  "[warn] private-backup auto: last run $pa_attempt_at did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pa_log"
+sed -i.bak '/last terminating signal/d' "$pa_state/print-out"
 pa_expect "neither an exit code nor a signal -> not checked, never ok" -- \
   "[warn] private-backup auto: job $pa_label is loaded (not running), but how its last run ended is not checked: launchctl print shows neither an exit code nor a signal" \
   ! "[ok] private-backup auto: job"
@@ -3315,6 +3332,25 @@ touch -t "$(date -r "$(($(date +%s) - 15 * 86400 - 600))" +%Y%m%d%H%M.%S 2>/dev/
 pa_expect "no record, destination file 15 days old -> warn" -- \
   "[warn] $pa_none, although $pa_dest_file is 15 days old, over 14: the job does not run, or stops before it can write its record; see $pa_log" \
   ! "$pa_none yet"
+# Neither that there is no record nor the age is guessed.
+cat > "$pa_fakebin/stat" <<SH
+#!/bin/sh
+case "\$*" in
+  "-f %m $pa_dest_file" | "-c %Y $pa_dest_file") exit 1 ;;
+esac
+exec "$(command -v stat)" "\$@"
+SH
+chmod +x "$pa_fakebin/stat"
+pa_expect "no record, the destination file's time not readable -> not checked" -- \
+  "[warn] $pa_none, and whether one is overdue is not checked: the modification time of $pa_dest_file could not be read" \
+  ! "$pa_none yet" "$pa_none, although"
+rm -f "$pa_fakebin/stat"
+if [[ "$(id -u)" != "0" ]]; then
+  chmod 000 "${pa_record%/*}"
+  pa_expect "the record's directory cannot be entered -> not checked, never no record" -- \
+    "[warn] private-backup auto: record $pa_record not checked: its directory cannot be entered" ! "$pa_none"
+  chmod 700 "${pa_record%/*}"
+fi
 rm -f "$pa_dest_file"
 pa_expect "no record and no destination file -> not configured only" -- "$pa_not_configured" ! "$pa_none"
 # PA-7) work does not list the module: a plist left in place -> action

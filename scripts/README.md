@@ -197,6 +197,7 @@ launchd の job を見る 3 つの節(private-backup auto、CI runner autostart�
 - 答えない、ほかの失敗、状態の行が無いときは、未確認の warn。`launchctl` が無ければ item。
 - 状態と終わり方の意味は job で違うので、ok と warn の分け方はそれぞれの節が決める。動き続ける CI runner は、動いていなければ
   warn。ときどき動く残りの 2 つは、最後の run が失敗か signal なら warn。
+  自動の backup だけは、wrapper が失敗を記録して返す終了コード 1 を、記録に失敗があるときに限って item にする。
 - 2 つの file のどちらかが無いか、wrapper が実行できないときは、`chezmoi apply` の action を出し、job は問い合わせない。
 - module の無い profile に plist が残っていれば、bootout と `rm -i` の action を出す。managed-path orphans の節は、
   `Library/LaunchAgents/` の下の file を item にとどめる(bootout より前に削除を案内しないため。PR #731)。
