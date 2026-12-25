@@ -3306,8 +3306,8 @@ node_without_corepack() {
 # and deleted the original key, so the only way to confirm the configured age
 # was honored is that the resulting cutoff is ~`days` ago. Current npm (11.19
 # checked) keeps min-release-age as its own key and leaves `before` null, a
-# form doctor checks directly (#443); there a set `before` can replace the
-# wait, and this check still decides whether it is ~`days` ago. A mere
+# form npm_wait_verdict tells apart (#443); there a set `before` can replace
+# the wait, and this check still decides whether it is ~`days` ago. A mere
 # non-empty `before` is insufficient: a shorter age, or a hand-set far-future
 # `before`, would also be non-empty while not enforcing the intended cooldown.
 # Returns 0 only when before_epoch is within +/-tolerance seconds of
@@ -3328,6 +3328,46 @@ npm_before_within_age_window() {
   days=$(( 10#$days )); tolerance=$(( 10#$tolerance ))
   local expected=$(( now_epoch - days * 86400 ))
   (( before_epoch >= expected - tolerance && before_epoch <= expected + tolerance ))
+}
+
+# npm_wait_verdict AGE BEFORE SUPPORTED LISTED BEFORE_EPOCH NOW — whether npm
+# waits 7 days before it installs a new version, from what npm, node and date
+# answered (doctor asks them, and does not come here when one of them failed;
+# #443, #767). AGE and BEFORE are as `npm config get` prints them. SUPPORTED is
+# true for an npm known to enforce min-release-age (>= 11.10; an older one
+# echoes the unknown key back). LISTED says whether a source sets `before`: yes,
+# no, or unknown. Prints one word:
+#   age             it does, by min-release-age=7 with `before` unset
+#   before          it does, by a `before` about 7 days ago (older npm), beside
+#                   an age that is null or 7: on current npm another age in a
+#                   higher source replaces such a `before` (0 turns the wait off)
+#   npm-too-old     the age is 7, on an npm not known to enforce it
+#   before-null     the age is 7, but a source sets `before` to null
+#   before-unknown  the age is 7, and whether one does could not be told
+#   before-other    the age is 7, but `before` is set to another time
+#   off             anything else
+# When both keys are set, `before` wins within one source and the higher source
+# wins across them, and npm does not show which source each came from: that is
+# why the age counts only with `before` unset.
+npm_wait_verdict() {
+  local age="$1" before="$2" supported="$3" listed="$4" before_epoch="$5" now="$6"
+  if [[ "$age" == 7 && "$before" == null ]]; then
+    if [[ "$supported" != true ]]; then
+      printf 'npm-too-old\n'
+    elif [[ "$listed" == no ]]; then
+      printf 'age\n'
+    elif [[ "$listed" == yes ]]; then
+      printf 'before-null\n'
+    else
+      printf 'before-unknown\n'
+    fi
+  elif [[ "$age" == 7 || "$age" == null ]] && npm_before_within_age_window "$before_epoch" "$now" 7 43200; then
+    printf 'before\n'
+  elif [[ "$age" == 7 && -n "$before" ]]; then
+    printf 'before-other\n'
+  else
+    printf 'off\n'
+  fi
 }
 
 # cli_checked_version_state CHECKED FOUND OUTPUT

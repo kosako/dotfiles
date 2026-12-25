@@ -107,69 +107,17 @@ check_module_gate "mise config managed only with enableRuntimeManagement" \
 
 section "consistency: doctor enforce expectations"
 
-# npm_honor_age_check — the age term of the current npm form. doctor honors
-# min-release-age with `before` unset in the branch that prints
-# `ok "npm min-release-age=7 honored (before unset)"`, and test-doctor runs
-# that form only at ages 1 (warned) and 7 (honored), so a condition loosened
-# to take other ages as well (e.g. `-ge 5`) passes those runs. Each such
-# branch's condition (the if/elif statement just before the ok line, its
-# backslash continuations joined, so a reflow still matches) must test the
-# age only as `"$npm_age" == "7"`, at least once, and hold no `||`. Its other
-# terms are pinned by behavior in test-doctor.sh. Prints why on failure.
-npm_honor_age_check() {
-  awk -v marker='ok "npm min-release-age=7 honored (before unset)"' -v term='"$npm_age" == "7"' '
-    {
-      if (cont) { stmt = stmt " " $0 } else { prev = stmt; stmt = $0 }
-      cont = (stmt ~ /\\$/)
-      if (cont) sub(/\\$/, "", stmt)
-      if (cont || !index($0, marker)) next
-      found++
-      why = ""
-      if (prev !~ /^[[:space:]]*(if|elif)[[:space:]].*[[:space:]]then[[:space:]]*$/) why = "no if/elif condition just before it"
-      else if (index(prev, "||")) why = "its condition has ||"
-      n = 0
-      rest = prev
-      while (why == "" && (i = index(rest, "npm_age")) > 0) {
-        if (substr(rest, i + 7, 1) !~ /[A-Za-z0-9_]/) {
-          n++
-          if (i < 3 || substr(rest, i - 2, length(term)) != term ||
-            substr(rest, i - 2 + length(term), 1) !~ /[[:space:]]/) why = "its condition tests npm_age other than as " term
-        }
-        rest = substr(rest, i + 7)
-      }
-      if (why == "" && n == 0) why = "its condition does not test npm_age"
-      if (why != "") { print "the ok on line " NR ": " why ": " prev; bad = 1 }
-    }
-    END {
-      if (!found) { print "no line " marker; exit 1 }
-      exit bad
-    }' "$SCRIPT_DIR/doctor.sh"
-}
-
 while IFS= read -r line; do
   key="${line%%=*}"
   if [[ "$key" == "min-release-age" ]]; then
-    # The 7-day wait has two forms by npm version (#443), and doctor accepts
-    # both. The current form (min-release-age=7 with `before` unset) and the
-    # min-release-age-exclude count are pinned by behavior in test-doctor.sh
-    # (NPM-E..Y), except the age of the current form, which those runs set
-    # only to 1 and 7: npm_honor_age_check (above) pins it. Older npm
-    # flattened the age into `before` (now - <days>): doctor verifies that
-    # cutoff is ~7 days ago through npm_before_within_age_window (exercised
-    # below). test-doctor's runs do not tell a loosened tolerance from the
-    # real one, so require the exact call args (days=7, tolerance=43200): a
-    # wrong age (e.g. `1 43200`) or a loosened window (e.g. `7 90000`) must
-    # break this test, locking the 7-day (+/-12h) contract.
-    if npm_age_why="$(npm_honor_age_check)"; then
-      ok "test passed: doctor honors min-release-age with before unset only at 7 (current npm)"
+    # Which answers mean the 7-day wait is on is npm_wait_verdict's, pinned by
+    # its table in test-doctor-states.sh; what doctor asks for them, by the
+    # runs in test-doctor.sh (NPM-E..Y). Here: the age it takes is the one the
+    # template sets.
+    if [[ "$(npm_wait_verdict "${line#*=}" null true no "" "")" == age ]]; then
+      ok "test passed: the 7-day wait doctor checks is the template's $line"
     else
-      fail "test failed: doctor.sh must honor min-release-age with before unset only when \"\$npm_age\" == \"7\" ($npm_age_why)"
-      status=1
-    fi
-    if grep -Eq 'npm_before_within_age_window .* 7 43200([[:space:]]|;|$)' "$SCRIPT_DIR/doctor.sh"; then
-      ok "test passed: doctor verifies min-release-age via before cutoff (7d +/-12h, older npm)"
-    else
-      fail "test failed: doctor.sh must call npm_before_within_age_window with '7 43200'"
+      fail "test failed: npm_wait_verdict must take the template's $line as the 7-day wait"
       status=1
     fi
     continue

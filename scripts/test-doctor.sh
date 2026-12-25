@@ -9384,13 +9384,14 @@ fi
 # null` among them); FAKE_NPM_JSON sets json=true there, which makes a
 # listing without --json=false print the JSON listing instead of the source
 # lines; FAKE_NPM_LIST_EXTRA adds one line to the listing;
-# FAKE_NPM_LIST_JSON replaces the whole JSON listing. FAKE_NPM_FAIL makes the
+# FAKE_NPM_LIST_TEXT and FAKE_NPM_LIST_JSON replace the whole listing of
+# their kind, the first also when it is set to nothing. FAKE_NPM_FAIL makes the
 # one call whose arguments it spells (e.g. `config get before`) exit 1 with
-# no output, as a failing read.
+# its usual output, which is no answer then (Codex review on PR #776).
 cat > "$npm_fakebin/npm" <<'SH'
 #!/bin/sh
 if [ -n "${FAKE_NPM_FAIL:-}" ] && [ "$*" = "$FAKE_NPM_FAIL" ]; then
-  exit 1
+  trap 'exit 1' 0
 fi
 age="${FAKE_NPM_MIN_RELEASE_AGE:-null}"
 before="${FAKE_NPM_BEFORE:-null}"
@@ -9431,6 +9432,8 @@ case "$1" in
           printf '  "ignore-scripts": %s,\n' "${FAKE_NPM_IGNORE_SCRIPTS:-true}"
           [ "$exclude" = absent ] || printf '  "min-release-age-exclude": %s,\n' "$exclude"
           printf '  "registry": "https://registry.npmjs.org/"\n}\n'
+        elif [ -n "${FAKE_NPM_LIST_TEXT+set}" ]; then
+          printf '%s' "$FAKE_NPM_LIST_TEXT"
         else
           if [ "$long" = true ]; then
             printf '; "default" config from default values\n\nbefore = null\n; long = false ; overridden by user\n\n'
@@ -9452,13 +9455,16 @@ exit 0
 SH
 # doctor counts min-release-age-exclude with a node script, which is the code
 # under test, so that one call runs on the real node (linked as node-real;
-# FAKE_NODE_FAIL_COUNT makes it fail instead). Every other node call is the
-# Date.parse of `before` and prints FAKE_NODE_EPOCH.
+# FAKE_NODE_FAIL_COUNT makes it print a 0 and fail instead). Every other node
+# call is the Date.parse of `before` and prints FAKE_NODE_EPOCH, after which
+# FAKE_NODE_FAIL_DATE makes it fail; FAKE_NODE_REAL_DATE runs it on the real
+# node, and FAKE_NODE_DATE_ASKED names a file it leaves. The fake date is the real one, except that
+# FAKE_DATE_NOW is what `date +%s` prints, and FAKE_DATE_RC its exit status.
 cat > "$npm_fakebin/node" <<'SH'
 #!/bin/sh
 case "${2:-}" in
   *min-release-age-exclude*)
-    [ -z "${FAKE_NODE_FAIL_COUNT:-}" ] || exit 1
+    [ -z "${FAKE_NODE_FAIL_COUNT:-}" ] || { printf 0; exit 1; }
     # The count fails when the listing (marked by FAKE_NODE_ARGV_CANARY)
     # reaches node as an argument instead of on stdin.
     if [ -n "${FAKE_NODE_ARGV_CANARY:-}" ]; then
@@ -9468,10 +9474,23 @@ case "${2:-}" in
     fi
     exec "${0%/*}/node-real" "$@" ;;
 esac
+case "${2:-}" in
+  *Date.parse*)
+    [ -z "${FAKE_NODE_DATE_ASKED:-}" ] || : > "$FAKE_NODE_DATE_ASKED"
+    [ -z "${FAKE_NODE_REAL_DATE:-}" ] || exec "${0%/*}/node-real" "$@" ;;
+esac
 printf '%s' "${FAKE_NODE_EPOCH:-}"
-exit 0
+[ -z "${FAKE_NODE_FAIL_DATE:-}" ]
 SH
-chmod +x "$npm_fakebin/npm" "$npm_fakebin/node"
+cat > "$npm_fakebin/date" <<'SH'
+#!/bin/sh
+if [ "$*" = +%s ] && [ -n "${FAKE_DATE_NOW+set}" ]; then
+  printf '%s\n' "$FAKE_DATE_NOW"
+  exit "${FAKE_DATE_RC:-0}"
+fi
+exec /bin/date "$@"
+SH
+chmod +x "$npm_fakebin/npm" "$npm_fakebin/node" "$npm_fakebin/date"
 npm_real_node="$(node -e 'process.stdout.write(process.execPath)' 2>/dev/null || true)"
 if [[ -n "$npm_real_node" && -x "$npm_real_node" ]]; then
   ln -s "$npm_real_node" "$npm_fakebin/node-real"
@@ -9536,6 +9555,7 @@ npm_wait_case() {
 }
 npm_wait_warn="[warn] enforce expects npm min-release-age=7 with before unset (or before ~= now-7d), current:"
 npm_honored_unset="[ok] npm min-release-age=7 honored (before unset)"
+npm_wait_unread="[warn] enforce expects npm min-release-age=7, but it is not checked:"
 npm_exclude_empty="[ok] npm min-release-age-exclude empty"
 npm_exclude_warn="[warn] enforce expects npm min-release-age-exclude empty, current:"
 npm_exclude_uncounted="[warn] npm min-release-age-exclude could not be counted; cannot confirm no package skips the 7-day wait"
@@ -9570,23 +9590,71 @@ npm_wait_case "a ~7-day before beside min-release-age=7 is honored; a non-empty 
   FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_BEFORE=fake-date \
   FAKE_NODE_EPOCH="$(( now_epoch - 7*86400 ))" \
   FAKE_NPM_EXCLUDE_JSON='["@npmx-canary-scope/*, ,npmx-canary-pkg","@npmx-canary-scope/*","npmx-canary-other","'$'\xc2\xa0''npmx-canary-pkg\r"]'
-npm_wait_case "a ~7-day before beside a different age is warned; exclude entries named undefined and null are counted (#443)" \
+npm_wait_case "a ~7-day before beside a different age is warned, whether or not its date reads; exclude entries named undefined and null are counted (#443)" \
   "$npm_wait_warn min-release-age=1 before=fake-date (apply pending?)"$'\n'"$npm_exclude_warn 2 entry(ies) skip the 7-day wait (names not shown)" \
   "npm min-release-age=7 honored"$'\n'"$npm_exclude_empty" \
   FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=1 FAKE_NPM_BEFORE=fake-date \
-  FAKE_NODE_EPOCH="$(( now_epoch - 7*86400 ))" FAKE_NPM_EXCLUDE_JSON='["undefined",null]'
+  FAKE_NODE_EPOCH="$(( now_epoch - 7*86400 ))" FAKE_NODE_FAIL_DATE=1 FAKE_NPM_EXCLUDE_JSON='["undefined",null]'
 npm_wait_case "a before that cannot be read is not taken as unset; whitespace-only exclude entries (CR, NBSP, tab) are empty as JavaScript trims them (#443)" \
-  "$npm_wait_warn min-release-age=7 before=(no value) (apply pending?)"$'\n'"$npm_exclude_empty" \
+  "$npm_wait_unread npm config get before failed"$'\n'"$npm_exclude_empty" \
   "npm min-release-age=7 honored"$'\n'"enforce expects npm min-release-age-exclude" \
-  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config get before" FAKE_NPM_EXCLUDE_JSON='[",\r, '$'\xc2\xa0'' ,\t"," ",""]'
+  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config get before" FAKE_NPM_EXCLUDE_JSON='[",\r, '$'\xc2\xa0'' ,\t"," ",""]' \
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH="$(( now_epoch - 7*86400 ))" FAKE_NODE_DATE_ASKED="$npm_fakebin/asked-failed"
+npm_wait_case "a min-release-age npm prints before it fails is not taken; a count node prints before it fails is not either (#767)" \
+  "$npm_wait_unread npm config get min-release-age failed"$'\n'"[info] - npm min-release-age: npm config get failed"$'\n'"$npm_exclude_uncounted" \
+  "npm min-release-age=7 honored"$'\n'"$npm_exclude_empty" \
+  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config get min-release-age" FAKE_NODE_FAIL_COUNT=1
+npm_wait_case "a time node prints before it fails is not taken (#767)" \
+  "$npm_wait_unread node could not read the date before is set to" \
+  "npm min-release-age=7 honored" \
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH="$(( now_epoch - 7*86400 ))" FAKE_NODE_FAIL_DATE=1
+npm_wait_case "nor is one date prints before it fails (#767)" \
+  "$npm_wait_unread date gave no time to compare before with" \
+  "npm min-release-age=7 honored" \
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH=1700000000 FAKE_DATE_NOW=1700604800 FAKE_DATE_RC=1
+npm_wait_case "nor a date that succeeds and gives no number (#767)" \
+  "$npm_wait_unread date gave no time to compare before with" \
+  "npm min-release-age=7 honored" \
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH=1700000000 FAKE_DATE_NOW=
+npm_wait_case "the time date gives is the one before is compared with (#767)" \
+  "[ok] npm min-release-age=7 honored (before=fake-date)" \
+  "$npm_wait_unread" \
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH=1700000000 FAKE_DATE_NOW=1700604800 FAKE_NODE_DATE_ASKED="$npm_fakebin/asked"
+if [[ -e "$npm_fakebin/asked" && ! -e "$npm_fakebin/asked-failed" ]]; then
+  ok "test passed: node is asked about a before npm gave, not about one it printed before it failed (#767)"
+else
+  fail "test failed: node must be asked about a before npm gave, and only about that"
+  status=1
+fi
+npm_wait_case "the date npm prints is one the real node reads (#767)" \
+  "[ok] npm min-release-age=7 honored (before=" \
+  "$npm_wait_unread"$'\n'"$npm_wait_warn" \
+  FAKE_NPM_BEFORE="$("$npm_fakebin/node-real" -e 'process.stdout.write(String(new Date(process.argv[1]*1000)))' "$(( now_epoch - 7*86400 ))")" FAKE_NODE_REAL_DATE=1
+npm_wait_case "a before that starts with a dash is no option to node, just no date (#767)" \
+  "$npm_wait_warn min-release-age=7 before=--not-a-date (a set before replaces the wait when in the same or a higher config source)" \
+  "$npm_wait_unread"$'\n'"npm min-release-age=7 honored" \
+  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_BEFORE=--not-a-date FAKE_NODE_REAL_DATE=1
+npm_wait_case "a setting npm prints before it fails is not taken (#767)" \
+  "[warn] enforce expects npm ignore-scripts=true, but it is not checked: npm config get failed"$'\n'"[ok] npm save-exact=true" \
+  "[ok] npm ignore-scripts=true"$'\n'"npm ignore-scripts=true, current" \
+  FAKE_NPM_FAIL="config get ignore-scripts"
 npm_wait_case "a before a source sets to null is warned; an npm error object as the JSON listing cannot be counted (#443)" \
   "$npm_wait_warn min-release-age=7 before=null (a config source sets before explicitly, and a set before replaces the wait when in the same or a higher source, even as null)"$'\n'"$npm_exclude_uncounted" \
   "npm min-release-age=7 honored"$'\n'"$npm_exclude_empty" \
-  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_BEFORE_SET=1 FAKE_NPM_LIST_JSON='{"error": {"summary": "x", "detail": ""}}'
+  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_BEFORE_SET=1 FAKE_NPM_LIST_JSON='{"error": {"summary": "x", "detail": ""}, "registry": "x"}'
 npm_wait_case "an npm config list that cannot be read leaves an explicit null before open, warned with doctor exit 0 (#443)" \
   "$npm_wait_warn min-release-age=7 before=null (npm config list could not be read, so a before set explicitly to null cannot be ruled out)"$'\n'"$npm_exclude_empty" \
   "npm min-release-age=7 honored" \
   FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config list --long=false --json=false"
+# A listing that succeeds has the age `config get` just answered, set in some
+# source; without it npm did not list the configuration (#767). The same for
+# the merged one, where every npm has a registry.
+for npm_text in '' 'npm is not set up' '; min-release-age = 7 ; overridden by env' 'min-release-age = 70' 'before = null'; do
+  npm_wait_case "an npm config list that succeeds and is no listing ('$npm_text') is not read as before unset; a JSON object that is not the merged config cannot be counted (#767)" \
+    "$npm_wait_warn min-release-age=7 before=null (npm config list could not be read, so a before set explicitly to null cannot be ruled out)"$'\n'"$npm_exclude_uncounted" \
+    "npm min-release-age=7 honored"$'\n'"$npm_exclude_empty" \
+    FAKE_NPM_VERSION=11.20.0 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_LIST_TEXT="$npm_text" FAKE_NPM_LIST_JSON='{}'
+done
 npm_wait_case "a long=true in a config source does not make npm's listed defaults a set before; a JSON listing that is an array cannot be counted (#443)" \
   "$npm_honored_unset"$'\n'"$npm_exclude_uncounted" \
   "enforce expects npm min-release-age"$'\n'"$npm_exclude_empty" \
@@ -9600,7 +9668,7 @@ npm_wait_case "a 'before = ' inside another key's listed value is not a set befo
   "enforce expects npm min-release-age"$'\n'"$npm_exclude_uncounted" \
   FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_LIST_EXTRA='init-author-name = "before = x"' \
   FAKE_NODE_ARGV_CANARY=npmx-canary-listing \
-  FAKE_NPM_LIST_JSON='{"error": "x", "init-author-name": "npmx-canary-listing", "min-release-age-exclude": []}'
+  FAKE_NPM_LIST_JSON='{"error": "x", "init-author-name": "npmx-canary-listing", "min-release-age-exclude": [], "registry": "x"}'
 
 # COREPACK-A) corepackMode=off says intentionally unmanaged; B) report mode
 # with a corepack on PATH reports its version line (fake for determinism —
