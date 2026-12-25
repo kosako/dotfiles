@@ -222,6 +222,17 @@ check_state "so can one that is no date" before-other npm_wait_verdict 7 some-da
 check_state "without a time to compare with there is no window" before-other npm_wait_verdict 7 some-date true unknown "$npm_week" ""
 check_state "an empty before is not an unset one" off npm_wait_verdict 7 "" true no "" ""
 
+section "unit: whether what a command printed is a version (#767)"
+# version_seen TEXT — version_shaped's answer in a word.
+version_seen() { if version_shaped "$1"; then echo version; else echo none; fi; }
+check_state "corepack's version" version version_seen 0.34.0
+check_state "a version with a tag" version version_seen 11.10.0-pre.1
+check_state "no text is no version" none version_seen ""
+check_state "nor is a blank line" none version_seen $'\n '
+check_state "nor is one number" none version_seen 1
+check_state "nor is a message" none version_seen "no version is set for shim: corepack"
+check_state "also one that starts with a version" none version_seen "0.34.0 is not installed"
+
 section "unit: whether settings.json turns every hook off (#766)"
 hooks_dir="$step_dir/hooks" # step_dir is removed at the end
 mkdir "$hooks_dir"

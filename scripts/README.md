@@ -39,6 +39,7 @@ unknown profile / module / capability や capability enum の不正値は policy
 
 - 読めない、期限内に答えない、答えの形が分からないときは `[ok]` にしない。`[warn]` にして、確かめられなかったと書く。
 - command の答えは、成功したときだけ使う。失敗したときは、途中まで出た文字を答えとせず、「未設定」や「0 件」とも読まない。「無い」を表す終了コードが決まっている command(`grep` の 1 など)だけは、それを「無い」とし、そのとき出た文字は使わない(#767)。
+- 成功しても、答えの形をしていなければ使わない。版は `version_shaped`、件数は数字かで見る。
 - 「分からない」になりうる値を読む行は、どれも「分からない」ときの出し方を持つ。`[ok]` は、問題が無いと分かったときだけ出す。認証情報がありうる file を見せる・置き換える・消す手順は、貼って動く command にせず、先に中身を見るよう文章で書く(#767)。
 - 「無い」と書く行には、どこを見たかを書く。権限が無くて見えないことと、無いことを区別する。`lib-policy.sh` の `absence_confirmed`(path そのもの)か `path_state`(link の先まで。通常の file、directory、別の種類、無い、分からない、の 5 つ)で判定する。
 - capability の値のように宣言だけを見た行は、宣言を見たと書く。実物が宣言どおりだとは書かない。
@@ -222,7 +223,7 @@ section ごとの内容は次のとおり。
 - Git identity contexts: `git-profile` module が active な profile では、managed な identity reset `~/.config/git-profile/identity-reset.gitconfig` の presence を見る — 中身は見ない。無ければ、context file の無い非 personal repo で personal pattern に一致する remote が personal identity を継承して commit 拒否にならないので、その file を反映する手順を action にする(#241)。各 context の identity file が存在するか、意図的に未設定かも見る。存在する file は `user.name` / `user.email` の有無だけを見て partial を action 化し、値の無い key(`=` なし。git が identity 全体を拒否する)は別の action、git が parse できない file は warn — 値は出さない。partial は managed な identity reset が塞げない唯一の状態なので doctor が主な検出手段になる(#202)。
 - Git remote URLs: credential らしき userinfo の有無。url と pushurl を見る。URL の値は表示しない。root を開けない(root 自身や親 dir の permission denied、symlink loop など。存在しないと確かめられた root だけ skip する)、repo の探索(find。root 自身が symlink なら link 先を辿る)や remote 設定の読み取り(`git config`)に失敗した root / repo は名指しで INCOMPLETE として warn し、clean の ok は出さない。`scanned repositories` は読めた repo だけを数える(#359)。
 - npm hardening / Corepack: 検査内容は下記の docs に従う。
-- software catalog(report-only): catalog 宣言 vs 実機の brew/npm/go/mas。declared-missing / undeclared-sprawl / source-mismatch を report-only で表示。
+- software catalog(report-only): catalog 宣言 vs 実機の brew/npm/go/mas。declared-missing / undeclared-sprawl / source-mismatch を report-only で表示。brew の一覧には 60 秒の期限があり、答えが無ければ INCOMPLETE(#767)。
 - runtime and shell: mise(`enableRuntimeManagement`)・direnv(`enableDirenv`)・zsh・starship の有無。mise を管理する profile では `go install` の行き先(`go env GOBIN`、空なら GOPATH の先頭の `bin`)が `~/go/bin` かを確かめ、違えば action(mise config の apply と、古い GOBIN を持たない新しい shell。installer は同じ行き先で導入済みを判定するので、usage reader の installer の案内より前に出る。#305)、PATH に `~/go/bin` が無ければ info。
 - 1Password: `allowSecretsAccess=true` のとき `op` が PATH にあるか。`op` は実行せず、sign-in は確かめない(確かめていないことを ok の行に書く)。`op` の command は 1Password のアプリのデータに触れるので、agent が doctor を走らせるたびに macOS の許可の画面が出ていた(#662)。
 - SSH (1Password agent): `enable1PasswordSSH` の managed `~/.ssh/config` が active か dangling か。
@@ -241,7 +242,7 @@ section ごとの内容は次のとおり。
   `hooks` の下に、ほかの形で body の file 名があれば(引数付き、二重引用符、変数、`cd` の後、`sh -c` の中、コメント、別の項目など)、動くかは判定せず、開いて見る手順を action に出す。
   残っていないとするのは、`hooks` の下の文字列がどれも path の文字、空白、引用符だけでできていて(末尾の ` 2>/dev/null` は可)、body の file 名がどこにも無いときだけ。`-local` や `.bak` のように名前の続くものは別の file とする。
   `*`、`$`、`&&` などを含む文字列は、実行時に名前を組み立てられる。そこに file 名が見つからないときは、ok の代わりに「判定していない」の item を出す。
-  対象から除くのは、許可の rule と、何も実行しない `statusMessage`・`matcher`・`type`。別の名前の script や link を通して動く body は、設定の file からは分からない。
+  対象から除くのは、許可の rule と、何も実行しない `statusMessage`・`matcher`・`type`。別の名前の script や link を通して動く body と、引数の中の別の言語の code が組み立てる名前(`perl -e 'exec "personal-safe-"."gh-hook"'` など)は、設定の file からは分からない。
   残るのは、apply 前の flip、profile の切替、手で書いた登録。file ごとに action にし、`--actions-only` にも出す。中身は出さない。
   その profile が file を管理していれば `chezmoi apply` を、管理していなければ hook の項目を手で消す手順を出す(#200 / #201)。手で書いた設定と見分けられないので、file ごと消す手順は出さない。
   JSON でない file では、本文に path があれば、JSON に直して doctor をやり直す action を出す。
@@ -314,7 +315,7 @@ section ごとの内容は次のとおり。
   - 認証情報の行があれば、失効させて消す手順を出す。読めなければ、読めるようにして `doctor` をやり直す手順を出す。どちらも、next actions では commit gate の修復の次に置く。`chezmoi apply` が、失効に要る行を消すため(#763)。
   - この file を見せる・置き換える・消す手順(`chezmoi diff`・`chezmoi apply`・削除)は、貼って動く command にしない。editor で認証情報の行を探し、失効させてから進むよう文章で書く。command に検査を付けても、貼った shell の alias や option で動きが変わるため。対象を絞らない `chezmoi apply` を示すほかの手順は、この決まりの外にあり、上の順番で補う。
 
-副作用は持たない。設定不足や未導入 command の warning は report-only として exit 0 のままにする。
+副作用は持たない。呼び先の tool が自分の cache に書くことは、これに含めない(brew は API の data が 7 日より古いと取得し直す。#767)。設定不足や未導入 command の warning は report-only として exit 0 のままにする。
 remote URL scan の方針は [docs/supply-chain-git.md](../docs/supply-chain-git.md)、npm hardening の検査は [docs/supply-chain-npm.md](../docs/supply-chain-npm.md)、Corepack の検査は [docs/supply-chain-corepack.md](../docs/supply-chain-corepack.md) に従う。
 `npmHardeningMode=enforce` の profile では、期待する npm config 値と現在値の不一致を `[warn]` で報告する(apply 前は不一致が正常)。
 
