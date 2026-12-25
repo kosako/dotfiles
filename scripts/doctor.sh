@@ -1208,15 +1208,17 @@ done
 # bounded_probe CMD [ARG...]
 # Run CMD with stdin from /dev/null and stderr discarded for at most
 # $probe_deadline seconds. On return, probe_rc holds CMD's exit status ("" when
-# none arrived in time: killed at the deadline) and probe_lines its stdout
-# (newline-terminated lines, blank lines dropped) — complete only when
-# probe_rc is set; callers adopt it on 0 (the usage reader also reads the
+# none arrived in time: killed at the deadline), probe_lines its stdout
+# (newline-terminated lines, blank lines dropped) and probe_text the same with
+# the blank lines, one more of them at its end — complete only when probe_rc
+# is set; callers adopt it on 0 (the usage reader also reads the
 # reason line of its contract's exit 2).
 probe_deadline=5
 probe_job=""
 probe_launching=0
 probe_rc=""
 probe_lines=""
+probe_text=""
 # probe_cleanup — reap the probe's process substitution (and thus the probe
 # and anything it forked) if it is still alive; also the INT / TERM / EXIT
 # handler below, so an interrupted doctor leaves no probe behind. The probe
@@ -1266,6 +1268,7 @@ bounded_probe() {
   local started remaining line sentinel
   probe_rc=""
   probe_lines=""
+  probe_text=""
   started=$SECONDS
   # The exit-status line carries a per-call nonce the probed command never
   # sees (it is not exported), so a line it prints cannot pass for its own
@@ -1285,9 +1288,38 @@ bounded_probe() {
       "") ;;
       *) probe_lines+="$line"$'\n' ;;
     esac
+    probe_text+="$line"$'\n'
   done
   probe_cleanup
   exec 3<&-
+}
+
+# report_launchd_definition NAME LABEL PLIST — whether the job LABEL, whose
+# `launchctl print` output is in probe_text, was loaded from what PLIST says
+# now (#765): launchd keeps the definition it read, so a plist changed since
+# then has no effect until a person loads it again.
+report_launchd_definition() {
+  local name="$1" label="$2" plist="$3" domain state
+  if ! command -v plutil >/dev/null 2>&1; then
+    item "$name: the loaded definition is not compared with the plist: plutil not on PATH (not macOS?)"
+    return 0
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    item "$name: the loaded definition is not compared with the plist: jq not on PATH"
+    return 0
+  fi
+  domain="gui/$(id -u)"
+  state="$(launchd_definition_state "$(launchd_plist_definition "$plist" "$label")" "$(printf '%s' "$probe_text" | launchd_loaded_definition "$domain/$label")")"
+  case "$state" in
+    same) ok "$name: the loaded definition is the plist's (program, PATH, times)" ;;
+    "differs "*)
+      action "$name: launchd runs $label by an older definition than $plist (not the same: ${state#differs }); it reads the plist again when the job is loaded again, or at the next login" \
+        "\$ launchctl bootout $domain/$label   # stops a run in progress" \
+        "\$ launchctl bootstrap $domain $(shell_quote_safe "$plist")"
+      ;;
+    no-installed) warn "$name: the loaded definition is not compared with the plist: $plist could not be read, is not the plist of $label, or holds a value of a form doctor does not compare" ;;
+    *) warn "$name: the loaded definition is not compared with the plist: the answer of launchctl print is not whole, or has a line doctor does not know (launchd_loaded_definition in scripts/lib-policy.sh lists those it knows)" ;;
+  esac
 }
 
 # launchd_job_loaded NAME LABEL PLIST — asks `launchctl print` about the
@@ -1295,7 +1327,7 @@ bounded_probe() {
 # not say it is loaded, under NAME (#765). Returns 0 only when it is loaded,
 # with launchd_job_state and launchd_job_end set for the caller, which knows
 # what they mean for its job: one that always runs, or one that runs now and
-# then. It starts and stops nothing.
+# then. A loaded job is compared with PLIST too. It starts and stops nothing.
 launchd_job_state=""
 launchd_job_end=""
 launchd_job_loaded() {
@@ -1311,7 +1343,10 @@ launchd_job_loaded() {
   launchd_job_state="$(display_safe "$launchd_job_state")"
   launchd_job_end="$(display_safe "$launchd_job_end")"
   case "$kind" in
-    loaded) return 0 ;;
+    loaded)
+      report_launchd_definition "$name" "$label" "$plist"
+      return 0
+      ;;
     not-loaded)
       item "$name job not loaded: launchd loads it at the next login unless a person disabled it (launchctl disable); to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$plist")"
       ;;

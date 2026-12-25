@@ -486,6 +486,159 @@ utc_time_age() {
   fi
 }
 
+# launchd_plist_definition PLIST LABEL and launchd_loaded_definition TARGET
+# (launchctl print's output on stdin) — the parts of a job's definition that
+# both a plist and `launchctl print` show, in one form, so the two can be
+# compared (#765): `program X`, a line per argument (`argument N X`),
+# `PATH X`, `interval SECONDS` and `at KEY=N` for each key of the calendar
+# time, sorted. Each prints nothing for what it does not read for certain, so
+# that two definitions are never called the same, or different, by a guess.
+# A plist: one of another Label, a value of another type than
+# launchd.plist(5) names, a control character in a value (a line per value
+# would hide it), more than one calendar time, a Program of its own, a key
+# twice. An answer: only one that is TARGET's, and whose every line, to its
+# closing brace, has a name and a form listed here for its block, is read,
+# because a line launchctl words anew may be a schedule. The names are those
+# it shows for a job in any state (a run in progress, a crash) that has the
+# keys of the managed plists; a plist with another key, or a macOS with
+# another line, needs its name here. KeepAlive, RunAtLoad and the timeouts
+# are not compared: launchctl shows them in words of its own, or cut to a
+# limit of its own. It escapes nothing, so a loaded value with line breaks
+# and tabs that look like this output is read as such.
+launchd_plist_definition() {
+  local xml json keys out
+  # plutil keeps one of two keys of the same name: the file must have as many
+  # as are left (a file that is no XML has none).
+  keys="$(LC_ALL=C awk '{ n += gsub(/<key/, "") } END { print n + 0 }' "$1" 2>/dev/null)" || return 0
+  xml="$(plutil -convert xml1 -o - "$1" 2>/dev/null)" || return 0
+  # JSON has one kind of number: a <real> would pass for an <integer>.
+  [[ "$xml" != *"<real>"* ]] || return 0
+  json="$(plutil -convert json -o - "$1" 2>/dev/null)" || return 0
+  out="$(jq -r --arg label "${2-}" --argjson keys "$keys" 'def bad: error("not read");
+    def text: if type == "string" and (test("[[:cntrl:]]") | not) then . else bad end;
+    def count: if type == "number" and . == floor and . >= 0 and . < 1000000000 then tostring else bad end;
+    if type != "object" or .Label != $label or has("Program") or ([.. | objects | length] | add) != $keys then bad else . end
+    | .ProgramArguments as $args
+    | ("program " + ($args[0] | text | if startswith("/") then . else bad end)),
+      ($args | to_entries[] | "argument \(.key) " + (.value | text)),
+      (if has("EnvironmentVariables") then .EnvironmentVariables
+        | if type != "object" then bad elif has("PATH") then "PATH " + (.PATH | text) else empty end
+        else empty end),
+      (if has("StartInterval") then "interval " + (.StartInterval | count) else empty end),
+      (if has("StartCalendarInterval") then .StartCalendarInterval
+        | if type == "object" and length > 0 then to_entries[] else bad end
+        | if IN(.key; "Month", "Day", "Weekday", "Hour", "Minute") then "at \(.key)=" + (.value | count) else bad end
+        else empty end)' <<< "$json" 2>/dev/null)" || return 0
+  LC_ALL=C sort <<< "$out"
+}
+launchd_loaded_definition() {
+  # path is the block the line is in ("" for the outermost), indent its tabs.
+  local line name op value item part=before path="" indent=$'\t' seen="|" out="" n=0 times=0
+  local line_re='^([^/=]*[^/= ]) (=>?) (.*)$' seconds_re='^(0|[1-9][0-9]*) seconds$'
+  local key_re='^"(Month|Day|Weekday|Hour|Minute)"$' count_re='^(0|[1-9][0-9]*)$'
+  while IFS= read -r line; do
+    if [[ "$part" == before ]]; then
+      [[ "$line" == "$1 = {" ]] || return 0
+      part=body
+      continue
+    elif [[ -z "$line" ]]; then
+      # launchctl leaves lines empty between its blocks, never in one.
+      [[ -z "$path" ]] || return 0
+      continue
+    fi
+    [[ "$part" == body ]] || return 0
+    if [[ "$line" == "${indent#?}}" ]]; then
+      [[ -n "$path" ]] || part=after
+      path="${path%/*}"
+      indent="${indent#?}"
+      continue
+    fi
+    # These hold for every line: as many tabs as its block has, no other
+    # control character, and outside of the arguments a name told once.
+    value="${line#"$indent"}"
+    [[ "$line" == "$indent"* && "$value" != *[[:cntrl:]]* ]] || return 0
+    if [[ "$path" == /arguments ]]; then
+      out+="argument $n $value"$'\n'
+      n=$((n + 1))
+      continue
+    fi
+    [[ "$value" =~ $line_re ]] || return 0
+    name="${BASH_REMATCH[1]}"
+    op="${BASH_REMATCH[2]}"
+    value="${BASH_REMATCH[3]}"
+    # launchd makes up a trigger's name; a second trigger is not read.
+    [[ "$path" != "/event triggers" ]] || name=trigger
+    item="$path/$name"
+    [[ "$seen" != *"|$item|"* ]] || return 0
+    seen+="$item|"
+    [[ "$value" != "{" ]] || op+="{"
+    case "$item $op" in
+      "/program =")
+        [[ "$value" == /* ]] || return 0
+        out+="program $value"$'\n'
+        ;;
+      "/run interval =")
+        [[ "$value" =~ $seconds_re ]] || return 0
+        out+="interval ${BASH_REMATCH[1]}"$'\n'
+        ;;
+      "/environment/PATH =>") out+="PATH $value"$'\n' ;;
+      "/event triggers/trigger/descriptor/"*" =>")
+        [[ "$name" =~ $key_re && "$value" =~ $count_re ]] || return 0
+        out+="at ${name//\"/}=$value"$'\n'
+        times=$((times + 1))
+        ;;
+      "/event triggers/trigger/stream =") [[ "$value" == com.apple.launchd.calendarinterval ]] || return 0 ;;
+      "/arguments ={" | "/environment ={" | "/inherited environment ={" | "/default environment ={" \
+        | "/event triggers ={" | "/event triggers/trigger =>{" | "/event triggers/trigger/descriptor ={" \
+        | "/event channels ={" | '/event channels/"com.apple.launchd.calendarinterval" ={' \
+        | "/resource coalition ={" | "/jetsam coalition ={")
+        path="$item"
+        indent+=$'\t'
+        ;;
+      "/environment/"*" =>" | "/inherited environment/"*" =>" | "/default environment/"*" =>")
+        [[ "$name" != *" "* ]] || return 0
+        ;;
+      "/event triggers/trigger/keepalive =" | "/event triggers/trigger/service =" | "/event triggers/trigger/monitor =") ;;
+      "/event channels/"*"/port =" | "/event channels/"*"/active =" | "/event channels/"*"/managed =" \
+        | "/event channels/"*"/reset =" | "/event channels/"*"/hide =" | "/event channels/"*"/watching =") ;;
+      "/"*" coalition/ID =" | "/"*" coalition/type =" | "/"*" coalition/state =" \
+        | "/"*" coalition/active count =" | "/"*" coalition/name =") ;;
+      "/active count =" | "/path =" | "/type =" | "/state =" | "/job state =" | "/domain =" | "/asid =" \
+        | "/minimum runtime =" | "/base minimum runtime =" | "/exponential throttling grace limit =" | "/exit timeout =" \
+        | "/runs =" | "/successive crashes =" | "/pid =" | "/immediate reason =" | "/forks =" | "/execs =" | "/initialized =" \
+        | "/trampolined =" | "/started suspended =" | "/proxy started suspended =" | "/pended spawn =" | "/pended nondemand spawn =" \
+        | "/checked allocations =" | "/checked allocations reason =" | "/checked allocations flags =" \
+        | "/last exit code =" | "/last exit reason =" | "/last terminating signal =" | "/last jetsam exit details =" \
+        | "/spawn type =" | "/spawn role =" | "/jetsam priority =" | "/jetsamproperties category =" | "/jetsam thread limit =" \
+        | "/jetsam memory limit (active) =" | "/jetsam memory limit (active, soft) =" | "/jetsam memory limit (inactive) =" \
+        | "/jetsam memory limit (inactive, soft) =" | "/jetsam memory limit (inactive, hard) =" | "/cpumon =" | "/properties =") ;;
+      *) return 0 ;;
+    esac
+  done
+  [[ "$part" == after && "$n" -gt 0 && "$seen" == *"|/program|"* && "$seen" == *"|/environment|"* ]] || return 0
+  [[ "$seen" != *"|/event triggers|"* || ("$times" -gt 0 && "$seen" == *"|/event triggers/trigger/stream|"*) ]] || return 0
+  printf '%s' "$out" | LC_ALL=C sort
+}
+
+# launchd_definition_state INSTALLED LOADED — compares the two forms above:
+# `same`, `differs WHAT` (the kinds of line that are not the same),
+# `no-installed` or `no-loaded` (not read, so nothing to compare).
+launchd_definition_state() {
+  local kind what=""
+  if [[ -z "$1" ]]; then
+    printf 'no-installed\n'
+  elif [[ -z "$2" ]]; then
+    printf 'no-loaded\n'
+  elif [[ "$1" == "$2" ]]; then
+    printf 'same\n'
+  else
+    for kind in program argument PATH interval at; do
+      [[ "$(grep "^$kind " <<< "$1" || true)" == "$(grep "^$kind " <<< "$2" || true)" ]] || what="$what, $kind"
+    done
+    printf 'differs %s\n' "${what#, }"
+  fi
+}
+
 # launchd_job_answer RC — what `launchctl print gui/<uid>/<label>` said about
 # a job (#765), from its exit status RC (empty: no answer in time) and its
 # output on stdin. Prints three lines, none of them empty: the kind, the
