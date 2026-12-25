@@ -374,6 +374,32 @@ action_first() {
   ACTION_STEPS+=(${steps[@]+"${steps[@]}"})
 }
 
+# action_slot — keep the next place in the list for one action whose facts are
+# read last of all, right before the list is printed.
+# action_in_slot [REASON STEP...] — put the action there; the place goes away
+# when there is none.
+action_slot() {
+  ACTION_REASONS+=("")
+  ACTION_STEPS+=("")
+}
+
+action_in_slot() {
+  local -a reasons steps
+  local i
+  reasons=(${ACTION_REASONS[@]+"${ACTION_REASONS[@]}"})
+  steps=(${ACTION_STEPS[@]+"${ACTION_STEPS[@]}"})
+  ACTION_REASONS=()
+  ACTION_STEPS=()
+  for ((i = 0; i < ${#reasons[@]}; i++)); do
+    if [[ -n "${reasons[$i]}" ]]; then
+      ACTION_REASONS+=("${reasons[$i]}")
+      ACTION_STEPS+=("${steps[$i]}")
+    elif [[ $# -gt 0 ]]; then
+      action "$@"
+    fi
+  done
+}
+
 # report_actions — print the numbered summary of everything `action`
 # recorded (always printed, even under POLICY_REPORT_QUIET), then how many
 # warnings it leaves out: "none" is only said when there are none of those
@@ -3173,8 +3199,7 @@ path_state() {
 # npmrc_credentials FILE — whether FILE, an npmrc, names a credential now
 # (#767): `yes N` on N lines, `no` also when there is no such file, `unknown`
 # when it could not be told. By the name of the key alone, in a comment too;
-# no value is read or printed. A file changes while a script runs, so this is
-# asked anew before each step that would show, write or delete it.
+# no value is read or printed.
 npmrc_credentials() {
   local lines rc=0
   case "$(path_state "$1")" in

@@ -66,6 +66,24 @@ else
   ok "test passed: every step that applies one target comes from chezmoi_apply_step"
 fi
 
+section "unit: a place in the list of actions that is filled last (#767)"
+# slot_list [REASON STEP...] — the list with an action before the place, one
+# after it, one that goes first, and this one in it.
+slot_list() {
+  ACTION_REASONS=()
+  ACTION_STEPS=()
+  {
+    action before b1
+    action_slot
+    action after a1 a2
+    action_first first f1
+    action_in_slot "$@"
+  } 2>/dev/null
+  report_actions | sed -e 1d -e 's/^\[info\] //' -e 's/^        /  /' | tr '\n' '/'
+}
+check_state "filled" "1. first/  f1/2. before/  b1/3. in it/  s1/  s2/4. after/  a1/  a2/" slot_list "in it" s1 s2
+check_state "left empty, it is gone" "1. first/  f1/2. before/  b1/3. after/  a1/  a2/" slot_list
+
 section "unit: what is at a path, and what cannot be told (#767)"
 at_dir="$step_dir/at"
 mkdir -p "$at_dir/dir" "$at_dir/shut"

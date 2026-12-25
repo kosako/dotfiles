@@ -240,63 +240,16 @@ fi
 
 # A credential in ~/.npmrc comes before them too: revoking it needs the line,
 # and an apply that writes the file takes the line away (Codex review on PR
-# #769). ~/.npmrc must never carry one (docs/supply-chain-npm.md), and the
-# managed file names none, not even in a comment: any mention counts, by the
-# name of the key only — values are never read or printed. Gated on enforce,
-# as the header check in the managed drift section is.
+# #769). Only its place in the list is taken here: the file is read once, last
+# of all (the npmrc section at the end). No other section says anything that
+# depends on whether it names one, for that can change while doctor runs, and
+# until the steps are run. A step that names the file looks for itself
+# instead, and does nothing while the file names one or cannot be read (#767,
+# Codex review on PR #778).
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
-
-# npmrc_ask LIST — ask whether ~/.npmrc names one now (npmrc_secret: yes, no
-# or unknown), and unless it names none, have LIST (action or action_first)
-# record what to do about it, once. Every section that is about to name a
-# step which shows, writes or deletes the file asks first, whatever an earlier
-# one was told: so no such step is ahead of this action, nor given for a file
-# that got a credential since (Codex review on PR #778).
-npmrc_secret=no
-npmrc_listed=0
-npmrc_ask() {
-  local list="$1" answer lines logout_lines rc=0 file steps=()
-  answer="$(npmrc_credentials "$HOME/.npmrc")"
-  npmrc_secret="${answer%% *}"
-  [[ "$npmrc_secret" != no && "$npmrc_listed" -eq 0 ]] || return 0
-  npmrc_listed=1
-  file="$(shell_quote_safe "$HOME/.npmrc")"
-  if [[ "$npmrc_secret" == unknown ]]; then
-    "$list" "whether npmrc names a credential is not checked: $HOME/.npmrc cannot be read, and chezmoi apply or a deletion would take away one that is still to be revoked" \
-      "\$ ls -ld $file   # give this user read permission on it, and search permission on the directories above it, then run doctor again before any chezmoi apply or diff, and before deleting the file"
-    return 0
-  fi
-  lines="${answer#* }"
-  if [[ "$npm_mode" != "enforce" ]]; then
-    "$list" "npmrc has $lines line(s) that name a credential (_auth, _authToken or _password; not shown), and a later action is about the file" \
-      "edit $file: take out each credential it names, and revoke it where it was issued if it is no longer used; without the file, nothing says what to revoke"
-    return 0
-  fi
-  # npm logout revokes a token with its registry in front and nothing else,
-  # and with an unscoped credential in the file npm runs no command at all
-  # (ERR_INVALID_AUTH; npm 11.20.0).
-  logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null)" || rc=$?
-  if [[ "$rc" -eq 1 ]]; then
-    logout_lines=0
-  elif [[ "$rc" -ne 0 || ! "$logout_lines" =~ ^[1-9][0-9]*$ ]]; then
-    logout_lines="" # which kind the lines are is not known: both steps
-  fi
-  if [[ -z "$logout_lines" || "$lines" -gt "$logout_lines" ]]; then
-    steps+=("edit $file: revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
-  fi
-  if [[ "$logout_lines" != 0 ]]; then
-    # Not a command to paste: without --registry npm logs out of the default
-    # one, whose token may be none of these, and a registry is not shown.
-    steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
-  fi
-  steps+=("$(chezmoi_apply_step "$HOME/.npmrc")")
-  "$list" "npmrc has $lines line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \
-    "${steps[@]}"
-}
-if [[ "$npm_mode" == "enforce" && "$(npmrc_credentials "$HOME/.npmrc")" != no ]]; then
-  section "npmrc credentials (before any chezmoi apply)"
-  npmrc_ask action
-fi
+npmrc_path="$(shell_quote_safe "$HOME/.npmrc")"
+npmrc_unless="[ \"\$(grep -cE '_(auth|password)' $npmrc_path)\" = 0 ] &&"
+action_slot
 
 section "Git"
 if command -v git >/dev/null 2>&1; then
@@ -1848,14 +1801,15 @@ while IFS=$'\t' read -r module managed_path; do
     item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
   else
     orphan_count=$((orphan_count + 1))
-    orphan_steps=()
+    orphan_unless=""
+    orphan_note=""
     # Once ~/.npmrc is gone, nothing says what to revoke (#767).
     if [[ "$managed_path" == .npmrc ]]; then
-      npmrc_ask action_first
-      [[ "$npmrc_secret" == no ]] || orphan_steps+=("do the npmrc action first")
+      orphan_unless="$npmrc_unless "
+      orphan_note=". Does nothing while the file names a credential (_auth, _authToken, _password; in a comment too): take each out first, and revoke it where it was issued if it is no longer used"
     fi
-    orphan_steps+=("\$ rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)")
-    action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" "${orphan_steps[@]}"
+    action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
+      "\$ ${orphan_unless}rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)$orphan_note"
   fi
 done <<< "$orphan_paths"
 if [[ "$orphan_count" -eq 0 && "$orphan_unread" -eq 0 ]]; then
@@ -1913,14 +1867,11 @@ else
       drift_gates=$((drift_gates + 1))
       continue
     fi
-    # The diff of a ~/.npmrc with a credential shows the credential: only one
-    # that names none for certain gets it.
+    # The diff of a ~/.npmrc with a credential shows the credential.
     if [[ "$line" == ??" .npmrc" ]]; then
-      npmrc_ask action_first
-      if [[ "$npmrc_secret" != no ]]; then
-        warn_listed "drift: $line — do not run chezmoi diff on it, which could show a credential; the npmrc action has the steps"
-        continue
-      fi
+      action "drift: $line (a diff of it could show a credential: only with the step of its next action)" \
+        "\$ $npmrc_unless chezmoi diff $npmrc_path   # shows nothing while the file names a credential (_auth, _authToken, _password; in a comment too): revoke it and take it out first. Then chezmoi apply that target"
+      continue
     fi
     # `chezmoi status` lines are two status columns, a space, then the path
     # (" M x" / "MM x"), so the path starts at offset 3 — a split on the
@@ -1940,27 +1891,6 @@ else
     item "a drift can be intended (new keys pending intake, #93); reconcile or take in, do not ignore"
   fi
 fi
-# Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
-# get false header alarms; leftovers there are the orphan section's job.
-npmrc_state="$(path_state "$HOME/.npmrc")"
-if [[ "$npm_mode" == "enforce" && ( "$npmrc_state" == file || "$npmrc_state" == unknown ) ]]; then
-  npmrc_ask action_first
-  npmrc_restore="chezmoi apply restores it"
-  if [[ "$npmrc_secret" == no ]]; then
-    ok "npmrc names no credential (_auth, _authToken, _password)"
-  else
-    npmrc_restore="after the npmrc action, $npmrc_restore"
-  fi
-  # Not through a variable: bash -x would show a credential on that line.
-  npmrc_header="0 0"
-  head -n 1 "$HOME/.npmrc" 2>/dev/null | grep -q "Managed by chezmoi" 2>/dev/null || npmrc_header="${PIPESTATUS[*]}"
-  case "$npmrc_header" in
-    "0 0") ok "npmrc managed-by header present" ;;
-    "0 1") warn "npmrc lacks the managed-by header (overwritten by a tool? $npmrc_restore)" ;;
-    *) warn "$HOME/.npmrc cannot be read, so whether it carries the managed-by header is not checked" ;;
-  esac
-fi
-
 # Probe commands shared by the AI-harness accumulation watchers (#139,
 # #334): commands of the outward-action / escalation families in the Approval
 # Required list of docs/ai-policy.md, plus the raw-write escape hatches (gh
@@ -5246,6 +5176,45 @@ fi
 
 section "project roots"
 report_standard_project_roots
+
+# ~/.npmrc must never carry a credential (docs/supply-chain-npm.md), and the
+# managed file names none, not even in a comment: any mention counts, by the
+# name of the key only — values are never read or printed. Gated on enforce:
+# profiles that do not manage the file (report/off) would get false alarms;
+# leftovers there are the orphan section's job. The last section, so that
+# nothing but the list comes after this one reading (see action_slot above).
+npmrc_action=()
+npmrc_state="$(path_state "$HOME/.npmrc")"
+if [[ "$npm_mode" == "enforce" && ( "$npmrc_state" == file || "$npmrc_state" == unknown ) ]]; then
+  section "npmrc"
+  # Not through a variable: bash -x would show a credential on that line.
+  npmrc_header="0 0"
+  head -n 1 "$HOME/.npmrc" 2>/dev/null | grep -q "Managed by chezmoi" 2>/dev/null || npmrc_header="${PIPESTATUS[*]}"
+  case "$npmrc_header" in
+    "0 0") ok "npmrc managed-by header present" ;;
+    "0 1") warn "npmrc lacks the managed-by header (overwritten by a tool? once it names no credential, chezmoi apply restores it)" ;;
+    *) warn "$HOME/.npmrc cannot be read, so whether it carries the managed-by header is not checked" ;;
+  esac
+  npmrc_answer="$(npmrc_credentials "$HOME/.npmrc")"
+  case "$npmrc_answer" in
+    no) ok "npmrc names no credential (_auth, _authToken, _password)" ;;
+    yes\ *)
+      # npm logout revokes a token with its registry in front and nothing
+      # else, and with an unscoped credential in the file npm runs no command
+      # at all (ERR_INVALID_AUTH; npm 11.20.0): so it comes second. It is not
+      # a command to paste: without --registry npm logs out of the default
+      # one, whose token may be none of these, and a registry is not shown.
+      npmrc_apply="$(chezmoi_apply_step "$HOME/.npmrc")"
+      npmrc_action=("npmrc has ${npmrc_answer#yes } line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)"
+        "edit $npmrc_path: revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line"
+        "for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line"
+        "\$ $npmrc_unless ${npmrc_apply#\$ }   # does nothing while the file still names one") ;;
+    *)
+      npmrc_action=("whether npmrc names a credential is not checked: $HOME/.npmrc cannot be read, and chezmoi apply would take away one that is still to be revoked"
+        "\$ ls -ld $npmrc_path   # give this user read permission on it, and search permission on the directories above it, then run doctor again before any chezmoi apply") ;;
+  esac
+fi
+action_in_slot ${npmrc_action[@]+"${npmrc_action[@]}"}
 
 # Close with the numbered list of everything reported through `action`
 # (#227): what to run, and why, without re-reading the report. Printed even
