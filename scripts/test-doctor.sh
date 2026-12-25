@@ -9908,10 +9908,18 @@ doctor_expect "a leftover npmrc under npmHardeningMode=report -> the deletion is
 dr_other="$dr_home/.config/herdr/config.toml"
 mkdir -p "${dr_other%/*}"
 printf '# Managed by chezmoi\n' > "$dr_other"
-doctor_expect "another leftover beside it, on work -> a command deletes that one" \
-  dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
-  "        \$ rm -i $(shell_quote_safe "$dr_other")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)" \
-  "$dr_rm_see" "$dr_rm" ! "${dr_pasted[@]}" "secret-placeholder-value"
+dr_rc=0
+dr_out="$(dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work)" || dr_rc=$?
+if [[ "$dr_rc" -eq 0 ]] && steps_consecutive "$dr_out" "$dr_rm_see" "$dr_rm" \
+  && expect_report "$dr_out" \
+    "        \$ rm -i $(shell_quote_safe "$dr_other")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)" \
+    ! "${dr_pasted[@]}" "secret-placeholder-value"; then
+  ok "test passed: a leftover npmrc on work -> the look for a credential comes right before its deletion; another leftover beside it has a command"
+else
+  printf '%s\n' "$dr_out" >&2
+  fail "test failed: a leftover npmrc on work -> want the look for a credential right before its deletion, and a command for the other leftover (exit $dr_rc)"
+  status=1
+fi
 rm -rf "${dr_other%/*}"
 sed 's/^section "managed-path orphans"$/managed_module_paths() { printf "supply-chain-npm\\t.npmrc\\n"; return 1; }; &/' \
   "$dr_repo/scripts/doctor.sh" > "$dr_repo/scripts/doctor-nolist.sh"
