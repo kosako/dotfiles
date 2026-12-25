@@ -698,7 +698,7 @@ printf '{"schema_version":1,"last_success":"2026-06-19T00:00:00Z","archive":"bac
 if pb_out="$(HOME="$fixture_home" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
   # A marker from before #242 has no capture_incomplete field: the capture
   # state is UNKNOWN (never assumed complete), still an ok line.
-  if grep -Fq "[ok] last backup: 2026-06-19T00:00:00Z (archive: backup.age, files: 2, capture: unknown)" <<< "$pb_out"; then
+  if grep -Eq '^\[ok\] last backup: 2026-06-19T00:00:00Z \(archive: backup\.age, files: 2, capture: unknown\), [0-9]+ days ago$' <<< "$pb_out"; then
     ok "test passed: backup marker last-success reported (pre-#242 marker -> capture unknown)"
   else
     printf '%s\n' "$pb_out" >&2
@@ -2748,7 +2748,7 @@ ca_calls_are() {
 ca_healthy
 ca_expect "healthy -> ok for both files, the runner, its config and the running job" -- \
   "$ca_plist_ok" "$ca_wrapper_ok" "$ca_runner_ok" "$ca_config_ok" "$ca_running" \
-  ! "CI runner autostart job not checked" "not loaded" "loaded but"
+  ! "CI runner autostart job not checked" "not loaded" "loaded but" "CI runner autostart: how the run"
 if ca_calls_are "$ca_print_call"; then
   ok "test passed: CI runner autostart check runs only the one launchctl print"
 else
@@ -2761,14 +2761,20 @@ ca_healthy
 : > "$ca_state/print-out"
 printf '113' > "$ca_state/print-rc"
 ca_expect "not loaded -> item naming the bootstrap" -- \
-  "[info] - CI runner autostart not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $ca_domain $(printf '%q' "$ca_plist")" \
+  "[info] - CI runner autostart job not loaded: launchd loads it at the next login unless a person disabled it (launchctl disable); to start it now a person runs launchctl bootstrap $ca_domain $(shell_quote_safe "$ca_plist")" \
   ! "$ca_running" "CI runner autostart job not checked"
 # CA-3) loaded, between restarts -> warn with the last exit code and the log.
 ca_healthy
 ca_print 'not running' 1 > "$ca_state/print-out"
 ca_expect "loaded but not running -> warn with the last exit code" -- \
-  "[warn] CI runner autostart: job $ca_label is loaded but not running (last exit code 1); launchd starts it again after 60s, and the wrapper writes why it stopped to $ca_log" \
+  "[warn] CI runner autostart: job $ca_label is loaded but not running (last run: exit 1); launchd starts it again after 60s, and the wrapper writes why it stopped to $ca_log" \
   ! "$ca_running"
+# CA-3b) running, with neither a code nor a signal of the run before -> the
+#        running line, and that the end is not checked.
+ca_healthy
+sed -i.bak '/last exit code/d' "$ca_state/print-out"
+ca_expect "running, how the run before ended not shown -> ok and a warn" -- "$ca_running" \
+  "[warn] CI runner autostart: how the run of job $ca_label before this one ended is not checked: launchctl print shows neither an exit code nor a signal"
 # CA-4) launchctl print failing otherwise -> not checked, never not loaded.
 ca_healthy
 printf '5' > "$ca_state/print-rc"
@@ -2942,7 +2948,7 @@ sdh_ready "not running" 0
 sdh_expect "job loaded, last exit 0 -> ok, and nothing re-enumerated yet" -- \
   "[ok] Stream Deck heal: managed $sdh_plist present" \
   "[ok] Stream Deck heal: managed wrapper $sdh_wrapper present and executable" \
-  "[ok] Stream Deck heal: job $sdh_label is loaded (not running, last exit code 0)" \
+  "[ok] Stream Deck heal: job $sdh_label is loaded (not running, last run: exit 0)" \
   "[info] - Stream Deck heal: nothing re-enumerated yet (no $sdh_sd/streamdeck-heal.log)" \
   ! "Stream Deck heal stopped" "Stream Deck heal job not"
 if [[ "$(cat "$sdh_state/calls")" == "$sdh_print_call" ]]; then
@@ -2955,10 +2961,21 @@ fi
 sdh_ready "not running" 0
 printf '113' > "$sdh_state/print-rc"
 sdh_expect "job not loaded -> item naming the bootstrap" -- \
-  "[info] - Stream Deck heal job not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $sdh_domain $(printf '%q' "$sdh_plist")"
+  "[info] - Stream Deck heal job not loaded: launchd loads it at the next login unless a person disabled it (launchctl disable); to start it now a person runs launchctl bootstrap $sdh_domain $(shell_quote_safe "$sdh_plist")"
 sdh_ready "not running" 2
 sdh_expect "job's last run exited 2 -> warn" -- \
-  "~[warn] Stream Deck heal: job $sdh_label is loaded, but its last run exited 2 "
+  "~[warn] Stream Deck heal: job $sdh_label is loaded, but its last run ended with exit 2 "
+# A run ended by a signal has no exit code line: warned as a failure. An
+# answer with neither line is not read as a run that went well (#765).
+sdh_ready "not running" 0
+printf '%s = {\n\tstate = not running\n\tlast terminating signal = Killed: 9\n}\n' "$sdh_domain/$sdh_label" > "$sdh_state/print-out"
+sdh_expect "job's last run ended by a signal -> warn" -- \
+  "~[warn] Stream Deck heal: job $sdh_label is loaded, but its last run ended with signal Killed: 9 " \
+  ! "[ok] Stream Deck heal: job"
+printf '%s = {\n\tstate = not running\n}\n' "$sdh_domain/$sdh_label" > "$sdh_state/print-out"
+sdh_expect "neither an exit code nor a signal -> not checked, never ok" -- \
+  "[warn] Stream Deck heal: job $sdh_label is loaded (not running), but how its last run ended is not checked: launchctl print shows neither an exit code nor a signal" \
+  ! "[ok] Stream Deck heal: job"
 sdh_ready "not running" 0
 printf '%s = {\n\tprogram = /bin/sh\n}\n' "$sdh_domain/$sdh_label" > "$sdh_state/print-out"
 sdh_expect "an answer without a state line -> not checked, never ok" -- \
@@ -3125,7 +3142,7 @@ pa_plist_ok="[ok] private-backup auto: managed $pa_plist present"
 pa_wrapper_ok="[ok] private-backup auto: managed wrapper $pa_wrapper present and executable"
 pa_dest_ok="[ok] private-backup auto: destination file $pa_dest_file present (one absolute path; the destination itself is not checked here)"
 pa_count="[info] - private-backup auto: archives written by the job since 2026-11-01T00:00:00Z: 3 (its own count: the destination is never listed, and nothing deletes old archives)"
-pa_loaded="[ok] private-backup auto: job $pa_label is loaded (not running)"
+pa_loaded="[ok] private-backup auto: job $pa_label is loaded (not running, last run: exit 0)"
 pa_not_configured="[info] - private-backup auto: not configured: the job does nothing until a person writes the destination directory's absolute path to $pa_dest_file (docs/private-backup.md)"
 # PA-1) everything in place -> ok for each, the count as an item, exactly
 #       the one launchctl print, and the destination's path never printed.
@@ -3152,7 +3169,7 @@ printf '113' > "$pa_state/print-rc"
 pa_expect "not configured and not loaded -> items, no age warning" -- \
   "$pa_not_configured" \
   "[ok] private-backup auto: last complete automatic backup $pa_complete_at (20 days ago)" \
-  "[info] - private-backup auto not loaded: launchd loads it at the next login; to load it now a person runs launchctl bootstrap $pa_domain $(printf '%q' "$pa_plist")" \
+  "[info] - private-backup auto job not loaded: launchd loads it at the next login unless a person disabled it (launchctl disable); to start it now a person runs launchctl bootstrap $pa_domain $(shell_quote_safe "$pa_plist")" \
   ! "$pa_dest_ok" "days old, over" "$pa_loaded"
 # PA-3) configured and the last complete backup 15 days old -> warn.
 pa_healthy
@@ -3273,6 +3290,84 @@ pa_expect "wrapper and its directory missing -> action naming the apply with the
   "        \$ chezmoi apply -P $(shell_quote_safe "$pa_wrapper")" \
   ! "$pa_loaded" "not loaded"
 mkdir -p "${pa_wrapper%/*}"
+# PA-6b) the job's last run failed (#765). Exit 1, the wrapper's own answer to
+#        a failure it recorded, is an item when the record holds one, and a
+#        warn otherwise. A signal or another code is always a warn: the
+#        failure in the record may be an older one. An answer with neither a
+#        code nor a signal -> not checked.
+pa_healthy
+sed -i.bak 's/last exit code = 0/last exit code = 1/' "$pa_state/print-out"
+pa_expect "failed run that the record does not tell of -> warn" -- \
+  "$(pa_run_ok_line)" \
+  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 1, and the record above does not account for that; see $pa_log" \
+  ! "[ok] private-backup auto: job"
+pa_write_record failed 3 "" 2 3
+pa_expect "failed run that the record tells of -> the record's warn, the job an item" -- \
+  "[warn] private-backup auto: last run $pa_attempt_at failed (exit 3); the wrapper tries again the next day; see $pa_log" \
+  "[info] - private-backup auto: job $pa_label is loaded (not running, last run: exit 1; the record above tells of a failure)" \
+  ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
+for pa_result in incomplete unknown; do
+  pa_write_record "$pa_result" 0 "$pa_archive" 2 3
+  pa_expect "exit 1 beside a record that says $pa_result -> the job an item" -- \
+    "[info] - private-backup auto: job $pa_label is loaded (not running, last run: exit 1; the record above tells of a failure)" \
+    ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
+done
+pa_write_record started null "" 2 3 private-backup-auto-20261130T030000Z-0123abcd.age
+pa_expect "exit 1 beside a record of a run that only started -> warn" -- \
+  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 1, and the record above does not account for that; see $pa_log" \
+  ! "the record above tells of a failure"
+pa_write_record failed 3 "" 2 3
+sed -i.bak 's/last exit code = 1/last exit code = 78: EX_CONFIG/' "$pa_state/print-out"
+pa_expect "another exit code beside a recorded failure -> warn" -- \
+  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 78: EX_CONFIG, and the record above does not account for that; see $pa_log" \
+  ! "[ok] private-backup auto: job"
+sed -i.bak 's/last exit code = .*/last terminating signal = Killed: 9/' "$pa_state/print-out"
+pa_signal="[warn] private-backup auto: job $pa_label is loaded, but its last run ended with signal Killed: 9, and the record above does not account for that; see $pa_log"
+pa_expect "a signal beside an older recorded failure -> warn" -- "$pa_signal" ! "[ok] private-backup auto: job"
+pa_write_record started null "" 2 3 private-backup-auto-20261130T030000Z-0123abcd.age
+pa_expect "a signal beside a record of a run that only started -> warn" -- "$pa_signal" \
+  "[warn] private-backup auto: last run $pa_attempt_at did not finish: it was stopped, its result could not be recorded, or it is running now; the wrapper tries again the next day and counts the archive it named if that is in the destination; see $pa_log"
+sed -i.bak '/last terminating signal/d' "$pa_state/print-out"
+pa_expect "neither an exit code nor a signal -> not checked, never ok" -- \
+  "[warn] private-backup auto: job $pa_label is loaded (not running), but how its last run ended is not checked: launchctl print shows neither an exit code nor a signal" \
+  ! "[ok] private-backup auto: job"
+# PA-6c) no record: an item while the destination file is new, a warn once it
+#        is over 14 days old (#765); without the file, neither.
+pa_healthy
+rm -f "$pa_record"
+pa_none="private-backup auto: no automatic run recorded"
+pa_expect "no record, destination file new -> item" -- \
+  "[info] - $pa_none yet (launchd starts the wrapper at the next login and daily at 12:00)" \
+  ! "[warn] $pa_none"
+touch -t "$(date -r "$(($(date +%s) - 15 * 86400 - 600))" +%Y%m%d%H%M.%S 2>/dev/null || date -d '15 days ago 10 minutes ago' +%Y%m%d%H%M.%S)" "$pa_dest_file"
+pa_expect "no record, destination file 15 days old -> warn" -- \
+  "[warn] $pa_none, although $pa_dest_file is 15 days old, over 14: the job does not run, or stops before it can write its record; see $pa_log" \
+  ! "$pa_none yet"
+# Neither that there is no record nor the age is guessed.
+cat > "$pa_fakebin/stat" <<SH
+#!/bin/sh
+[ "\$3" != $(shell_single_quote "$pa_dest_file") ] || case "\$1 \$2" in "-f %m" | "-c %Y") exit 1 ;; esac
+exec $(shell_single_quote "$(command -v stat)") "\$@"
+SH
+chmod +x "$pa_fakebin/stat"
+pa_expect "no record, the destination file's time not readable -> not checked" -- \
+  "[warn] $pa_none, and whether one is overdue is not checked: the modification time of $pa_dest_file could not be read" \
+  ! "$pa_none yet" "$pa_none, although"
+rm -f "$pa_fakebin/stat"
+if [[ "$(id -u)" != "0" ]]; then
+  chmod 000 "${pa_record%/*}"
+  pa_expect "the record's directory cannot be entered -> not checked, never no record" -- \
+    "[warn] private-backup auto: record $pa_record not checked: its directory cannot be entered" ! "$pa_none"
+  chmod 700 "${pa_record%/*}"
+  chmod 000 "${pa_dest_file%/*}"
+  pa_expect "the destination file's directory cannot be entered -> not checked, never not configured" -- \
+    "[warn] private-backup auto: destination file $pa_dest_file not checked: its directory cannot be entered" \
+    "[warn] $pa_none, and whether one is overdue is not checked: the modification time of $pa_dest_file could not be read" \
+    ! "private-backup auto: not configured"
+  chmod 700 "${pa_dest_file%/*}"
+fi
+rm -f "$pa_dest_file"
+pa_expect "no record and no destination file -> not configured only" -- "$pa_not_configured" ! "$pa_none"
 # PA-7) work does not list the module: a plist left in place -> action
 #       naming bootout and rm; none -> not managed. Nothing probed.
 pa_healthy
@@ -3302,6 +3397,35 @@ if [[ -s "$pa_state/calls" ]]; then
   status=1
 fi
 rm -rf "$pa_home" "$pa_fakebin" "$pa_state"
+
+# LP) every plist under ~/Library/LaunchAgents that a module declares (#765):
+#     the orphan scan leaves its removal to the module's own section, so on a
+#     profile without the module there must be one action for it, bootout then
+#     its only rm. A launchd module added without that section fails here.
+lp_home="$fixture_home/lp"
+mkdir -p "$lp_home/Library/LaunchAgents"
+lp_plists="$(yq -r '.modules[].paths[]' "$MODULES_FILE" | grep '^Library/LaunchAgents/.*\.plist$')"
+while IFS= read -r lp_plist; do
+  printf '<!-- Managed by chezmoi from kosako/dotfiles -->\n' > "$lp_home/$lp_plist"
+done <<< "$lp_plists"
+lp_rc=0
+lp_out="$(env -i PATH="$PATH" HOME="$lp_home" "$SCRIPT_DIR/doctor.sh" work --actions-only 2>&1)" || lp_rc=$?
+lp_bad=""
+while IFS= read -r lp_plist; do
+  lp_label="${lp_plist##*/}"
+  lp_reason="$(sed -n "s|^\[info\] [0-9]*\. \(.* plist left in place: $lp_home/$lp_plist .*\)|\1|p" <<< "$lp_out")"
+  [[ -n "$lp_reason" ]] && leftover_plist_actions_ok "$lp_out" "$lp_reason" \
+    "        \$ launchctl bootout gui/$(id -u)/${lp_label%.plist}   # if it is loaded" \
+    "        \$ rm -i $(shell_quote_safe "$lp_home/$lp_plist")" || lp_bad="$lp_bad $lp_plist"
+done <<< "$lp_plists"
+if [[ "$lp_rc" -eq 0 && "$(grep -c . <<< "$lp_plists")" -ge 3 && -z "$lp_bad" ]]; then
+  ok "test passed: every declared launchd plist left on another profile is one action of its own section"
+else
+  printf '%s\n' "${lp_out:-<no output>}" >&2
+  fail "test failed: a declared launchd plist left on another profile needs one action of its own section, bootout then rm (exit $lp_rc; missing:$lp_bad)"
+  status=1
+fi
+rm -rf "$lp_home"
 
 # UR) agent-tools usage reader (agent-tools-usage-reader module, #301).
 #     doctor stays report-only / exit 0. Presence is its own check: missing

@@ -1290,6 +1290,38 @@ bounded_probe() {
   exec 3<&-
 }
 
+# launchd_job_loaded NAME LABEL PLIST — asks `launchctl print` about the
+# managed job LABEL of this login session and reports every answer that does
+# not say it is loaded, under NAME (#765). Returns 0 only when it is loaded,
+# with launchd_job_state and launchd_job_end set for the caller, which knows
+# what they mean for its job: one that always runs, or one that runs now and
+# then. It starts and stops nothing.
+launchd_job_state=""
+launchd_job_end=""
+launchd_job_loaded() {
+  local name="$1" label="$2" plist="$3" domain kind
+  if ! command -v launchctl >/dev/null 2>&1; then
+    item "$name job not checked: launchctl not on PATH (not macOS?)"
+    return 1
+  fi
+  domain="gui/$(id -u)"
+  bounded_probe launchctl print "$domain/$label"
+  { read -r kind; IFS= read -r launchd_job_state; IFS= read -r launchd_job_end; } \
+    <<< "$(launchd_job_answer "$probe_rc" <<< "$probe_lines")"
+  launchd_job_state="$(display_safe "$launchd_job_state")"
+  launchd_job_end="$(display_safe "$launchd_job_end")"
+  case "$kind" in
+    loaded) return 0 ;;
+    not-loaded)
+      item "$name job not loaded: launchd loads it at the next login unless a person disabled it (launchctl disable); to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$plist")"
+      ;;
+    no-state) warn "$name job not checked: launchctl print showed no state line" ;;
+    no-answer) warn "$name job not checked: launchctl print gave no answer within ${probe_deadline}s" ;;
+    *) warn "$name job not checked: launchctl print failed (exit $probe_rc)" ;;
+  esac
+  return 1
+}
+
 section "1Password"
 if [[ "$(capability_value "$profile" allowSecretsAccess)" == "true" ]]; then
   # Presence only: doctor never runs op (#662). An op command reaches for
@@ -1397,7 +1429,7 @@ if [[ -f "$backup_marker" ]]; then
     action "last backup: $marker_last (archive: $marker_archive, files: $marker_count) was INCOMPLETE: a declared directory could not be fully enumerated, an existing file could not be read or has a name the archive cannot carry, or a declared path was refused or could not be checked, so files can be missing from that archive" \
       "fix the entries the backup run warned about, then run ./scripts/private-backup.sh backup again with --out PATH"
   else
-    ok "last backup: $marker_last (archive: $marker_archive, files: $marker_count, capture: $marker_capture)"
+    ok "last backup: $marker_last (archive: $marker_archive, files: $marker_count, capture: $marker_capture)$(utc_time_age "$marker_last" "$(date +%s)")"
   fi
   unset -f bm
 elif profile_allows_secrets_access "$profile"; then
@@ -1433,11 +1465,6 @@ pba_time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 pba_day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 pba_int_re='^(0|[1-9][0-9]{0,14})$'
 pba_name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
-# pba_utc_of EPOCH — EPOCH as the wrapper writes a time (UTC; BSD date -r,
-# GNU date -d).
-pba_utc_of() {
-  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
-}
 # report_pba_record CONFIGURED — the wrapper's record. With CONFIGURED 0 (no
 # destination file: the job is stopped) nothing is warned about its age.
 # Every field must have the JSON type and the form the wrapper writes, and
@@ -1446,10 +1473,29 @@ pba_utc_of() {
 # record_fields_ok rules, kept equal to these. A record that fails is
 # reported as such, and none of its values is shown as a result (the
 # wrapper moves it aside and starts a new count at its next run).
+# pba_result is the last run's result once the record is found sound, and
+# empty otherwise. No record at all, when the destination file has been there
+# for longer than a backup may be old, is a warning (#765): the job never ran,
+# or stopped each time before it could write one. That there is none, and how
+# long the file has been there, are each read or said to be not checked.
+pba_result=""
 report_pba_record() {
   local configured="$1" fields pipes schema attempt attempt_epoch day result code archive complete epoch archives since pending bad="" age days
   if [[ ! -e "$pba_record" && ! -L "$pba_record" ]]; then
-    if [[ "$configured" -eq 1 ]]; then
+    if ! absence_confirmed "$pba_record"; then
+      warn "private-backup auto: record $pba_record not checked: its directory cannot be entered"
+      return 0
+    fi
+    [[ "$configured" -eq 1 ]] || return 0
+    age="$(file_mtime "$pba_dest_file" 2>/dev/null)" || age=""
+    if [[ ! "$age" =~ ^[0-9]+$ ]]; then
+      warn "private-backup auto: no automatic run recorded, and whether one is overdue is not checked: the modification time of $pba_dest_file could not be read"
+      return 0
+    fi
+    age=$(($(date +%s) - age))
+    if [[ "$age" -gt $((pba_stale_days * 86400)) ]]; then
+      warn "private-backup auto: no automatic run recorded, although $pba_dest_file is $((age / 86400)) days old, over $pba_stale_days: the job does not run, or stops before it can write its record; see $pba_log"
+    else
       item "private-backup auto: no automatic run recorded yet (launchd starts the wrapper at the next login and daily at 12:00)"
     fi
     return 0
@@ -1513,10 +1559,10 @@ report_pba_record() {
   # without a complete backup), and a complete run names its archive and
   # that time.
   if [[ -z "$bad" ]]; then
-    [[ "$(pba_utc_of "$attempt_epoch")" == "$attempt" ]] || bad="$bad last_attempt"
+    [[ "$(utc_time_of "$attempt_epoch")" == "$attempt" ]] || bad="$bad last_attempt"
     if [[ "$epoch" == 0 ]]; then
       [[ -z "$complete" ]] || bad="$bad last_complete"
-    elif [[ "$(pba_utc_of "$epoch")" != "$complete" ]]; then
+    elif [[ "$(utc_time_of "$epoch")" != "$complete" ]]; then
       bad="$bad last_complete"
     fi
     # Each result with the fields the wrapper writes with it.
@@ -1537,6 +1583,7 @@ report_pba_record() {
     warn "private-backup auto: record $pba_record has values of an unexpected form or that disagree (${bad# }); none of it is reported as a result, and the wrapper moves it aside and starts a new count at its next run"
     return 0
   fi
+  pba_result="$result"
   case "$result" in
     complete)
       ok "private-backup auto: last run $attempt complete (archive: $archive)"
@@ -1573,43 +1620,32 @@ report_pba_record() {
   fi
   item "private-backup auto: archives written by the job since $since: $archives (its own count: the destination is never listed, and nothing deletes old archives)"
 }
-# report_pba_job — the job's state in the login session's domain. Loaded
-# and not running is the healthy state between runs. `launchctl print`
-# exits 113 for a service it does not know; any other failure, or no answer,
-# is "not checked", never "not loaded".
+# report_pba_job — the job as launchd sees it, after the record. Loaded and
+# not running is the healthy state between runs. The wrapper exits 1 after
+# each failure it records, so that end says nothing new when the record holds
+# a failure. Any other failed end is a warning of its own: a signal and any
+# other code are not the wrapper's answer to a failure, and a record of an
+# older failure would hide them.
 report_pba_job() {
-  local domain state="" line
-  if ! command -v launchctl >/dev/null 2>&1; then
-    item "private-backup auto job not checked: launchctl not on PATH (not macOS?)"
-    return 0
-  fi
-  domain="gui/$(id -u)"
-  bounded_probe launchctl print "$domain/$pba_label"
-  case "$probe_rc" in
-    0) ;;
-    113)
-      item "private-backup auto not loaded: launchd loads it at the next login; to load it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$pba_plist")"
-      return 0
+  launchd_job_loaded "private-backup auto" "$pba_label" "$pba_plist" || return 0
+  case "$launchd_job_end" in
+    "exit 0" | none)
+      ok "private-backup auto: job $pba_label is loaded ($launchd_job_state, last run: $launchd_job_end)"
       ;;
-    "")
-      warn "private-backup auto job not checked: launchctl print gave no answer within ${probe_deadline}s"
-      return 0
+    unknown)
+      warn "private-backup auto: job $pba_label is loaded ($launchd_job_state), but how its last run ended is not checked: launchctl print shows neither an exit code nor a signal"
       ;;
     *)
-      warn "private-backup auto job not checked: launchctl print failed (exit $probe_rc)"
-      return 0
+      case "$launchd_job_end|$pba_result" in
+        "exit 1|failed" | "exit 1|incomplete" | "exit 1|unknown")
+          item "private-backup auto: job $pba_label is loaded ($launchd_job_state, last run: $launchd_job_end; the record above tells of a failure)"
+          ;;
+        *)
+          warn "private-backup auto: job $pba_label is loaded, but its last run ended with $launchd_job_end, and the record above does not account for that; see $pba_log"
+          ;;
+      esac
       ;;
   esac
-  while IFS= read -r line; do
-    case "$line" in
-      $'\tstate = '*) [[ -z "$state" ]] && state="${line#$'\tstate = '}" ;;
-    esac
-  done <<< "$probe_lines"
-  if [[ -n "$state" ]]; then
-    ok "private-backup auto: job $pba_label is loaded ($(display_safe "$state"))"
-  else
-    warn "private-backup auto job not checked: launchctl print showed no state line"
-  fi
 }
 if module_active_for_profile "$profile" private-backup-auto; then
   pba_missing=0
@@ -1653,6 +1689,9 @@ if module_active_for_profile "$profile" private-backup-auto; then
   elif [[ -e "$pba_dest_file" || -L "$pba_dest_file" ]]; then
     pba_configured=1
     warn "private-backup auto: destination file $pba_dest_file is not a regular file; the wrapper stops and notifies until it is"
+  elif ! absence_confirmed "$pba_dest_file"; then
+    pba_configured=1
+    warn "private-backup auto: destination file $pba_dest_file not checked: its directory cannot be entered"
   else
     item "private-backup auto: not configured: the job does nothing until a person writes the destination directory's absolute path to $pba_dest_file (docs/private-backup.md)"
   fi
@@ -1685,8 +1724,8 @@ section "managed-path orphans"
 # report a plist left on a profile without the module as one action,
 # launchctl bootout before rm -i. An rm -i here as well would put the
 # removal twice in the next actions, and for the later sections before the
-# bootout (Codex review on PR #731). They still count as orphans.
-orphan_launchd_plists=" Library/LaunchAgents/local.dotfiles.private-backup.plist Library/LaunchAgents/local.dotfiles.ci-runner.plist Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist "
+# bootout (Codex review on PR #731). They still count as orphans. A launchd
+# module without such a section fails the LP case of test-doctor.sh (#765).
 orphan_count=0
 while IFS= read -r module; do
   [[ -z "$module" ]] && continue
@@ -1697,7 +1736,7 @@ while IFS= read -r module; do
     grep -q "Managed by chezmoi" "$target" 2>/dev/null || continue
     if module_active_for_profile "$profile" "$module"; then
       item "managed and active: $target"
-    elif [[ "$orphan_launchd_plists" == *" $managed_path "* ]]; then
+    elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
       orphan_count=$((orphan_count + 1))
       item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
     else
@@ -4456,50 +4495,19 @@ section "CI runner autostart (report-only)"
 ci_autostart_runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
 ci_autostart_config="$HOME/.config/agent-tools/ci-runner.json"
 ci_autostart_log="$HOME/Library/Logs/dotfiles-ci-runner.log"
-# report_ci_autostart_job — the job's state in the login session's domain.
-# `launchctl print` exits 113 for a service it does not know; any other
-# failure, or no answer, is "not checked", never "not loaded". The state and
-# last exit code are the top-level lines (one tab); nested blocks indent more.
+# report_ci_autostart_job — the job as launchd sees it. It serves all the
+# time, so loaded and not running is a stop. How the run before this one ended
+# is not a verdict on a running job, but not knowing it is said.
 report_ci_autostart_job() {
-  local domain state="" last="" line
-  if ! command -v launchctl >/dev/null 2>&1; then
-    item "CI runner autostart job not checked: launchctl not on PATH (not macOS?)"
-    return 0
+  launchd_job_loaded "CI runner autostart" "$ci_autostart_label" "$ci_autostart_plist" || return 0
+  if [[ "$launchd_job_state" == running ]]; then
+    ok "CI runner autostart: job $ci_autostart_label is loaded and running"
+    if [[ "$launchd_job_end" == unknown ]]; then
+      warn "CI runner autostart: how the run of job $ci_autostart_label before this one ended is not checked: launchctl print shows neither an exit code nor a signal"
+    fi
+  else
+    warn "CI runner autostart: job $ci_autostart_label is loaded but $launchd_job_state (last run: $launchd_job_end); launchd starts it again after 60s, and the wrapper writes why it stopped to $ci_autostart_log"
   fi
-  domain="gui/$(id -u)"
-  bounded_probe launchctl print "$domain/$ci_autostart_label"
-  case "$probe_rc" in
-    0) ;;
-    113)
-      item "CI runner autostart not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$ci_autostart_plist")"
-      return 0
-      ;;
-    "")
-      warn "CI runner autostart job not checked: launchctl print gave no answer within ${probe_deadline}s"
-      return 0
-      ;;
-    *)
-      warn "CI runner autostart job not checked: launchctl print failed (exit $probe_rc)"
-      return 0
-      ;;
-  esac
-  while IFS= read -r line; do
-    case "$line" in
-      $'\tstate = '*) [[ -z "$state" ]] && state="${line#$'\tstate = '}" ;;
-      $'\tlast exit code = '*) [[ -z "$last" ]] && last="${line#$'\tlast exit code = '}" ;;
-    esac
-  done <<< "$probe_lines"
-  case "$state" in
-    running)
-      ok "CI runner autostart: job $ci_autostart_label is loaded and running"
-      ;;
-    "")
-      warn "CI runner autostart job not checked: launchctl print showed no state line"
-      ;;
-    *)
-      warn "CI runner autostart: job $ci_autostart_label is loaded but $(display_safe "$state") (last exit code $(display_safe "${last:-unknown}")); launchd starts it again after 60s, and the wrapper writes why it stopped to $ci_autostart_log"
-      ;;
-  esac
 }
 if module_active_for_profile "$profile" ci-runner-autostart; then
   ci_autostart_missing=0
@@ -4603,52 +4611,19 @@ streamdeck_heal_label="local.dotfiles.streamdeck-heal"
 streamdeck_heal_plist="$HOME/Library/LaunchAgents/$streamdeck_heal_label.plist"
 streamdeck_heal_wrapper="$HOME/.config/dotfiles/streamdeck-heal"
 streamdeck_heal_state_dir="$HOME/.local/state/dotfiles"
-# report_streamdeck_heal_job — the job's state in the login session's
-# domain, read as the CI runner autostart section reads its own: exit 113 is
-# "not loaded", any other failure or no answer "not checked". The job runs
-# for a moment every 30 seconds, so between runs it is loaded and not
-# running; a last exit code other than 0 is reported.
+# report_streamdeck_heal_job — the job as launchd sees it. It runs for a
+# moment every 30 seconds, so between runs it is loaded and not running.
 report_streamdeck_heal_job() {
-  local domain state="" last="" line
-  if ! command -v launchctl >/dev/null 2>&1; then
-    item "Stream Deck heal job not checked: launchctl not on PATH (not macOS?)"
-    return 0
-  fi
-  domain="gui/$(id -u)"
-  bounded_probe launchctl print "$domain/$streamdeck_heal_label"
-  case "$probe_rc" in
-    0) ;;
-    113)
-      item "Stream Deck heal job not loaded: launchd loads it at the next login; to start it now a person runs launchctl bootstrap $domain $(shell_quote_safe "$streamdeck_heal_plist")"
-      return 0
+  launchd_job_loaded "Stream Deck heal" "$streamdeck_heal_label" "$streamdeck_heal_plist" || return 0
+  case "$launchd_job_end" in
+    "exit 0" | none)
+      ok "Stream Deck heal: job $streamdeck_heal_label is loaded ($launchd_job_state, last run: $launchd_job_end)"
       ;;
-    "")
-      warn "Stream Deck heal job not checked: launchctl print gave no answer within ${probe_deadline}s"
-      return 0
+    unknown)
+      warn "Stream Deck heal: job $streamdeck_heal_label is loaded ($launchd_job_state), but how its last run ended is not checked: launchctl print shows neither an exit code nor a signal"
       ;;
     *)
-      warn "Stream Deck heal job not checked: launchctl print failed (exit $probe_rc)"
-      return 0
-      ;;
-  esac
-  while IFS= read -r line; do
-    case "$line" in
-      $'\tstate = '*) [[ -z "$state" ]] && state="${line#$'\tstate = '}" ;;
-      $'\tlast exit code = '*) [[ -z "$last" ]] && last="${line#$'\tlast exit code = '}" ;;
-    esac
-  done <<< "$probe_lines"
-  if [[ -z "$state" ]]; then
-    # An answer without the job's own state line is not read as loaded
-    # (Codex review, PR #691).
-    warn "Stream Deck heal job not checked: launchctl print showed no state line"
-    return 0
-  fi
-  case "$last" in
-    "" | 0 | "(never exited)")
-      ok "Stream Deck heal: job $streamdeck_heal_label is loaded ($(display_safe "$state"), last exit code $(display_safe "${last:-unknown}"))"
-      ;;
-    *)
-      warn "Stream Deck heal: job $streamdeck_heal_label is loaded, but its last run exited $(display_safe "$last") (the wrapper exits 0 on every path it takes; look at the job with launchctl print $domain/$streamdeck_heal_label)"
+      warn "Stream Deck heal: job $streamdeck_heal_label is loaded, but its last run ended with $launchd_job_end (the wrapper exits 0 on every path it takes; look at the job with launchctl print gui/$(id -u)/$streamdeck_heal_label)"
       ;;
   esac
 }

@@ -141,7 +141,7 @@ start と読み取りには期限を付ける(start は 600 秒、読み取り�
 | ci-runner-vm module | 列挙されていなければ warn(wrapper が起動しない) |
 | runner の本体 | 無い・実行できない → warn |
 | runner の設定 | 無い → item(`serve` は設定の誤りの exit 2 で止まる)。regular file でない・dir を辿れない → warn。中身は読まない |
-| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。exit 113(知らない service)→ item(次の login で読む。今すぐなら bootstrap)。loaded で running でない → warn(最後の exit code と log の場所)。ほかの失敗・答えない・state の行が無い → 未確認の warn。launchctl が無い → item |
+| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。その前の run の終わり方が読めなければ、未確認の warn も出す。読み込まれていて running でない → warn(最後の run の終わり方と log の場所)。ほかの答えの読み方は、launchd の 3 つの job で共通([scripts/README.md](../scripts/README.md) の `doctor.sh`) |
 | module が列挙されていない profile | plist が残っていれば action(bootout と `rm -i`)。無ければ ok |
 
 preflight は、apply の前に 2 つの file のどちらかがあれば、apply が置き換えることを warn する(中身は読まない)。
