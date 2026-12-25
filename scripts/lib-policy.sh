@@ -1151,44 +1151,19 @@ deployed_executable() {
   [[ -f "$1" && -r "$1" && -x "$1" ]]
 }
 
-# hook_words_def — jq: every word a hook's command names (#766), read the way
-# the shell splits it: at blanks and operators outside quotes, with the
-# quotes and escapes then taken off, and without comments. So a name that
-# goes on after a quoted blank is another file. With "args" there is no shell:
-# the command and each argument are a word as they stand. A word that is a
-# command itself (after a -c or eval, or with a command substitution in it)
-# gives its own words too. Variables are left as written.
-hook_words_def='def shell_words:
-  [scan("#[^\n]*|\\\\\n|(?:[^ \t\n\"\u0027\u0060\\\\;&|<>()]|\\\\[\\s\\S]|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|\u0027[^\u0027]*\u0027)+")
-    | select(startswith("#") or . == "\\\n" | not)
-    | [scan("\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|\u0027[^\u0027]*\u0027|\\\\[\\s\\S]|[^\"\u0027\\\\]+")
-        | if startswith("\u0027") then .[1:-1]
-          elif startswith("\"") then .[1:-1] | gsub("\\\\\n"; "") | gsub("\\\\(?<c>[$\"\u0060\\\\])"; .c)
-          elif startswith("\\") then .[1:] | ltrimstr("\n")
-          else . end]
-    | join("")];
-def with_nested:
-  . as $words
-  | $words[],
-    (range($words | length) as $i
-      | $words[$i]
-      | select(test("\\$\\(|\u0060") or ($i > 0 and ($words[$i - 1] | test("^(?:-[A-Za-z]*c|eval)$"))))
-      | shell_words
-      | with_nested);
-def hook_words:
-  if .args | type == "array" then [.command, .args[] | strings] else .command | strings | shell_words end
-  | with_nested;
-'
-
 # hook_registration_state FILE BODY... — whether FILE, a Claude Code
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
-# BODYs, each the end of a body's path (#766):
-#   registered  the command of a hook under its "hooks" has a word
-#               (hook_words) that is a BODY or a path ending in one: another
-#               file's longer name is not it, nor is the path in a permission
-#               rule or a status message
-#   none        no hook does
-#   named       the file is not one strict JSON object, and its text holds a
+# BODYs, each the end of a body's path (#766). It does not read shell: only
+# the form the templates render says yes, and only no trace of a BODY says no.
+#   registered  a hook's command is a BODY's absolute path, bare or in single
+#               quotes, with at most ` 2>/dev/null` after it
+#   mentioned   a hook's command or arguments hold a BODY in any other form
+#               (an argument after it, double quotes, a variable, a script
+#               given to sh -c, a comment): it may run it, or not
+#   none        none holds one. A longer file name or directory name (-local,
+#               .bak, my-…) is another file; a status message or a permission
+#               rule runs nothing
+#   no-json     the file is not one strict JSON object, and its text holds a
 #               BODY: it may register it
 #   no-jq       there is no jq that runs, so the file is not judged
 #   unreadable  not one strict JSON object, with no BODY in its text, or not
@@ -1197,13 +1172,20 @@ hook_registration_state() {
   local file="$1" state body body_args=()
   shift
   if [[ -f "$file" ]]; then
-    if state="$(jq -R -s -r "$strict_json_def$hook_words_def"'
+    # Quotes, backslashes and line continuations are taken off before the
+    # search, so a path with some in the middle is found too.
+    if state="$(jq -R -s -r "$strict_json_def"'
         strict_json
         | if type != "object" then error("no object") else . end
-        | [.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[]
-            | objects | hook_words] as $words
-        | if any($ARGS.positional[]; . as $body | any($words[]; . == $body or endswith("/" + $body)))
+        | [.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects] as $hooks
+        | ("(?:" + ($ARGS.positional | map(gsub("\\."; "\\.")) | join("|")) + ")") as $body
+        | if any($hooks[].command | strings;
+              test("\\A/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + "(?: 2>/dev/null)?\\z")
+              or test("\\A\u0027/(?:[^\u0027]*/)?" + $body + "\u0027(?: 2>/dev/null)?\\z"))
           then "registered"
+          elif any($hooks[] | .command, .args | .. | strings | gsub("\\\\\\n|[\"\u0027\\\\]"; "");
+              test("(?<![A-Za-z0-9._-]|[^ -~\\t\\n])" + $body + "(?![A-Za-z0-9._-]|[^ -~\\t\\n])"))
+          then "mentioned"
           else "none"
           end' --args "$@" 2>/dev/null < "$file")"; then
       printf '%s\n' "$state"
@@ -1217,7 +1199,7 @@ hook_registration_state() {
       body_args+=(-e "$body")
     done
     if grep -Fq "${body_args[@]}" "$file" 2>/dev/null; then
-      printf 'named\n'
+      printf 'no-json\n'
       return 0
     fi
   fi

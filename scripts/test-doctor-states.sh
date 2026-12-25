@@ -119,45 +119,48 @@ hook_left() (
   hook_registration_state "$hooks_dir/settings.json" scripts/personal-a-hook scripts/personal-b-hook
 )
 hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}"; }
+# The form the templates render, for a home as it is and for one that needs
+# quotes (test-render.sh).
 check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
-check_state "the second body, quoted and with more after it" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
+check_state "the second body, quoted and with its errors dropped" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
 check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
-check_state "a body in the arguments" registered hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "bash", "args": ["-e", "/x/scripts/personal-a-hook"]}]}]}}'
-check_state "quoted inside a quoted shell command" registered hook_reg 'bash -c \"\\\"/x/scripts/personal-a-hook\\\"\"'
-check_state "quotes in the middle of the path" registered hook_reg '\"$HOME/x\"/scripts/personal-a-hook --flag'
-check_state "a quoted path, then an argument" registered hook_reg '\"/x/scripts/personal-a-hook\" copy'
-check_state "a quoted command after eval" registered hook_reg "eval '/x/scripts/personal-a-hook --flag'"
-check_state "in a command substitution" registered hook_reg 'X=\"$(/x/scripts/personal-a-hook 2>&1)\"'
-check_state "with a line that goes on" registered hook_reg '/x/scripts/personal-a-hook\\\n  --flag'
-check_state "a command among the arguments" registered hook_left \
+check_state "next to a command that only names it" registered hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "true # /x/scripts/personal-a-hook"}, {"command": "/x/scripts/personal-b-hook"}]}]}}'
+# Any other form that holds the path is not judged, whether it runs it (the
+# first ones) or not (the last ones).
+check_state "with an argument" mentioned hook_reg "/x/scripts/personal-a-hook --flag"
+check_state "in double quotes" mentioned hook_reg '\"$HOME/x/scripts/personal-a-hook\"'
+check_state "quotes in the middle of the path" mentioned hook_reg '/x/\"scripts\"/personal-a-hook'
+check_state "a line that goes on in the middle of the path" mentioned hook_reg '/x/scripts/\\\npersonal-a-hook'
+check_state "a relative path" mentioned hook_reg "scripts/personal-a-hook"
+check_state "a relative path after another command" mentioned hook_reg "cd /x; scripts/personal-a-hook; true"
+check_state "on the second line" mentioned hook_reg 'true\n/x/scripts/personal-a-hook'
+check_state "in a script for a shell" mentioned hook_reg 'bash -ce \"exec \\\"/x/scripts/personal-a-hook\\\"\"'
+check_state "in a command substitution" mentioned hook_reg 'X=\"$(/x/scripts/personal-a-hook 2>&1)\"'
+check_state "as a variable's default" mentioned hook_reg '${HOOK:-/x/scripts/personal-a-hook}'
+check_state "in the arguments" mentioned hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-ec", "exec /x/scripts/personal-a-hook --flag"]}]}]}}'
-check_state "with arguments the command itself" registered hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "/x y/scripts/personal-a-hook", "args": []}]}]}}'
-check_state "ended by a semicolon" registered hook_reg "cd /x; scripts/personal-a-hook; true"
+check_state "a name that goes on with a variable" mentioned hook_reg '/x/scripts/personal-a-hook$SUFFIX'
+check_state "a name that goes on with a blank in quotes" mentioned hook_reg "'/x/scripts/personal-a-hook copy'"
+check_state "the same after a command substitution" mentioned hook_reg '\"$(pwd)/scripts/personal-a-hook copy\"'
+check_state "a name that goes on with an escaped blank" mentioned hook_reg '/x/scripts/personal-a-hook\\ copy'
+check_state "a name that goes on with a comma" mentioned hook_reg "/x/scripts/personal-a-hook,local"
+check_state "in a comment after another command" mentioned hook_reg "/usr/bin/true # /x/scripts/personal-a-hook"
+check_state "as what another command prints" mentioned hook_reg "'/bin/echo' '/x/scripts/personal-a-hook'"
+check_state "in a comment of a script for a shell" mentioned hook_reg "sh -c 'true # /x/scripts/personal-a-hook'"
 check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
 check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a-hook-local"
+check_state "also after quotes" none hook_reg '\"/x/scripts/personal-a-hook\"-local'
 check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
-check_state "one that goes on in Japanese" none hook_reg "/x/scripts/personal-a-hook旧"
-check_state "one that goes on with a comma" none hook_reg "/x/scripts/personal-a-hook,local"
-check_state "one that goes on with a variable" none hook_reg '/x/scripts/personal-a-hook$SUFFIX'
-check_state "one that goes on with an escaped space" none hook_reg '/x/scripts/personal-a-hook\\ copy'
-check_state "one that goes on with a blank in double quotes" none hook_reg '\"/x/scripts/personal-a-hook copy\"'
-check_state "one that goes on with a blank in single quotes" none hook_reg "'/x/scripts/personal-a-hook copy' --flag"
-check_state "the same inside a quoted shell command" none hook_reg "sh -c '\\\"/x/scripts/personal-a-hook copy\\\"'"
-check_state "one that goes on after its quotes" none hook_reg '\"/x/scripts/personal-a-hook\"-local'
-check_state "an argument with a blank in its name" none hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["/x/scripts/personal-a-hook copy"]}]}]}}'
-check_state "a comment" none hook_reg "true # /x/scripts/personal-a-hook"
-check_state "a comment on a line that goes on" none hook_reg 'true \\\n# /x/scripts/personal-a-hook'
-check_state "a directory that starts in Japanese" none hook_reg "/x/旧scripts/personal-a-hook"
+check_state "so is one that goes on in Japanese" none hook_reg "/x/scripts/personal-a-hook旧"
 check_state "so is one in a directory whose name ends the same" none hook_reg "/x/my-scripts/personal-a-hook"
+check_state "or that starts in Japanese" none hook_reg "/x/旧scripts/personal-a-hook"
 check_state "a status message naming the body is no registration" none hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
 check_state "nor is a permission rule" none hook_left \
   '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}, "hooks": {}}'
 check_state "no hooks at all" none hook_left '{}'
-check_state "text that is no JSON but names the body" named hook_left '{"hooks": /x/scripts/personal-a-hook'
+check_state "text that is no JSON but names the body" no-json hook_left '{"hooks": /x/scripts/personal-a-hook'
 check_state "text that is no JSON and does not" unreadable hook_left '{"hooks": '
 check_state "a value that is no object" unreadable hook_left '[]'
 check_state "an empty file" unreadable hook_left ''

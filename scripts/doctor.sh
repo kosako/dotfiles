@@ -3027,7 +3027,8 @@ fi
 # chezmoiignore drops the source but never prunes the target, so it is
 # removed by hand (#201). Report each such file as an action (it must reach
 # --actions-only), as hook_registration_state in lib-policy.sh reads it;
-# never echo its contents. One that jq cannot read as JSON but whose text
+# never echo its contents. A command that names a body in a form not judged
+# there is an action to look at it, not to delete it. One that jq cannot read as JSON but whose text
 # names a body is an action too: made JSON first, then looked at again (Codex
 # review, PR #775). Any other that is there but not a regular file, or cannot
 # be read, leaves the registration unchecked: warn that instead of a
@@ -3057,7 +3058,13 @@ report_lingering_hook() {
     case "$(hook_registration_state "$live" "$@")" in
       registered) found=1 ;;
       none) continue ;;
-      named)
+      mentioned)
+        found=1
+        action "$capability=false but a hook command in $live names the $label's script in a form doctor does not judge, so it may still run" \
+          "open $(shell_quote_safe "$live"), look at the hook commands that name $bodies, and delete the entry of each that runs it, keeping the rest of the file"
+        continue
+        ;;
+      no-json)
         found=1
         action "$capability=false but whether $live registers the $label is not checked: its text names it, and the file is not one valid JSON object" \
           "make $(shell_quote_safe "$live") valid JSON (jq empty names the place of a syntax error; NaN and 01 are no JSON either), then run doctor again: it has the step for a registration that is there"

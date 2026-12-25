@@ -5219,6 +5219,15 @@ doctor_expect "a live file that is no JSON but names a hook body says to make it
   "        make $ql_claude_q valid JSON (jq empty names the place of a syntax error; NaN and 01 are no JSON either), then run doctor again: it has the step for a registration that is there" \
   "[warn] enableGitHubIsolatedReader=false but $fixture_home/.claude/settings.json $ql_unchecked safe-gh hook registration there is unchecked" \
   ! "quality-loop hook registration lingers in $fixture_home/.claude" "quality loop hooks not wired" "enableGitHubIsolatedReader not active (false)"
+#     QL-f3b2) a command that names a body in a form doctor does not judge:
+#            the step is to look at it, never to apply or to delete it unseen
+#            (Codex review, PR #775).
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c %s"}]}]}}\n' "'true # /x/agent-tools/scripts/personal-changed-scope-qa'" > "$fixture_home/.claude/settings.json"
+doctor_expect "a hook command that only names a hook body is to be looked at" \
+  env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal --actions-only -- \
+  "~enableQualityLoopHooks=false but a hook command in $fixture_home/.claude/settings.json names the quality-loop hook's script in a form doctor does not judge, so it may still run" \
+  "        open $ql_claude_q, look at the hook commands that name personal-fast-edit-check or personal-changed-scope-qa, and delete the entry of each that runs it, keeping the rest of the file" \
+  ! "quality-loop hook registration lingers in $fixture_home/.claude"
 #     QL-f3c) valid JSON and no jq that runs: nothing is wrong with the file,
 #            so there is no step for it (Codex review, PR #775).
 printf '{"permissions":{"allow":["Bash(/x/agent-tools/scripts/personal-changed-scope-qa)"]}}\n' > "$fixture_home/.claude/settings.json"
