@@ -2748,7 +2748,7 @@ ca_calls_are() {
 ca_healthy
 ca_expect "healthy -> ok for both files, the runner, its config and the running job" -- \
   "$ca_plist_ok" "$ca_wrapper_ok" "$ca_runner_ok" "$ca_config_ok" "$ca_running" \
-  ! "CI runner autostart job not checked" "not loaded" "loaded but"
+  ! "CI runner autostart job not checked" "not loaded" "loaded but" "CI runner autostart: how the run"
 if ca_calls_are "$ca_print_call"; then
   ok "test passed: CI runner autostart check runs only the one launchctl print"
 else
@@ -3306,6 +3306,17 @@ pa_expect "failed run that the record tells of -> the record's warn, the job an 
   "[warn] private-backup auto: last run $pa_attempt_at failed (exit 3); the wrapper tries again the next day; see $pa_log" \
   "[info] - private-backup auto: job $pa_label is loaded (not running, last run: exit 1; the record above tells of a failure)" \
   ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
+for pa_result in incomplete unknown; do
+  pa_write_record "$pa_result" 0 "$pa_archive" 2 3
+  pa_expect "exit 1 beside a record that says $pa_result -> the job an item" -- \
+    "[info] - private-backup auto: job $pa_label is loaded (not running, last run: exit 1; the record above tells of a failure)" \
+    ! "[ok] private-backup auto: job" "[warn] private-backup auto: job"
+done
+pa_write_record started null "" 2 3 private-backup-auto-20261130T030000Z-0123abcd.age
+pa_expect "exit 1 beside a record of a run that only started -> warn" -- \
+  "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 1, and the record above does not account for that; see $pa_log" \
+  ! "the record above tells of a failure"
+pa_write_record failed 3 "" 2 3
 sed -i.bak 's/last exit code = 1/last exit code = 78: EX_CONFIG/' "$pa_state/print-out"
 pa_expect "another exit code beside a recorded failure -> warn" -- \
   "[warn] private-backup auto: job $pa_label is loaded, but its last run ended with exit 78: EX_CONFIG, and the record above does not account for that; see $pa_log" \
@@ -3335,10 +3346,8 @@ pa_expect "no record, destination file 15 days old -> warn" -- \
 # Neither that there is no record nor the age is guessed.
 cat > "$pa_fakebin/stat" <<SH
 #!/bin/sh
-case "\$*" in
-  "-f %m $pa_dest_file" | "-c %Y $pa_dest_file") exit 1 ;;
-esac
-exec "$(command -v stat)" "\$@"
+[ "\$3" != $(shell_single_quote "$pa_dest_file") ] || case "\$1 \$2" in "-f %m" | "-c %Y") exit 1 ;; esac
+exec $(shell_single_quote "$(command -v stat)") "\$@"
 SH
 chmod +x "$pa_fakebin/stat"
 pa_expect "no record, the destination file's time not readable -> not checked" -- \
@@ -3350,6 +3359,12 @@ if [[ "$(id -u)" != "0" ]]; then
   pa_expect "the record's directory cannot be entered -> not checked, never no record" -- \
     "[warn] private-backup auto: record $pa_record not checked: its directory cannot be entered" ! "$pa_none"
   chmod 700 "${pa_record%/*}"
+  chmod 000 "${pa_dest_file%/*}"
+  pa_expect "the destination file's directory cannot be entered -> not checked, never not configured" -- \
+    "[warn] private-backup auto: destination file $pa_dest_file not checked: its directory cannot be entered" \
+    "[warn] $pa_none, and whether one is overdue is not checked: the modification time of $pa_dest_file could not be read" \
+    ! "private-backup auto: not configured"
+  chmod 700 "${pa_dest_file%/*}"
 fi
 rm -f "$pa_dest_file"
 pa_expect "no record and no destination file -> not configured only" -- "$pa_not_configured" ! "$pa_none"

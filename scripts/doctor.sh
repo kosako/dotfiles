@@ -1689,6 +1689,9 @@ if module_active_for_profile "$profile" private-backup-auto; then
   elif [[ -e "$pba_dest_file" || -L "$pba_dest_file" ]]; then
     pba_configured=1
     warn "private-backup auto: destination file $pba_dest_file is not a regular file; the wrapper stops and notifies until it is"
+  elif ! absence_confirmed "$pba_dest_file"; then
+    pba_configured=1
+    warn "private-backup auto: destination file $pba_dest_file not checked: its directory cannot be entered"
   else
     item "private-backup auto: not configured: the job does nothing until a person writes the destination directory's absolute path to $pba_dest_file (docs/private-backup.md)"
   fi
