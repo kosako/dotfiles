@@ -1021,7 +1021,7 @@ EOF
     elif [[ "$npm_age" != 7 && "$npm_age" != null ]]; then
       : # whatever before is, the wait is another one
     elif [[ -n "$npm_before" && "$npm_before" != null ]]; then
-      if ! npm_before_epoch="$(node -e 'const t=Date.parse(process.argv[1]||"");process.stdout.write(Number.isNaN(t)?"":String(Math.floor(t/1000)))' "$npm_before" 2>/dev/null)"; then
+      if ! npm_before_epoch="$(node -e 'const t=Date.parse(process.argv[1]||"");process.stdout.write(Number.isNaN(t)?"":String(Math.floor(t/1000)))' -- "$npm_before" 2>/dev/null)"; then
         npm_wait_gap="node could not read the date before is set to"
       elif ! npm_now="$(date +%s 2>/dev/null)" || [[ ! "$npm_now" =~ ^[0-9]+$ ]]; then
         npm_wait_gap="date gave no time to compare before with"

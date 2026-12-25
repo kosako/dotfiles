@@ -9457,7 +9457,8 @@ SH
 # under test, so that one call runs on the real node (linked as node-real;
 # FAKE_NODE_FAIL_COUNT makes it print a 0 and fail instead). Every other node
 # call is the Date.parse of `before` and prints FAKE_NODE_EPOCH, after which
-# FAKE_NODE_FAIL_DATE makes it fail. The fake date is the real one, except that
+# FAKE_NODE_FAIL_DATE makes it fail; FAKE_NODE_REAL_DATE runs it on the real
+# node, and FAKE_NODE_DATE_ASKED names a file it leaves. The fake date is the real one, except that
 # FAKE_DATE_NOW is what `date +%s` prints, and FAKE_DATE_RC its exit status.
 cat > "$npm_fakebin/node" <<'SH'
 #!/bin/sh
@@ -9472,6 +9473,11 @@ case "${2:-}" in
       done
     fi
     exec "${0%/*}/node-real" "$@" ;;
+esac
+case "${2:-}" in
+  *Date.parse*)
+    [ -z "${FAKE_NODE_DATE_ASKED:-}" ] || : > "$FAKE_NODE_DATE_ASKED"
+    [ -z "${FAKE_NODE_REAL_DATE:-}" ] || exec "${0%/*}/node-real" "$@" ;;
 esac
 printf '%s' "${FAKE_NODE_EPOCH:-}"
 [ -z "${FAKE_NODE_FAIL_DATE:-}" ]
@@ -9592,7 +9598,8 @@ npm_wait_case "a ~7-day before beside a different age is warned, whether or not 
 npm_wait_case "a before that cannot be read is not taken as unset; whitespace-only exclude entries (CR, NBSP, tab) are empty as JavaScript trims them (#443)" \
   "$npm_wait_unread npm config get before failed"$'\n'"$npm_exclude_empty" \
   "npm min-release-age=7 honored"$'\n'"enforce expects npm min-release-age-exclude" \
-  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config get before" FAKE_NPM_EXCLUDE_JSON='[",\r, '$'\xc2\xa0'' ,\t"," ",""]'
+  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_FAIL="config get before" FAKE_NPM_EXCLUDE_JSON='[",\r, '$'\xc2\xa0'' ,\t"," ",""]' \
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH="$(( now_epoch - 7*86400 ))" FAKE_NODE_DATE_ASKED="$npm_fakebin/asked-failed"
 npm_wait_case "a min-release-age npm prints before it fails is not taken; a count node prints before it fails is not either (#767)" \
   "$npm_wait_unread npm config get min-release-age failed"$'\n'"[info] - npm min-release-age: npm config get failed"$'\n'"$npm_exclude_uncounted" \
   "npm min-release-age=7 honored"$'\n'"$npm_exclude_empty" \
@@ -9612,7 +9619,21 @@ npm_wait_case "nor a date that succeeds and gives no number (#767)" \
 npm_wait_case "the time date gives is the one before is compared with (#767)" \
   "[ok] npm min-release-age=7 honored (before=fake-date)" \
   "$npm_wait_unread" \
-  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH=1700000000 FAKE_DATE_NOW=1700604800
+  FAKE_NPM_BEFORE=fake-date FAKE_NODE_EPOCH=1700000000 FAKE_DATE_NOW=1700604800 FAKE_NODE_DATE_ASKED="$npm_fakebin/asked"
+if [[ -e "$npm_fakebin/asked" && ! -e "$npm_fakebin/asked-failed" ]]; then
+  ok "test passed: node is asked about a before npm gave, not about one it printed before it failed (#767)"
+else
+  fail "test failed: node must be asked about a before npm gave, and only about that"
+  status=1
+fi
+npm_wait_case "the date npm prints is one the real node reads (#767)" \
+  "[ok] npm min-release-age=7 honored (before=" \
+  "$npm_wait_unread"$'\n'"$npm_wait_warn" \
+  FAKE_NPM_BEFORE="$("$npm_fakebin/node-real" -e 'process.stdout.write(String(new Date(process.argv[1]*1000)))' "$(( now_epoch - 7*86400 ))")" FAKE_NODE_REAL_DATE=1
+npm_wait_case "a before that starts with a dash is no option to node, just no date (#767)" \
+  "$npm_wait_warn min-release-age=7 before=--not-a-date (a set before replaces the wait when in the same or a higher config source)" \
+  "$npm_wait_unread"$'\n'"npm min-release-age=7 honored" \
+  FAKE_NPM_VERSION=11.19.1 FAKE_NPM_MIN_RELEASE_AGE=7 FAKE_NPM_BEFORE=--not-a-date FAKE_NODE_REAL_DATE=1
 npm_wait_case "a setting npm prints before it fails is not taken (#767)" \
   "[warn] enforce expects npm ignore-scripts=true, but it is not checked: npm config get failed"$'\n'"[ok] npm save-exact=true" \
   "[ok] npm ignore-scripts=true"$'\n'"npm ignore-scripts=true, current" \
