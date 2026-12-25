@@ -103,7 +103,7 @@ launchd_print() {
   esac
   printf 'gui/%s/%s = {\n\tactive count = 1\n\tpath = %s\n\tstate = %s\n\n\tprogram = /bin/sh\n' "$(id -u)" "$1" "$2" "$3"
   printf '\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\texec "$HOME/.config/dotfiles/%s"\n\t}\n\tenvironment = {\n\t\tPATH => %s\n\t}\n' "$wrapper" "$path"
-  printf '\tendpoints = {\n\t\tstate = active\n\t}\n\t%s\n%s}\n' "$4" "$times"
+  printf '\tjetsam coalition = {\n\t\tstate = active\n\t}\n\t%s\n%s}\n' "$4" "$times"
 }
 # launchd_definition_line NAME — the line for a job loaded from its plist:
 # the plist is read with plutil, which only macOS has, and jq.
@@ -3013,10 +3013,16 @@ if command -v plutil >/dev/null 2>&1; then
     fail "test failed: an older definition loaded -> action naming bootout, then bootstrap, and doctor runs only launchctl print (exit $sdh_rc)"
     status=1
   fi
+  sdh_unread="[warn] Stream Deck heal: the loaded definition is not compared with the plist: the answer of launchctl print is not whole, or has a line doctor does not know (launchd_loaded_definition in scripts/lib-policy.sh lists those it knows)"
   sed -i.bak '/arguments = {/d' "$sdh_state/print-out"
   sdh_expect "an answer without the arguments -> the definition not compared" -- \
-    "[warn] Stream Deck heal: the loaded definition is not compared with the plist: the answer of launchctl print has not the form doctor reads" \
-    ! "older definition" "definition is the plist's"
+    "$sdh_unread" ! "older definition" "definition is the plist's"
+  # A PATH loaded with a line break at its end differs from the plist's only
+  # by an empty line, which the probe must hand on.
+  sdh_ready "not running" 0
+  sed -i.bak 's#PATH => .*#&\'$'\n''#' "$sdh_state/print-out"
+  sdh_expect "a PATH that ends in a line break -> the definition not compared" -- \
+    "$sdh_unread" ! "older definition" "definition is the plist's"
   sdh_ready "not running" 0
   sed -i.bak 's#<integer>30</integer>#<string>30</string>#' "$sdh_plist"
   sdh_expect "a plist with a value of another type -> the definition not compared" -- \

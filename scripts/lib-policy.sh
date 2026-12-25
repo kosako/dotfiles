@@ -496,13 +496,15 @@ utc_time_age() {
 # A plist: one of another Label, a value of another type than
 # launchd.plist(5) names, a control character in a value (a line per value
 # would hide it), more than one calendar time, a Program of its own. An
-# answer: one that is not whole from its first line to its closing brace, a
-# block that does not close where it should, one of the lines read here twice
-# or in another form, and no program, arguments or environment. KeepAlive,
-# RunAtLoad and the timeouts are not compared: launchctl shows them in words
-# of its own, or cut to a limit of its own. launchctl escapes nothing, so a
-# loaded value with line breaks and tabs that look like this output is read
-# as such.
+# answer: only one whose every line, from the first to its closing brace, has
+# a name and a form listed here is read, because a line launchctl words anew
+# may be a schedule. The names are those it shows for a job in any state (a
+# run in progress, a crash) that has the keys of the managed plists; a plist
+# with another key, or a macOS with another line, needs its name here.
+# KeepAlive, RunAtLoad and the timeouts are not compared: launchctl shows
+# them in words of its own, or cut to a limit of its own. It escapes nothing,
+# so a loaded value with line breaks and tabs that look like this output is
+# read as such.
 launchd_plist_definition() {
   local xml json out
   xml="$(plutil -convert xml1 -o - "$1" 2>/dev/null)" || return 0
@@ -527,95 +529,97 @@ launchd_plist_definition() {
   LC_ALL=C sort <<< "$out"
 }
 launchd_loaded_definition() {
-  local line value part=before block="" seen="|" out="" n=0 shape=""
-  local first_re=$'^[^\t ]+ = \\{$' env_re='^[^ ]+ => ' interval_re=$'^\t[a-z ]*interval'
-  local seconds_re=$'^\trun interval = (0|[1-9][0-9]*) seconds$'
+  local line name value part=before block="" seen="|" out="" n=0 shape=""
+  local first_re=$'^[^\t ]+ = \\{$' env_re='^[^ ]+ => ' seconds_re='^(0|[1-9][0-9]*) seconds$'
   local time_re='^"(Month|Day|Weekday|Hour|Minute)" => (0|[1-9][0-9]*)$'
   while IFS= read -r line; do
-    case "$part:$line" in
-      before:*)
-        [[ "$line" =~ $first_re ]] || return 0
-        part=body
-        continue
-        ;;
-      "body:}")
-        [[ -z "$block" ]] || return 0
-        part=after
-        continue
-        ;;
-      body: | after:) continue ;;
-      after:*) return 0 ;;
-    esac
-    if [[ "$line" == $'\t}' ]]; then
-      [[ -n "$block" ]] || return 0
-      block=""
-    elif [[ "$block" == other ]]; then
-      continue
-    elif [[ -n "$block" ]]; then
-      [[ "$line" == $'\t\t'* ]] || return 0
-      value="${line#$'\t\t'}"
-      if [[ "$block" == "event triggers" ]]; then
-        # shape: a letter per line that opens, closes or fills the one trigger.
-        case "$value" in
-          $'\t\t'*)
-            value="${value#$'\t\t'}"
-            [[ "$value" =~ $time_re && "$seen" != *"|${BASH_REMATCH[1]}|"* ]] || return 0
-            seen+="${BASH_REMATCH[1]}|"
-            out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
-            shape+=k
-            ;;
-          $'\tdescriptor = {') shape+=D ;;
-          $'\t}') shape+=d ;;
-          $'\tstream = com.apple.launchd.calendarinterval') shape+=s ;;
-          $'\tstream = '* | $'\t'*'{') return 0 ;;
-          $'\t'*' = '*) ;;
-          *' => {') shape+=T ;;
-          '}') shape+=t ;;
-          *) return 0 ;;
-        esac
-        continue
-      fi
-      [[ "$value" != *[[:cntrl:]]* ]] || return 0
-      if [[ "$block" == arguments ]]; then
-        out+="argument $n $value"$'\n'
-        n=$((n + 1))
-      else
-        [[ "$value" =~ $env_re ]] || return 0
-        if [[ "$value" == "PATH => "* ]]; then
-          [[ "$seen" != *"|PATH|"* ]] || return 0
-          seen+="PATH|"
-          out+="PATH ${value#PATH => }"$'\n'
-        fi
-      fi
-    else
-      case "$line" in
-        $'\targuments = {' | $'\tenvironment = {' | $'\tevent triggers = {')
-          block="${line#$'\t'}"
-          block="${block% = \{}"
-          [[ "$seen" != *"|$block|"* ]] || return 0
-          seen+="$block|"
-          ;;
-        $'\tprogram = '*)
-          value="${line#$'\tprogram = '}"
-          [[ "$seen" != *"|program|"* && "$value" != *[[:cntrl:]]* ]] || return 0
-          seen+="program|"
+    if [[ "$part" == before ]]; then
+      [[ "$line" =~ $first_re ]] || return 0
+      part=body
+    elif [[ -z "$line" ]]; then
+      # launchctl leaves lines empty between its blocks, never in one.
+      [[ -z "$block" ]] || return 0
+    elif [[ "$part" == after ]]; then
+      return 0
+    elif [[ -z "$block" && "$line" == "}" ]]; then
+      part=after
+    elif [[ -z "$block" ]]; then
+      name="${line%% = *}"
+      value="${line#* = }"
+      [[ "$seen" != *"|$name|"* && "$value" != *[[:cntrl:]]* ]] || return 0
+      seen+="$name|"
+      case "$name" in
+        $'\tprogram')
+          [[ "$value" == /* ]] || return 0
           out+="program $value"$'\n'
           ;;
-        $'\t\t'* | [!$'\t']*) return 0 ;;
-        $'\tinherited environment = {' | $'\tdefault environment = {') block=other ;;
-        $'\t'*argument*' = {' | $'\t'*environment*' = {' | $'\t'*trigger*' = {') return 0 ;;
-        $'\t'*' = {') block=other ;;
-        *)
-          [[ "$line" =~ $interval_re ]] || continue
-          [[ "$line" =~ $seconds_re && "$seen" != *"|interval|"* ]] || return 0
-          seen+="interval|"
+        $'\trun interval')
+          [[ "$value" =~ $seconds_re ]] || return 0
           out+="interval ${BASH_REMATCH[1]}"$'\n'
+          ;;
+        $'\targuments' | $'\tenvironment' | $'\tevent triggers' | $'\tinherited environment' \
+          | $'\tdefault environment' | $'\tevent channels' | $'\tresource coalition' | $'\tjetsam coalition')
+          [[ "$value" == "{" ]] || return 0
+          block="${name#?}"
+          ;;
+        $'\tactive count' | $'\tpath' | $'\ttype' | $'\tstate' | $'\tjob state' | $'\tdomain' | $'\tasid' \
+          | $'\tminimum runtime' | $'\tbase minimum runtime' | $'\texponential throttling grace limit' | $'\texit timeout' \
+          | $'\truns' | $'\tsuccessive crashes' | $'\tpid' | $'\timmediate reason' | $'\tforks' | $'\texecs' | $'\tinitialized' \
+          | $'\ttrampolined' | $'\tstarted suspended' | $'\tproxy started suspended' | $'\tpended spawn' | $'\tpended nondemand spawn' \
+          | $'\tchecked allocations' | $'\tchecked allocations reason' | $'\tchecked allocations flags' \
+          | $'\tlast exit code' | $'\tlast exit reason' | $'\tlast terminating signal' | $'\tlast jetsam exit details' \
+          | $'\tspawn type' | $'\tspawn role' | $'\tjetsam priority' | $'\tjetsamproperties category' | $'\tjetsam thread limit' \
+          | $'\tjetsam memory limit (active)' | $'\tjetsam memory limit (active, soft)' | $'\tjetsam memory limit (inactive)' \
+          | $'\tjetsam memory limit (inactive, soft)' | $'\tjetsam memory limit (inactive, hard)' | $'\tcpumon' | $'\tproperties')
+          [[ "$value" != "{" ]] || return 0
+          ;;
+        *) return 0 ;;
+      esac
+    elif [[ "$line" == $'\t}' ]]; then
+      block=""
+    elif [[ "$line" != $'\t\t'* ]]; then
+      return 0
+    else
+      value="${line#$'\t\t'}"
+      case "$block" in
+        arguments)
+          [[ "$value" != *[[:cntrl:]]* ]] || return 0
+          out+="argument $n $value"$'\n'
+          n=$((n + 1))
+          ;;
+        environment)
+          [[ "$value" =~ $env_re && "$value" != *[[:cntrl:]]* ]] || return 0
+          if [[ "$value" == "PATH => "* ]]; then
+            [[ "$seen" != *"|PATH|"* ]] || return 0
+            seen+="PATH|"
+            out+="PATH ${value#PATH => }"$'\n'
+          fi
+          ;;
+        "event triggers")
+          # shape: a letter per line that opens, closes or fills the one trigger.
+          case "$value" in
+            $'\t\t'*)
+              value="${value#$'\t\t'}"
+              [[ "$value" =~ $time_re && "$seen" != *"|${BASH_REMATCH[1]}|"* ]] || return 0
+              seen+="${BASH_REMATCH[1]}|"
+              out+="at ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"$'\n'
+              shape+=k
+              ;;
+            $'\tdescriptor = {') shape+=D ;;
+            $'\t}') shape+=d ;;
+            $'\tstream = com.apple.launchd.calendarinterval') shape+=s ;;
+            $'\tkeepalive = '* | $'\tservice = '* | $'\tmonitor = '*) ;;
+            $'\t'*) return 0 ;;
+            *' => {') shape+=T ;;
+            '}') shape+=t ;;
+            *) return 0 ;;
+          esac
           ;;
       esac
     fi
   done
-  [[ "$part" == after && "$n" -gt 0 && "$seen" == *"|program|"* && "$seen" == *"|environment|"* ]] || return 0
-  [[ "$seen" != *"|event triggers|"* || "$shape" =~ ^TsDk+dt$ ]] || return 0
+  [[ "$part" == after && "$n" -gt 0 && "$seen" == *$'|\tprogram|'* && "$seen" == *$'|\tenvironment|'* ]] || return 0
+  [[ "$seen" != *$'|\tevent triggers|'* || "$shape" =~ ^TsDk+dt$ ]] || return 0
   printf '%s' "$out" | LC_ALL=C sort
 }
 

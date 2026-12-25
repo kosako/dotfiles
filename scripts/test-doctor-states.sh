@@ -138,14 +138,35 @@ check_state "an answer without arguments has no definition" "" changed "/^${tab}
 check_state "an answer without the program has none" "" changed "/^${tab}program/d"
 check_state "an answer without the environment has none" "" changed "/^${tab}environment/,/^${tab}}/d"
 check_state "an interval in another form is not left out" "" changed 's/run interval = 30 seconds/run interval = 30 sec/'
-check_state "an interval by another name is not left out" "" changed 's/run interval/start interval/'
+for name in "start interval" "Run Interval" "run  interval" "interval"; do
+  check_state "an interval by another name is not left out ($name)" "" changed "s/run interval/$name/"
+done
 check_state "a calendar value in another form is not left out" "" changed 's/"Hour" => 12/"Hour" => noon/'
 check_state "a trigger without a time is not left out" "" changed '/"Hour"/d; /"Minute"/d'
 check_state "two calendar times are not one time with both keys" "" changed "s/^\\($tab*\\)\"Hour\"/${tab}${tab}${tab}}\\"$'\n'"${tab}${tab}${tab}descriptor = {\\"$'\n'"\\1\"Hour\"/"
 check_state "one key of a time twice" "" changed "s/^$tab*\"Hour\".*/&\\"$'\n'"&/"
 check_state "a key launchd does not have" "" changed 's/"Hour"/"Second"/'
 check_state "a trigger that is not a time" "" changed 's/calendarinterval/fsevents.matching/'
-check_state "a block by another name is not left out" "" changed 's/event triggers/event  triggers/'
+for name in "event  triggers" "Event Triggers" "timers"; do
+  check_state "a block by another name is not left out ($name)" "" changed "s/event triggers/$name/"
+done
+check_state "a line doctor does not know is not left out" "" changed "s/^${tab}state = running/&\\"$'\n'"${tab}start calendar = noon/"
+check_state "a line without a value is not left out" "" changed "s/^${tab}state = running/${tab}state/"
+check_state "a line of a trigger doctor does not know" "" changed "s/^\\($tab*\\)keepalive = 0/&\\"$'\n'"\\1repeats = daily/"
+check_state "a line told twice" "" changed "s/^${tab}state = running/&\\"$'\n'"&/"
+check_state "a line where a block should open" "" changed 's/resource coalition = {/resource coalition = 1/'
+check_state "a block where a line should be" "" changed 's/state = running/state = {/'
+check_state "a block not read must close too" "" changed "/^${tab}default/,/^${tab}}/ { /^${tab}}/d; }"
+for line in "exec x" "PATH => .bin" "PATH => .default" '.*"Hour" => 12' "ID = 1"; do
+  check_state "an empty line in a block is a line break in a value ($line)" "" changed "s/^${tab}${tab}$line\$/&\\"$'\n'"/"
+done
+check_state "an empty line between blocks is not" read known "s/^${tab}state = running/&\\"$'\n'"/"
+check_state "nor one after the answer" read known '$s/$/\'$'\n''/'
+# What launchctl adds for a job that crashed, or runs: none of it is a part
+# of the definition, and none stops it from being read.
+crashed="$(printf '\\\n\t%s' "job state = exited" "successive crashes = 2" "last terminating signal = Killed: 9" "last exit reason = (0)" "spawn role = (null) (0)" \
+  "last exit code = 1: Operation not permitted" "pid = 1" "immediate reason = speculative" "checked allocations = 0 (queried = 1)" "jetsam memory limit (inactive, soft) = (unlimited)")"
+check_state "the lines of a job that crashed or runs are known" read known "s/^${tab}state = running/&$crashed/"
 check_state "a PATH line in another form is not left out" "" changed 's/PATH => \/bin/PATH = \/bin/'
 for number in 's/run interval = 30/run interval = 030/' 's/"Minute" => 0/"Minute" => 00/' 's/"Hour" => 12/"Hour" => 08/'; do
   check_state "a number with a leading zero is not read ($number)" "" changed "$number"
