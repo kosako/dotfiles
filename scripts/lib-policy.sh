@@ -3144,21 +3144,42 @@ git_default_excludes_file() {
   printf '%s/git/ignore\n' "$xdg"
 }
 
-# target_unknown PATH — whether nothing is seen at PATH and it cannot be told
-# to be missing either, the file a link at PATH points to included (#767):
-# only when this fails may a PATH that is not there be called missing.
-# Opening it tells the reason [[ -e ]] hides, as cd does in
-# absence_confirmed: ENOENT and ENOTDIR mean missing, EACCES, ELOOP and the
-# rest that it could not be told. It cannot block: what is not seen there
-# cannot be opened either.
-target_unknown() {
+# path_state PATH — what is at PATH, the file a link there points to included,
+# in a word (#767):
+#   file      a regular file
+#   other     something else: a directory, a device
+#   absent    nothing, for certain
+#   unknown   nothing is seen, and it cannot be told to be missing
+# Only `absent` may be called missing. Opening it tells the reason [[ -e ]]
+# hides, as cd does in absence_confirmed: ENOENT and ENOTDIR mean missing,
+# EACCES, ELOOP and the rest that it could not be told. It cannot block: what
+# is not seen there cannot be opened either.
+path_state() {
   local err
-  [[ ! -e "$1" ]] || return 1
-  err="$( (LC_ALL=C; : < "$1") 2>&1)" && return 1
-  case "$err" in
-    *": No such file or directory" | *": Not a directory") return 1 ;;
-  esac
-  return 0
+  if [[ -f "$1" ]]; then
+    printf 'file\n'
+  elif [[ -e "$1" ]]; then
+    printf 'other\n'
+  elif err="$( (LC_ALL=C; : < "$1") 2>&1)"; then
+    printf 'unknown\n' # it came in between
+  else
+    case "$err" in
+      *": No such file or directory" | *": Not a directory") printf 'absent\n' ;;
+      *) printf 'unknown\n' ;;
+    esac
+  fi
+}
+
+# target_unknown PATH — for a caller that asks only that of path_state.
+target_unknown() {
+  [[ "$(path_state "$1")" == unknown ]]
+}
+
+# version_shaped TEXT — whether TEXT, what a command printed for its version,
+# is one: a single word that starts with two numbers and a dot. A shim that
+# exits 0 with a message, or with nothing, gave no version (#767).
+version_shaped() {
+  [[ "$1" =~ ^[0-9]+\.[0-9]+[^[:space:]]*$ ]]
 }
 
 # git_config_outside_repo ARG... — `git config ARG...` as git resolves the key
@@ -3176,9 +3197,13 @@ git_config_outside_repo() {
 
 # git_version_line — what `git --version` prints, asked without the global and
 # the system file: with one it cannot read, git fails that too (2.54.0), and
-# a git that runs would look like one that does not.
+# a git that runs would look like one that does not. Fails when that is no
+# version: what printed it is not git, and nothing else it says counts.
 git_version_line() {
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='' git --version 2>/dev/null
+  local line
+  line="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='' git --version 2>/dev/null)" || return 1
+  [[ "$line" == "git version "[0-9]* ]] || return 1
+  printf '%s\n' "$line"
 }
 
 # git_config_state — whether what git_config_outside_repo answers is the whole

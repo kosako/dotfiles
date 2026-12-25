@@ -865,12 +865,15 @@ else
     "[warn] corepack: not found" ! "corepack: not on PATH"
   #   A shim that does not run (#767) is never an ok, whatever it printed: an
   #   item where the Node ships without corepack, else a warn.
-  printf '#!/bin/sh\necho "corepack is not provided by the active node"\nexit 1\n' > "$pf_cp_bin/corepack"
-  chmod +x "$pf_cp_bin/corepack"
-  pf_cp_case "Node 26 with a corepack shim that does not run -> item" v26.13.0 \
-    "[info] - corepack: on PATH but not runnable: Node 26 ships without it (since Node 25)" ! "[ok] corepack"
-  pf_cp_case "Node 24 with a corepack shim that does not run -> warn" v24.22.1 \
-    "[warn] corepack: on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack"
+  #   So is one that exits 0 without a version.
+  for pf_cp_body in 'echo 0.34.0; exit 1' 'exit 0' 'echo; echo " "; exit 0' 'echo "corepack is not provided by the active node"; exit 0'; do
+    printf '#!/bin/sh\n%s\n' "$pf_cp_body" > "$pf_cp_bin/corepack"
+    chmod +x "$pf_cp_bin/corepack"
+    pf_cp_case "Node 26 with a corepack shim that gives no version ($pf_cp_body) -> item" v26.13.0 \
+      "[info] - corepack: on PATH but not runnable: Node 26 ships without it (since Node 25)" ! "[ok] corepack"
+    pf_cp_case "Node 24 with a corepack shim that gives no version ($pf_cp_body) -> warn" v24.22.1 \
+      "[warn] corepack: on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack"
+  done
   pf_cp_root="$fixture_home/corepack-enable-repo"
   copy_repo_fixture "$pf_cp_root"
   set_capability_all "$pf_cp_root" corepackMode enable

@@ -240,32 +240,40 @@ fi
 # name of the key only — values are never read or printed. Gated on enforce,
 # as the header check in the managed drift section is.
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
+# Whether the file names one: yes (on npmrc_secret_lines lines), no, or
+# unknown. In every mode, for the drift section, whose diff would show it.
+npmrc_state="$(path_state "$HOME/.npmrc")"
+npmrc_secret=no
 npmrc_secret_lines=0
-npmrc_unread=0
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
+if [[ "$npmrc_state" == unknown ]]; then
+  npmrc_secret=unknown
+elif [[ "$npmrc_state" == file ]]; then
   # grep exits 1 for a count of 0 and above that when it could not read.
   npmrc_rc=0
   npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null)" || npmrc_rc=$?
-  if [[ "$npmrc_rc" -gt 1 ]] || ! npmrc_head="$(head -n 1 "$HOME/.npmrc" 2>/dev/null)"; then
-    npmrc_secret_lines=0
-    npmrc_unread=1
+  if [[ "$npmrc_rc" -eq 0 && "$npmrc_secret_lines" =~ ^[1-9][0-9]*$ ]]; then
+    npmrc_secret=yes
+  elif [[ "$npmrc_rc" -ne 1 ]]; then
+    npmrc_secret=unknown
   fi
-elif [[ "$npm_mode" == "enforce" ]] && target_unknown "$HOME/.npmrc"; then
-  npmrc_unread=1
 fi
-if [[ "$npmrc_secret_lines" -gt 0 ]]; then
+if [[ "$npm_mode" == "enforce" && "$npmrc_secret" == yes ]]; then
   section "npmrc credentials (before any chezmoi apply)"
   # npm logout revokes a token with its registry in front and nothing else,
   # and with an unscoped credential in the file npm runs no command at all
   # (ERR_INVALID_AUTH; npm 11.20.0).
   npmrc_rc=0
   npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null)" || npmrc_rc=$?
+  if [[ "$npmrc_rc" -eq 1 ]]; then
+    npmrc_logout_lines=0
+  elif [[ "$npmrc_rc" -ne 0 || ! "$npmrc_logout_lines" =~ ^[1-9][0-9]*$ ]]; then
+    npmrc_logout_lines="" # which kind the lines are is not known: both steps
+  fi
   npmrc_steps=()
-  # Which kind the lines are is not known when that failed: both steps then.
-  if [[ "$npmrc_rc" -gt 1 || "$npmrc_secret_lines" -gt "$npmrc_logout_lines" ]]; then
+  if [[ -z "$npmrc_logout_lines" || "$npmrc_secret_lines" -gt "$npmrc_logout_lines" ]]; then
     npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
   fi
-  if [[ "$npmrc_rc" -gt 1 || "$npmrc_logout_lines" -gt 0 ]]; then
+  if [[ "$npmrc_logout_lines" != 0 ]]; then
     # Not a command to paste: without --registry npm logs out of the default
     # one, whose token may be none of these, and a registry is not shown.
     npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
@@ -408,11 +416,15 @@ if command -v git >/dev/null 2>&1; then
     if ! module_active_for_profile "$profile" gh-credential-helper; then
       warn "enableGhCredentialHelper=true but the gh-credential-helper module is inactive for this profile (GitHub HTTPS credential helper not managed — dangling capability)"
     elif [[ -f "$gh_cred_file" ]]; then
+      # Two answers. 1 is "no such entry": what was printed is none either.
       gh_cred_rc=0
       gh_cred_managed="$(git config --file "$gh_cred_file" --get-urlmatch credential.helper https://github.com 2>/dev/null)" || gh_cred_rc=$?
+      [[ "$gh_cred_rc" -eq 0 ]] || gh_cred_managed=""
+      gh_cred_entries=""
       if [[ "$gh_cred_rc" -le 1 ]]; then
         gh_cred_rc=0
         gh_cred_entries="$(git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null)" || gh_cred_rc=$?
+        [[ "$gh_cred_rc" -eq 0 ]] || gh_cred_entries=""
       fi
       gh_cred_first=""
       gh_cred_count=0
@@ -481,7 +493,7 @@ if command -v git >/dev/null 2>&1; then
           [[ "$gh_cred_count" -gt 0 ]] || gh_cred_first="$gh_cred_value"
           gh_cred_count=$((gh_cred_count + 1))
         fi
-      done < <(printf '%s\n' "${gh_cred_entries:-}")
+      done < <(printf '%s\n' "$gh_cred_entries")
       # The managed line is `!<gh path> auth git-credential`, rendered with the
       # gh found at apply time: a gh moved or removed since then leaves git
       # running a command that is not there.
@@ -501,13 +513,15 @@ if command -v git >/dev/null 2>&1; then
         if [[ -f "$gh_cred_bin" && -x "$gh_cred_bin" ]]; then
           ok "GitHub HTTPS credential helper -> gh (managed $gh_cred_file)"
         else
-          action "GitHub HTTPS credential helper in $gh_cred_file runs a gh that is no longer there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" \
+          action "GitHub HTTPS credential helper in $gh_cred_file runs a gh this user cannot run, or that is not there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" \
             "\$ chezmoi apply"
         fi
       else
         warn "GitHub HTTPS credential helper is not the managed gh helper in $gh_cred_file (git asks another helper first: a later setting clears the list, or the file lost its reset or its helper for https://github.com; value not shown)"
       fi
       item "approximate check: doctor reads the machine-wide settings from outside any repository, so a context's local file read by an includeIf gitdir (~/.config/git/<context>.gitconfig) is not followed, and only https URLs count (docs/git-identity.md)"
+    elif [[ -e "$gh_cred_file" ]]; then
+      warn "GitHub HTTPS credential helper not checked: $gh_cred_file is not a regular file"
     elif target_unknown "$gh_cred_file"; then
       warn "whether $gh_cred_file exists cannot be told, so the GitHub HTTPS credential helper is not checked"
     elif gh_cred_path="$(command -v gh 2>/dev/null)" && [[ "$gh_cred_path" =~ $gh_cred_plain ]]; then
@@ -550,9 +564,14 @@ if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_path_setting core.excludesFile)"
     # Unset, git reads its default place.
     [[ "$excludes_setting" != unset ]] || excludes_setting="path $(git_default_excludes_file)"
-    if target_unknown "$managed_ignore"; then
+    managed_ignore_state="$(path_state "$managed_ignore")"
+    if [[ "$managed_ignore_state" == unknown ]]; then
       warn "global gitignore: whether the managed $managed_ignore exists cannot be told (a directory on its path cannot be entered)"
-    elif [[ ! -f "$managed_ignore" ]]; then
+    elif [[ "$managed_ignore_state" == other ]]; then
+      action "global gitignore: $managed_ignore is not a regular file, so the managed patterns are not in it" \
+        "\$ ls -ld $(shell_quote_safe "$managed_ignore")   # move what is there out of the way first" \
+        "$(chezmoi_apply_step "$managed_ignore")"
+    elif [[ "$managed_ignore_state" == absent ]]; then
       action "global gitignore missing: $managed_ignore (git-ignore module) — agent local-only files (.agent-packets/, .agent-session-progress/, .claude/settings.local.json) are excluded only where a repo's own .gitignore says so" \
         "$(chezmoi_apply_step "$managed_ignore")"
     elif [[ "$excludes_setting" == error ]]; then
@@ -625,6 +644,8 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     # managed. With the deploy incomplete, both together mean commits are
     # blocked fail-closed, however many other shims are missing or replaced
     # (#615 review: an overwritten pre-push must not soften that warning).
+    # Either can be 2, not known: a value git cannot read, a shim this user
+    # cannot. hook_gates_reached joins the two for the deploy lines below.
     hook_gates_wired=1
     hook_gates_commit_armed=0
     hook_gates_all_shims_ok=1
@@ -681,6 +702,11 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       hook_gates_all_shims_ok=0
     fi
     if [[ -n "$hook_gates_unreadable" ]]; then
+      if [[ "$hook_gates_commit_armed" -eq 0 ]]; then
+        case "$hook_gates_unreadable " in
+          *" pre-commit "* | *" prepare-commit-msg "* | *" commit-msg "*) hook_gates_commit_armed=2 ;;
+        esac
+      fi
       warn "shim not readable, or its directory cannot be entered, so whether it is still the managed one is unknown:$hook_gates_unreadable in $hook_gates_dir/hooks"
       hook_gates_all_shims_ok=0
     fi
@@ -713,6 +739,14 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path"
       hook_gates_wired=0
     fi
+    # Whether a git commit reaches the gates now.
+    if [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      hook_gates_reached=yes
+    elif [[ "$hook_gates_wired" -eq 0 || ( "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 0 ) ]]; then
+      hook_gates_reached=no
+    else
+      hook_gates_reached=unknown
+    fi
     # A script apply does not arm on: the next apply removes the wiring that
     # is there, or leaves the gates off, whatever it was run for. So the
     # deploy comes first in the next actions, before every apply (#763).
@@ -733,7 +767,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       # NOT arm" (Codex review on PR #731). Whether commits are blocked now
       # only needs -r and -x, so that is still said.
       hook_gates_unknown_tail=""
-      if [[ -n "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+      if [[ -n "$hook_gates_unrunnable" && "$hook_gates_reached" == yes ]]; then
         hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable, so git commit is BLOCKED fail-closed now"
       elif [[ -n "$hook_gates_unrunnable" ]]; then
         hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable either"
@@ -741,22 +775,22 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of:$hook_gates_armunknown in $hook_gates_deploy_dir could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)$hook_gates_unknown_tail"
     elif [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
-    elif [[ "$hook_gates_wired" -eq 2 && -z "$hook_gates_unarmable" ]]; then
-      warn_listed "agent-tools deploy not readable and executable by the current user:$hook_gates_unrunnable in $hook_gates_deploy_dir — every git commit fails closed if the hooks are wired (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
-    elif [[ "$hook_gates_wired" -eq 2 ]]; then
-      action_first "agent-tools deploy incomplete, or without the owner-execute bit, in $hook_gates_deploy_dir, and whether the hooks are wired is not checked (see above): commits may run the gates, pass without them or be blocked" \
+    elif [[ "$hook_gates_reached" == unknown && -z "$hook_gates_unarmable" ]]; then
+      warn_listed "agent-tools deploy not readable and executable by the current user:$hook_gates_unrunnable in $hook_gates_deploy_dir — every git commit fails closed if it reaches the gates (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
+    elif [[ "$hook_gates_reached" == unknown ]]; then
+      action_first "agent-tools deploy incomplete, or without the owner-execute bit, in $hook_gates_deploy_dir, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked" \
         "$hook_gates_redeploy" "do this before any chezmoi apply: an apply now removes the wiring of the gates, or leaves them off"
-    elif [[ -z "$hook_gates_unarmable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ -z "$hook_gates_unarmable" && "$hook_gates_reached" == yes ]]; then
       warn_listed "agent-tools deploy not readable and executable by the current user while the hooks are wired (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — git commit is BLOCKED fail-closed until this user can run them (agent-tools sync as this user, or fix their owner and mode)"
     elif [[ -z "$hook_gates_unarmable" ]]; then
       warn_listed "agent-tools deploy not readable and executable by the current user (apply arms on the owner-execute bit, which these carry):$hook_gates_unrunnable in $hook_gates_deploy_dir — chezmoi apply would arm the commit gates and every git commit then fail closed; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)"
-    elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ -z "$hook_gates_unrunnable" && "$hook_gates_reached" == yes ]]; then
       action_first "agent-tools deploy runs for the current user, but the next chezmoi apply DISARMS the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — commits run the gates until then; give them the owner-execute bit before the next apply (agent-tools sync as this user, or fix their owner and mode)" \
         "$hook_gates_redeploy" "$hook_gates_disarms"
     elif [[ -z "$hook_gates_unrunnable" ]]; then
       action_first "agent-tools deploy runs for the current user, but chezmoi apply will NOT arm the commit gates (it arms on the owner-execute bit, which these lack):$hook_gates_unarmable in $hook_gates_deploy_dir — give them the owner-execute bit first (agent-tools sync as this user, or fix their owner and mode)" \
         "$hook_gates_redeploy" "$hook_gates_stays_off"
-    elif [[ "$hook_gates_wired" -eq 1 && "$hook_gates_commit_armed" -eq 1 ]]; then
+    elif [[ "$hook_gates_reached" == yes ]]; then
       action_first "agent-tools deploy INCOMPLETE while the hooks are wired: git commit is BLOCKED fail-closed until agent-tools sync restores the dispatcher and all three gates in $hook_gates_deploy_dir" \
         "$hook_gates_redeploy" "$hook_gates_disarms"
     else
@@ -824,10 +858,15 @@ section "Git identity contexts"
 identity_reset_file="$HOME/.config/git-profile/identity-reset.gitconfig"
 identity_reset_present=1
 if module_active_for_profile "$profile" git-profile; then
-  if [[ -f "$identity_reset_file" ]]; then
+  identity_reset_state="$(path_state "$identity_reset_file")"
+  if [[ "$identity_reset_state" == file ]]; then
     ok "identity reset file present: $identity_reset_file (non-personal contexts fail closed without a context file)"
-  elif target_unknown "$identity_reset_file"; then
+  elif [[ "$identity_reset_state" == unknown ]]; then
     warn "whether the identity reset file $identity_reset_file exists cannot be told (a directory on its path cannot be entered); the identity lines below take it as present"
+  elif [[ "$identity_reset_state" == other ]]; then
+    action "identity reset is not a regular file: $identity_reset_file — whether the fail-closed boundary of #202 is in place is not checked; the identity lines below take it as present" \
+      "\$ ls -ld $(shell_quote_safe "$identity_reset_file")   # move what is there out of the way first" \
+      "$(chezmoi_apply_step "$identity_reset_file")"
   else
     identity_reset_present=0
     action "identity reset file missing: $identity_reset_file — the fail-closed boundary of #202 is NOT in place: in a non-personal repo without its context file, a remote matching the personal patterns (hasconfig in ~/.gitconfig) inherits the personal identity instead of refusing to commit (other repos are still refused by useConfigOnly)" \
@@ -849,9 +888,10 @@ fi
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   project_root="$HOME/src/$context"
-  if [[ -f "$identity_file" ]]; then
+  identity_state="$(path_state "$identity_file")"
+  if [[ "$identity_state" == file ]]; then
     if [[ "$git_config_answer" == none || "$git_config_answer" == norun ]]; then
-      ok "identity file exists: $identity_file (completeness not checked: git not found)"
+      item "identity file exists: $identity_file (completeness not checked: $git_config_why)"
     # Captured once and matched as a variable: a `git | grep -q` pipe would
     # let grep exit on the first match and leave git to die of SIGPIPE on a
     # large file, and under pipefail that reads as "no match" (Codex review,
@@ -922,8 +962,13 @@ for context in personal work client sandbox agent; do
           "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md) and apply the identity reset (see above)"
       fi
     fi
-  elif target_unknown "$identity_file"; then
+  elif [[ "$identity_state" == unknown ]]; then
     warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)"
+  elif [[ "$identity_state" == other ]]; then
+    action "identity file is not a regular file: $identity_file — which identity commits under $project_root get is not checked" \
+      "\$ ls -ld $(shell_quote_safe "$identity_file")   # move what is there out of the way, then create the file if the context is used (local-only, never managed; docs/git-identity.md)"
+  elif target_unknown "$project_root"; then
+    warn "identity file missing: $identity_file, and whether the project root $project_root exists cannot be told (a directory on its path cannot be entered)"
   elif [[ -d "$project_root" ]]; then
     if [[ "$identity_reset_present" -eq 1 || "$context" == "personal" ]]; then
       action "project root exists but identity file missing: $identity_file" \
@@ -938,8 +983,10 @@ for context in personal work client sandbox agent; do
 done
 
 section "Git remote URLs"
-if ! command -v git >/dev/null 2>&1; then
-  warn "git not found, skipping remote URL scan"
+if [[ "$git_config_answer" == none || "$git_config_answer" == norun ]]; then
+  # A git that does not run fails every question, and 1 would read as "no
+  # remote".
+  warn "remote URLs not scanned: $git_config_why"
 else
   scanned_repos=0
   flagged_remotes=0
@@ -1012,7 +1059,7 @@ elif ! npm_version="$(npm_quiet --version 2>/dev/null)" || [[ -z "$npm_version" 
   # the report-only contract (#144).
   warn "npm on PATH but not runnable (shim without a runtime?); skipping npm checks"
 else
-  ok "npm: $(display_safe "$npm_version")"
+  ! version_shaped "$npm_version" || ok "npm: $(display_safe "$npm_version")"
   for key in min-release-age before ignore-scripts save-exact fund audit userconfig globalconfig; do
     if value="$(npm_quiet config get "$key" 2>/dev/null)"; then
       item "npm $key=$(display_safe "$value")"
@@ -1026,7 +1073,7 @@ else
   # Guard before the arithmetic test: [[ -gt ]] evaluates its operands as
   # arithmetic, so a non-numeric component resolves as a variable name and
   # aborts the shell under set -u (the old 2>/dev/null hid even that) (#144).
-  if [[ ! "$npm_major" =~ ^[0-9]+$ || ! "$npm_minor" =~ ^[0-9]+$ ]]; then
+  if ! version_shaped "$npm_version" || [[ ! "$npm_major" =~ ^[0-9]+$ || ! "$npm_minor" =~ ^[0-9]+$ ]]; then
     warn "npm version '$(display_safe "$npm_version")' not recognized; cannot check min-release-age support"
   elif [[ "$npm_major" -gt 11 || ( "$npm_major" -eq 11 && "$npm_minor" -ge 10 ) ]]; then
     npm_age_supported=true
@@ -1185,7 +1232,7 @@ elif ! command -v corepack >/dev/null 2>&1; then
   else
     warn "corepack not found"
   fi
-elif ! corepack_version="$(corepack --version 2>/dev/null)" || [[ -z "$corepack_version" ]]; then
+elif ! corepack_version="$(corepack --version 2>/dev/null)" || ! version_shaped "$corepack_version"; then
   # As for npm above: a mise shim resolves on PATH though the active Node has
   # no corepack (#767). From Node 25 on that is how mise leaves it as long as
   # an older Node is installed too; still, nothing ran, so it is no ok.
@@ -1958,9 +2005,18 @@ else
       drift_gates=$((drift_gates + 1))
       continue
     fi
-    # The diff of a ~/.npmrc with a credential shows the credential.
-    if [[ "$npmrc_secret_lines" -gt 0 && "$line" == ??" .npmrc" ]]; then
-      warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
+    # The diff of a ~/.npmrc with a credential shows the credential: only one
+    # that names none for certain gets it.
+    if [[ "$npmrc_secret" != no && "$line" == ??" .npmrc" ]]; then
+      if [[ "$npmrc_secret" == unknown ]]; then
+        action "drift: $line — do not run chezmoi diff on it: it could not be read, and the diff would show a credential it may name" \
+          "\$ ls -ld $(shell_quote_safe "$HOME/.npmrc")   # give this user read permission on it, and search permission on the directories above it, then run doctor again"
+      elif [[ "$npm_mode" == "enforce" ]]; then
+        warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
+      else
+        action "drift: $line — do not run chezmoi diff on it, which would show the credential it names" \
+          "edit $(shell_quote_safe "$HOME/.npmrc"): take the credential out, and revoke it where it was issued if it is no longer used, before a chezmoi apply that writes or removes the file"
+      fi
       continue
     fi
     # `chezmoi status` lines are two status columns, a space, then the path
@@ -1980,16 +2036,23 @@ else
 fi
 # Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
 # get false header alarms; leftovers there are the orphan section's job.
-if [[ "$npmrc_unread" -eq 1 ]]; then
-  warn "$HOME/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked"
-elif [[ "$npm_mode" == "enforce" && -n "${npmrc_head+set}" ]]; then
-  # Credential lines are an action near the top, before every chezmoi apply.
-  [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
-  if [[ "$npmrc_head" == *"Managed by chezmoi"* ]]; then
+if [[ "$npm_mode" == "enforce" && ( "$npmrc_state" == file || "$npmrc_state" == unknown ) ]]; then
+  # Two questions, and one can be answered without the other. Credential
+  # lines are an action near the top, before every chezmoi apply.
+  npmrc_unread=""
+  case "$npmrc_secret" in
+    no) ok "npmrc names no credential (_auth, _authToken, _password)" ;;
+    unknown) npmrc_unread="credentials" ;;
+  esac
+  if ! npmrc_head="$(head -n 1 "$HOME/.npmrc" 2>/dev/null)"; then
+    npmrc_unread+="${npmrc_unread:+ or }the managed-by header"
+  elif [[ "$npmrc_head" == *"Managed by chezmoi"* ]]; then
     ok "npmrc managed-by header present"
   else
     warn "npmrc lacks the managed-by header (overwritten by a tool? chezmoi apply restores it)"
   fi
+  [[ -z "$npmrc_unread" ]] \
+    || warn "$HOME/.npmrc cannot be read, so whether it carries $npmrc_unread is not checked"
 fi
 
 # Probe commands shared by the AI-harness accumulation watchers (#139,

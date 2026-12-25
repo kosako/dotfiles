@@ -1104,7 +1104,7 @@ doctor_expect "gh credential helper in effect -> ok" gc_doctor "$gc_root" work "
 # GH-1b) ... but the gh it runs is gone (moved since apply) -> action apply.
 gc_write_managed "!$gc_home/moved/gh auth git-credential"
 gc_action_check "gh credential helper running a gh that is gone -> action chezmoi apply" "$gc_root" work "$PATH" \
-  "GitHub HTTPS credential helper in $gc_file runs a gh that is no longer there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" "\$ chezmoi apply"
+  "GitHub HTTPS credential helper in $gc_file runs a gh this user cannot run, or that is not there (value not shown); git cannot get GitHub's token from it — run chezmoi apply to render the gh on PATH now" "\$ chezmoi apply"
 gc_write_managed "$gc_helper"
 # GH-1c) ... with a system helper of the case's own (as osxkeychain is on
 #        macOS): the managed reset clears it -> ok.
@@ -1216,18 +1216,25 @@ cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
 #        So are a question that fails though the rest is read, whatever it
 #        printed, and a managed file git may not read, here one no include
 #        names. The ways into the file are shut in turn: not there for
-#        certain is neither "missing" nor "not managed" (work, off).
+#        certain is neither "missing" nor "not managed" (work, off). An exit
+#        1 is "no such entry", and what was printed with it no entry.
 gc_failgit="$fixture_home/gc-failgit"
 mkdir -p "$gc_failgit"
 {
-  printf '#!/bin/sh\ncase " $* " in\n  *" --get-regexp "*) printf "credential.helper \\ncredential.helper %%s\\n" "$(%s config --file %s --get-urlmatch credential.helper https://github.com)"; exit 128 ;;\nesac\n' \
+  printf '#!/bin/sh\nhelper="$(%s config --file %s --get-urlmatch credential.helper https://github.com)"\n' \
     "$(shell_single_quote "$(command -v git)")" "$(shell_single_quote "$gc_file")"
+  printf 'case "$GC_FAIL $* " in\n  "--get-regexp "*" --get-regexp "*) printf "credential.helper \\ncredential.helper %%s\\n" "$helper"; exit "$GC_RC" ;;\n'
+  printf '  "--get-urlmatch "*" --get-urlmatch "*) printf "%%s\\n" "$helper"; exit "$GC_RC" ;;\nesac\n'
   printf 'exec %s "$@"\n' "$(shell_single_quote "$(command -v git)")"
 } > "$gc_failgit/git"
 chmod +x "$gc_failgit/git"
 gc_unread="[warn] GitHub HTTPS credential helper not checked: git cannot read $gc_file, or list the helpers it is set to ask"
-doctor_expect "gh credential helper with a list of helpers git fails to give -> not checked" gc_doctor "$gc_root" work "$gc_failgit:$PATH" -- \
-  "$gc_unread" ! "is not the managed gh helper" "GitHub HTTPS credential helper -> gh"
+for gc_fail in --get-regexp --get-urlmatch; do
+  doctor_expect "gh credential helper that git fails to give ($gc_fail) -> not checked" gc_doctor "$gc_root" work "$gc_failgit:$PATH" GC_FAIL="$gc_fail" GC_RC=128 -- \
+    "$gc_unread" ! "is not the managed gh helper" "GitHub HTTPS credential helper -> gh"
+  doctor_expect "gh credential helper that git does not find ($gc_fail) -> not the managed one" gc_doctor "$gc_root" work "$gc_failgit:$PATH" GC_FAIL="$gc_fail" GC_RC=1 -- \
+    "~[warn] GitHub HTTPS credential helper is not the managed gh helper in $gc_file (" ! "GitHub HTTPS credential helper -> gh" "GitHub HTTPS credential helper not checked"
+done
 if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
   : > "$gc_home/.gitconfig"
   chmod 000 "$gc_file"
@@ -1245,8 +1252,13 @@ if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
   cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
 fi
 rm -rf "$gc_failgit"
-# GH-3) file missing, gh on PATH -> action: chezmoi apply renders it.
+# GH-3) file missing, gh on PATH -> action: chezmoi apply renders it. A
+#       directory there is not missing.
 rm -f "$gc_file"
+mkdir "$gc_file"
+doctor_expect "gh credential helper with a directory for its file -> not checked, not missing" gc_doctor "$gc_root" work "$PATH" -- \
+  "[warn] GitHub HTTPS credential helper not checked: $gc_file is not a regular file" ! "$gc_file missing" "GitHub HTTPS credential helper -> gh"
+rmdir "$gc_file"
 gc_action_check "gh credential helper missing with gh on PATH -> action chezmoi apply" "$gc_root" work "$PATH" \
   "GitHub HTTPS credential helper not managed yet: $gc_file missing (gh-credential-helper module)" "\$ chezmoi apply"
 # GH-4) file missing, no gh on PATH -> warn (the render stays empty).
@@ -1361,7 +1373,7 @@ gi_unread_step="        \$ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u 
 gi_ok="[ok] global gitignore: managed $gi_managed is what git reads; excludes .agent-packets/, .agent-session-progress/ and **/.claude/settings.local.json in every repo"
 #         The deploy that is not there does not say "the wiring is also
 #         incomplete" beside a wiring that was not looked at.
-gi_deploy_unknown="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $gi_home/.claude/agent-tools/scripts, and whether the hooks are wired is not checked (see above): commits may run the gates, pass without them or be blocked"
+gi_deploy_unknown="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $gi_home/.claude/agent-tools/scripts, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked"
 mkdir -p "$gi_home/.config/git-hook-gates"
 doctor_expect "a configuration git cannot read is not checked, with the gates on" gi_doctor personal -- \
   "$gi_unread" "$gi_unread_step" "~[ok] git: git version " \
@@ -1414,12 +1426,17 @@ doctor_expect "a key git fails to read is not checked" gi_doctor personal PATH="
   "[warn] global core.hooksPath not checked: git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook" \
   "[warn] identity file exists, but whether it is complete is not checked: $gi_home/.config/git/work.gitconfig (git cannot read user.name user.email from it)" \
   ! "user.useConfigOnly is not true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "identity file is partial" "gi-partial-answer" "$gi_ok"
-doctor_expect "a git that does not run answers nothing" gi_doctor personal PATH="$gi_failgit:$PATH" GIT_CONFIG_NOSYSTEM=1 GI_GIT_FAIL= GI_GIT_RC=1 -- \
-  "[warn] git on PATH but not runnable (macOS: xcode-select --install); its configuration is not checked" \
-  "[warn] global core.hooksPath not checked: git is on PATH but does not run" \
-  "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git is on PATH but does not run" \
-  "~identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked" \
-  ! "[ok] git:" "user.useConfigOnly" "global core.hooksPath is not set" "git cannot parse it" "gi-partial-answer" "$gi_ok"
+#          An exit 0 with words that are no version is not git either.
+for gi_rc in 1 0; do
+  doctor_expect "a git that does not run answers nothing (exit $gi_rc)" gi_doctor personal PATH="$gi_failgit:$PATH" GIT_CONFIG_NOSYSTEM=1 GI_GIT_FAIL= GI_GIT_RC="$gi_rc" -- \
+    "[warn] git on PATH but not runnable (macOS: xcode-select --install); its configuration is not checked" \
+    "[warn] global core.hooksPath not checked: git is on PATH but does not run" \
+    "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git is on PATH but does not run" \
+    "[info] - identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked: git is on PATH but does not run)" \
+    "[warn] remote URLs not scanned: git is on PATH but does not run" \
+    ! "[ok] git:" "user.useConfigOnly" "global core.hooksPath is not set" "git cannot parse it" "gi-partial-answer" "$gi_ok" \
+    "scanned repositories" "no credential-like userinfo"
+done
 rm -rf "$gi_failgit"
 #          A relative path in a variable names another file in each directory
 #          git runs in: no one answer. So does a relative value, which git
@@ -1441,6 +1458,11 @@ if [[ "$(id -u)" != "0" ]]; then # root enters them anyway
   #        Directories that cannot be entered: what is in them is neither
   #        missing nor unused.
   mkdir -p "$gi_home/.config/git-profile" "$gi_home/src/client"
+  chmod 000 "$gi_home/src"
+  doctor_expect "a project root in a directory that cannot be entered is not an unused context" gi_doctor personal -- \
+    "[warn] identity file missing: $gi_home/.config/git/client.gitconfig, and whether the project root $gi_home/src/client exists cannot be told (a directory on its path cannot be entered)" \
+    ! "context unused"
+  chmod 700 "$gi_home/src"
   chmod 000 "$gi_home/.config/git" "$gi_home/.config/git-profile" "$gi_home/.config/git-hook-gates/hooks"
   doctor_expect "files in directories that cannot be entered are not called missing" gi_doctor personal -- \
     "[warn] global gitignore: whether the managed $gi_managed exists cannot be told (a directory on its path cannot be entered)" \
@@ -1457,7 +1479,22 @@ if [[ "$(id -u)" != "0" ]]; then # root enters them anyway
     ! "$gi_ok" "global gitignore: $gi_managed lacks"
   chmod 600 "$gi_managed"
 fi
+#          A directory in the place of each file is not a missing one either.
 rm -f "$gi_home/.config/git/work.gitconfig"
+mv "$gi_managed" "$gi_home/ignore-kept"
+gi_reset="$gi_home/.config/git-profile/identity-reset.gitconfig"
+mkdir -p "$gi_managed" "$gi_home/.config/git/work.gitconfig" "$gi_reset" "$gi_home/src/work"
+doctor_expect "a directory where a file belongs is not called missing" gi_doctor personal GIT_CONFIG_NOSYSTEM=1 -- \
+  "[warn] global gitignore: $gi_managed is not a regular file, so the managed patterns are not in it" \
+  "[warn] identity reset is not a regular file: $gi_reset — whether the fail-closed boundary of #202 is in place is not checked; the identity lines below take it as present" \
+  "[warn] identity file is not a regular file: $gi_home/.config/git/work.gitconfig — which identity commits under $gi_home/src/work get is not checked" \
+  "        \$ ls -ld $(shell_quote_safe "$gi_managed")   # move what is there out of the way first" \
+  "        \$ ls -ld $(shell_quote_safe "$gi_reset")   # move what is there out of the way first" \
+  "        \$ ls -ld $(shell_quote_safe "$gi_home/.config/git/work.gitconfig")   # move what is there out of the way, then create the file if the context is used (local-only, never managed; docs/git-identity.md)" \
+  ! "global gitignore missing" "identity reset file missing" "identity file missing: $gi_home/.config/git/work" "context unused, identity file not configured: work" "$gi_ok"
+rmdir "$gi_managed" "$gi_home/.config/git/work.gitconfig"
+rm -rf "$gi_home/.config/git-profile" "$gi_home/src"
+mv "$gi_home/ignore-kept" "$gi_managed"
 rm -rf "$gi_home/.config/git-hook-gates"
 # GI-3c4) core.hooksPath set to "" runs no hook of any repository, and with
 #         no value git stops at the first hook: neither is "not set" (#767).
@@ -7011,6 +7048,46 @@ rm -f "$hg_shims/commit-msg"
 hg_expect "wired with no commit stage managed + an incomplete deploy -> both incomplete" -- \
   "~shim overwritten or edited (not just #!/bin/sh, comments and the one dispatcher exec line; body not shown): pre-commit prepare-commit-msg in $hg_shims — " \
   "$hg_both_incomplete" ! "$hg_wired_incomplete" "$hg_complete"
+# HG-1g) a commit stage this user cannot read may be the managed one (#767):
+#        with none of the three known to be, whether a commit reaches the
+#        gates is not known, so neither line above is claimed; one that is
+#        known decides it. Not as root (root reads them).
+if [[ "$(id -u)" != "0" ]]; then
+  hg_unsure="[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $hg_deploy, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked"
+  hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+  chmod 311 "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg" "$hg_shims/commit-msg"
+  hg_expect "wired with no commit stage readable + an incomplete deploy -> not known whether commits are blocked" -- \
+    "~[warn] shim not readable, or its directory cannot be entered, so whether it is still the managed one is unknown: " \
+    "$hg_unsure" ! "$hg_wired_incomplete" "the wiring is also incomplete" "$hg_complete"
+  printf '#!/bin/sh\nexit 0\n' > "$hg_shims/commit-msg"
+  rm -f "$hg_shims/pre-commit"
+  hg_expect "the same with prepare-commit-msg alone unreadable, the others gone or replaced -> still not known" -- \
+    "$hg_unsure" ! "$hg_wired_incomplete" "the wiring is also incomplete" "$hg_complete"
+  for hg_script in pre-commit commit-msg; do
+    hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+    chmod 311 "$hg_shims/$hg_script"
+    for hg_decl in pre-commit prepare-commit-msg commit-msg; do
+      [[ "$hg_decl" == "$hg_script" ]] || rm -f "$hg_shims/$hg_decl"
+    done
+    hg_expect "the same with $hg_script alone left, unreadable -> still not known" -- \
+      "$hg_unsure" ! "$hg_wired_incomplete" "the wiring is also incomplete" "$hg_complete"
+  done
+  hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+  chmod 311 "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg"
+  hg_expect "the same with one of them managed -> commits blocked" -- \
+    "$hg_wired_incomplete" ! "$hg_unsure" "the wiring is also incomplete"
+  hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
+  rm -f "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg" "$hg_shims/commit-msg"
+  chmod 311 "$hg_shims/pre-push"
+  hg_expect "every commit stage gone, another one unreadable -> both incomplete" -- \
+    "$hg_both_incomplete" ! "$hg_unsure" "$hg_wired_incomplete"
+  hg_setup 1 "${hg_all[@]}"
+  chmod 311 "$hg_shims/pre-commit" "$hg_shims/prepare-commit-msg" "$hg_shims/commit-msg"
+  chmod 0100 "$hg_deploy/personal-git-hook-dispatcher"
+  hg_listed=1 hg_expect "no commit stage readable + a dispatcher this user cannot run -> not known whether commits are blocked" -- \
+    "~[warn] agent-tools deploy not readable and executable by the current user: personal-git-hook-dispatcher in $hg_deploy — every git commit fails closed if it reaches the gates (not checked, see above), or once chezmoi apply arms them" \
+    ! "while the hooks are wired" "chezmoi apply would arm the commit gates" "$hg_complete"
+fi
 # HG-2) wired + the pre-#281 deploy (identity gate missing) -> commits blocked.
 hg_setup 1 personal-git-hook-dispatcher personal-public-safety-gate personal-ai-trailer-gate
 hg_expect "wired + pre-#281 deploy (identity gate missing) -> BLOCKED warning" -- \
@@ -7182,7 +7259,7 @@ else
   #        may take one of the two for granted.
   printf '[core\n' > "$hg_home/.gitconfig"
   hg_listed=1 hg_expect "a configuration git cannot read + an unreadable dispatcher (0100) -> neither wired nor not wired" -- \
-    "[warn] agent-tools deploy not readable and executable by the current user: personal-git-hook-dispatcher in $hg_deploy — every git commit fails closed if the hooks are wired (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)" \
+    "[warn] agent-tools deploy not readable and executable by the current user: personal-git-hook-dispatcher in $hg_deploy — every git commit fails closed if it reaches the gates (not checked, see above), or once chezmoi apply arms them; make them readable and executable by this user first (agent-tools sync as this user, or fix their owner and mode)" \
     ! "$hg_complete" "$hg_both_incomplete" "$(hg_unrunnable_wired personal-git-hook-dispatcher)" "$(hg_unrunnable_unwired personal-git-hook-dispatcher)"
 fi
 if hg_other="$(other_owner_exec_file)"; then
@@ -9533,7 +9610,7 @@ if [ "$1" = "--version" ]; then printf 'not-a-version\n'; exit 0; fi
 exit 0
 SH
 if np_out="$(HOME="$fixture_home" PATH="$npm_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "npm version 'not-a-version' not recognized" <<< "$np_out"; then
+  if grep -Fq "npm version 'not-a-version' not recognized" <<< "$np_out" && ! grep -Fq "[ok] npm: " <<< "$np_out"; then
     ok "test passed: unrecognized npm version is warned, doctor stays exit 0"
   else
     printf '%s\n' "$np_out" >&2
@@ -9877,11 +9954,14 @@ else
   #   A shim that finds no corepack in the active Node (#767) ran nothing:
   #   never an ok. Under Node 25 on and report mode there is nothing to fix,
   #   so it is an item, else a warn.
-  #   What it printed does not make it one that ran.
-  printf '#!/bin/sh\necho "corepack is not provided by the active node"\nexit 1\n' > "$cp_bin/corepack"
-  chmod +x "$cp_bin/corepack"
-  doctor_expect "corepackMode=report + Node 24 with a corepack shim that does not run -> warn" \
-    cp_doctor "$SCRIPT_DIR" -- "[warn] corepack on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+  #   What it printed does not make it one that ran, nor does an exit 0
+  #   without a version.
+  for cp_body in 'echo 0.34.0; exit 1' 'exit 0' 'echo; echo " "; exit 0' 'echo "corepack is not provided by the active node"; exit 0'; do
+    printf '#!/bin/sh\n%s\n' "$cp_body" > "$cp_bin/corepack"
+    chmod +x "$cp_bin/corepack"
+    doctor_expect "corepackMode=report + Node 24 with a corepack shim that gives no version ($cp_body) -> warn" \
+      cp_doctor "$SCRIPT_DIR" -- "[warn] corepack on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+  done
   cp_node v26.13.0
   doctor_expect "corepackMode=report + Node 26 with a corepack shim that does not run -> item with the install hint" \
     cp_doctor "$SCRIPT_DIR" -- \
@@ -9910,7 +9990,8 @@ for cp_profile in personal work; do
   [[ "$cp_profile" == personal ]] || cp_want="[warn] enableGitHookGates=false but whether gate wiring lingers is not checked: git is not on PATH"
   doctor_expect "no git on PATH, $cp_profile: core.hooksPath is not checked" \
     env -i PATH="$cp_path" HOME="$cp_bin" "$SCRIPT_DIR/doctor.sh" "$cp_profile" -- "$cp_want" \
-    ! "global core.hooksPath is not set" "the wiring is also incomplete" "git hook gates not wired"
+    "[warn] remote URLs not scanned: git is not on PATH" \
+    ! "global core.hooksPath is not set" "the wiring is also incomplete" "git hook gates not wired" "scanned repositories" "no credential-like userinfo"
 done
 rm -rf "$cp_bin" "$cp_sysbin"
 
@@ -10062,38 +10143,71 @@ dr_plant "; //registry.npmjs.org/:_authToken=secret-placeholder-value"
 dr_drifted "a token in a comment" "$dr_by_hand" "$dr_logout"
 dr_plant "_authToken=secret-placeholder-value"
 dr_drifted "a token without a registry" "$dr_by_hand" "$dr_logout"
-rm -rf "$dr_fakecz"
+#     Where the mode does not manage the file, there is no npmrc action to
+#     point at, and still no diff (#767).
+dr_report="$fixture_home/.dotfiles-npm-report"
+copy_repo_fixture "$dr_report"
+set_capability_all "$dr_report" npmHardeningMode report
+doctor_expect "a drifted npmrc with a credential under npmHardeningMode=report -> no diff of the file" \
+  env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$dr_report/scripts/doctor.sh" personal -- \
+  "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential it names" \
+  "        edit $dr_npmrc: take the credential out, and revoke it where it was issued if it is no longer used, before a chezmoi apply that writes or removes the file" \
+  ! "chezmoi diff $dr_npmrc" "the npmrc action has the steps" "that name a credential" "secret-placeholder-value"
+rm -rf "$dr_report"
 
 # DRIFT-A2) Unreadable (#767), it is neither clean nor headerless; and for
 # work, which does not manage it, the orphan scan says it could not look
 # instead of "no managed-path orphans". Skipped as root (root reads mode 000).
 if [[ "$(id -u)" != "0" ]]; then
   chmod 000 "$dr_home/.npmrc"
-  doctor_expect "an unreadable ~/.npmrc is not checked, never clean" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal -- \
+  doctor_expect "an unreadable ~/.npmrc is not checked, never clean" env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$SCRIPT_DIR/doctor.sh" personal -- \
     "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked" \
-    ! "npmrc names no" "npmrc lacks" "Permission denied" "no managed-path orphans"
+    "~[warn] drift: MM .npmrc — do not run chezmoi diff on it: it could not be read" \
+    ! "npmrc names no" "npmrc lacks" "Permission denied" "no managed-path orphans" "chezmoi diff $dr_npmrc"
   doctor_expect "an unreadable ~/.npmrc leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
     "[warn] could not read $dr_home/.npmrc, so whether it carries the managed-by header is not checked" \
     ! "no managed-path orphans"
   chmod 600 "$dr_home/.npmrc"
-  # Readable, but a read of it fails: the count (grep exits 2, whatever it
-  # printed) or the first line. No "names no credential" either way.
+  # Readable, but one of the two reads of it gives no answer: a grep that
+  # failed, whatever it printed, or that ended with 0 and printed no count.
+  # The other read keeps its line, and a file that may name a credential
+  # gets no diff.
   dr_bin="$fixture_home/dr-bin"
   mkdir -p "$dr_bin"
-  printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) echo "${DR_SAYS:-0}"; exit 2 ;; esac\nexec /usr/bin/grep "$@"\n' > "$dr_bin/grep"
+  printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) printf "%%s" "$DR_SAYS"; exit "$DR_RC" ;; esac\nexec /usr/bin/grep "$@"\n' > "$dr_bin/grep"
   printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) echo "# Managed by chezmoi"; exit 1 ;; esac\nexec /usr/bin/head "$@"\n' > "$dr_bin/head"
   chmod +x "$dr_bin/grep" "$dr_bin/head"
-  for dr_fail in '_(auth|password)' "-n 1 $dr_home/.npmrc"; do
-    doctor_expect "a ~/.npmrc whose read fails ($dr_fail) is not checked, never clean" \
-      env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_bin:$PATH" DR_FAIL="$dr_fail" "$SCRIPT_DIR/doctor.sh" personal -- \
-      "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials or the managed-by header is not checked" \
-      ! "npmrc names no" "npmrc lacks" "npmrc managed-by header present"
+  # dr_broken LABEL VAR=VALUE... -- EXPECT... — one run with those two and a
+  # chezmoi that reports the file as drifted.
+  dr_broken() {
+    local label="$1" vars=()
+    shift
+    while [[ "$1" != -- ]]; do vars+=("$1"); shift; done
+    doctor_expect "$label" env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_bin:$dr_fakecz:$PATH" "${vars[@]}" "$SCRIPT_DIR/doctor.sh" personal "$@"
+  }
+  for dr_says in "2 0" "2 9" "0 " "0 text"; do
+    dr_broken "a ~/.npmrc whose count gives no answer (exit ${dr_says%% *}, printed '${dr_says#* }') may name a credential" \
+      DR_FAIL='_(auth|password)' DR_RC="${dr_says%% *}" DR_SAYS="${dr_says#* }" -- \
+      "[warn] $dr_home/.npmrc cannot be read, so whether it carries credentials is not checked" "[ok] npmrc managed-by header present" \
+      "[warn] drift: MM .npmrc — do not run chezmoi diff on it: it could not be read, and the diff would show a credential it may name" \
+      "        \$ ls -ld $dr_npmrc   # give this user read permission on it, and search permission on the directories above it, then run doctor again" \
+      ! "npmrc names no" "npmrc lacks" "chezmoi diff $dr_npmrc" "that name a credential"
   done
-  for dr_says in 0 9; do
-    doctor_expect "credential lines whose kind cannot be read get the steps of both kinds (grep printed $dr_says)" \
-      env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_bin:$PATH" DR_FAIL=':_authToken[' DR_SAYS="$dr_says" "$SCRIPT_DIR/doctor.sh" personal -- \
+  dr_broken "a count that ended with 1 is none, whatever it printed" DR_FAIL='_(auth|password)' DR_RC=1 DR_SAYS=9 -- \
+    "[ok] npmrc names no credential (_auth, _authToken, _password)" "[warn] drift: MM .npmrc (inspect with: chezmoi diff)" \
+    ! "that name a credential" "cannot be read"
+  dr_broken "a ~/.npmrc whose first line cannot be read keeps its credential steps" DR_FAIL="-n 1 $dr_home/.npmrc" -- \
+    "[warn] $dr_home/.npmrc cannot be read, so whether it carries the managed-by header is not checked" \
+    "~[warn] npmrc has 1 line(s) that name a credential" "$dr_by_hand" \
+    "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps" \
+    ! "npmrc names no" "npmrc lacks" "npmrc managed-by header present" "chezmoi diff $dr_npmrc"
+  for dr_says in "2 0" "2 9" "0 " "0 text"; do
+    dr_broken "credential lines whose kind gives no answer (exit ${dr_says%% *}, printed '${dr_says#* }') get the steps of both kinds" \
+      DR_FAIL=':_authToken[' DR_RC="${dr_says%% *}" DR_SAYS="${dr_says#* }" -- \
       "~[warn] npmrc has 1 line(s) that name a credential" "$dr_by_hand" "$dr_logout"
   done
+  dr_broken "a count of the kind that ended with 1 is none, whatever it printed" DR_FAIL=':_authToken[' DR_RC=1 DR_SAYS=1 -- \
+    "~[warn] npmrc has 1 line(s) that name a credential" "$dr_by_hand" ! "$dr_logout"
   rm -rf "$dr_bin"
   mkdir -p "$dr_home/.config/herdr"
   chmod 000 "$dr_home/.config/herdr"
@@ -10118,6 +10232,7 @@ if [[ "$(id -u)" != "0" ]]; then
   mv "$dr_home/shut/npmrc" "$dr_home/.npmrc"
   rmdir "$dr_home/shut"
 fi
+rm -rf "$dr_fakecz"
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the
 # headerless file is planted here and checked by DRIFT-C's clean-status run
@@ -10582,7 +10697,6 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
     "[warn] credential-like userinfo in remote URL: repo=$ds_home/src/personal/re?[31mpo remote=ev?il (URL not shown)" \
     "[ok] agent-tools plugin personal-x?[31m.js in the global plugins dir" \
     "[warn] agent-tools plugin personal-w?[1m is also listed in an OpenCode config's plugin key" \
-    "[ok] npm: 1?[2J" \
     "[warn] npm version '1?[2J' not recognized" \
     "[warn] agent-tools plugin copy that OpenCode may load twice: $ds_home/.config/opencode/plugins/personal-y?z.ts (" \
     "[ok] last backup: 2026?[2J (archive: a?b.age, files: 2, capture: complete)" \

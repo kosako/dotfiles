@@ -128,6 +128,11 @@ printf '#!/bin/sh\necho no developer tools >&2\nexit 1\n' > "$git_home/bin/git"
 chmod +x "$git_home/bin/git"
 check_state "a git that does not run" norun git_says PATH="$git_home/bin" git_config_state
 check_state "answers no key" error git_says PATH="$git_home/bin" git_path_setting core.hooksPath
+#   One that ends with 0 and prints no version is not git.
+for git_body in 'exit 0' 'echo no developer tools' 'echo git version' 'echo git version 2.54.0; exit 1'; do
+  printf '#!/bin/sh\n%s\n' "$git_body" > "$git_home/bin/git"
+  check_state "nor does one that gives no version ($git_body)" norun git_says PATH="$git_home/bin" git_config_state
+done
 # With -C / git would read another file than it does where it runs.
 check_state "a relative GIT_CONFIG_GLOBAL" "relative GIT_CONFIG_GLOBAL" git_says GIT_CONFIG_GLOBAL=system git_config_state
 check_state "a relative XDG_CONFIG_HOME" "relative XDG_CONFIG_HOME" git_says XDG_CONFIG_HOME=.config git_config_state
@@ -137,14 +142,28 @@ rm -f "$main"
 ln -s "$git_home/none" "$main"
 check_state "a link to nothing is no file" ok git_says git_config_state
 check_state "nor is one where a directory should be" ok git_says XDG_CONFIG_HOME="$git_home/system" git_config_state
+check_state "a file" file path_state "$git_home/system"
+check_state "a directory" other path_state "$git_home"
+check_state "a device" other path_state /dev/null
+check_state "nothing at a path" absent path_state "$git_home/none"
+check_state "nothing at the end of a link" absent path_state "$main"
+check_state "a file where a directory should be" absent path_state "$git_home/system/x"
+ln -s loop "$git_home/loop"
+check_state "a link to itself cannot be told" unknown path_state "$git_home/loop"
 # path_seen PATH — target_unknown's answer in a word.
 path_seen() { if target_unknown "$1"; then echo unknown; else echo told; fi; }
-check_state "a file is there" told path_seen "$git_home/system"
-check_state "nothing at a path" told path_seen "$git_home/none"
-check_state "nothing at the end of a link" told path_seen "$main"
-check_state "a file where a directory should be" told path_seen "$git_home/system/x"
-ln -s loop "$git_home/loop"
-check_state "a link to itself cannot be told" unknown path_seen "$git_home/loop"
+check_state "only that is unknown" unknown path_seen "$git_home/loop"
+check_state "a file is told" told path_seen "$git_home/system"
+check_state "and so is a missing one" told path_seen "$git_home/none"
+# version_seen TEXT — version_shaped's answer in a word.
+version_seen() { if version_shaped "$1"; then echo version; else echo none; fi; }
+check_state "corepack's version" version version_seen 0.34.0
+check_state "a version with a tag" version version_seen 11.10.0-pre.1
+check_state "no text is no version" none version_seen ""
+check_state "nor is a blank line" none version_seen $'\n '
+check_state "nor is one number" none version_seen 1
+check_state "nor is a message" none version_seen "no version is set for shim: corepack"
+check_state "also one that starts with a version" none version_seen "0.34.0 is not installed"
 # setting_is SETTING PATH — git_path_setting_is' answer in a word.
 setting_is() { if git_path_setting_is "$1" "$2"; then echo same; else echo other; fi; }
 ln -s "$git_home/system" "$git_home/alias"
@@ -183,13 +202,13 @@ if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
   ln -s shut/f "$main"
   chmod 000 "$git_home/shut"
   check_state "a link into a directory that cannot be entered" "shut $main" git_says git_config_state
-  check_state "is not missing" unknown path_seen "$main"
+  check_state "is not missing" unknown path_state "$main"
   # gate_script PATH — git_hook_gate_script_armable's exit status.
   gate_script() { local rc=0; git_hook_gate_script_armable "$1" || rc=$?; echo "$rc"; }
   check_state "nor does it leave a gate script unarmed for certain" 2 gate_script "$main"
   check_state "as one that is not there is" 1 gate_script "$git_home/none"
   chmod 000 "$git_home/.config"
-  check_state "nor is what is in one" unknown path_seen "$git_home/.config/git/config"
+  check_state "nor is what is in one" unknown path_state "$git_home/.config/git/config"
   chmod 700 "$git_home/.config"
   rm -f "$main"
   # A system or an included file it may not read stops git with an error.

@@ -108,7 +108,7 @@ node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
 ## doctor の検査
 
 - `npmHardeningMode` と npm version、主要 config 値を表示する。
-- `enforce` では、`~/.npmrc` に認証情報の行(`_auth`・`_authToken`・`_password`)があれば行数だけを出し、消す手順を示す。読めなければ、確かめていないと warn する(#767)。
+- `enforce` では、`~/.npmrc` に認証情報の行(`_auth`・`_authToken`・`_password`)があれば行数だけを出し、消す手順を示す。読めなければ、確かめていないと warn する(#767)。`~/.npmrc` に drift があるときの `chezmoi diff` は、認証情報の行が無いと分かったときだけ案内する。diff がその行を見せるため。
 - npm は呼ぶたびに `~/.npm/_logs` に log を書くので、doctor の中では log と更新の確認を止める。`logs-max=0` だけだと、npm は log を書かずに既にある log をすべて消す。このため `logs-dir` も `/dev/null` にする(npm 11.20.0 で確認。#767)。環境変数では、同じ名前の大文字の変数が勝つことがあるので、command の option で渡す。
 - `enforce` の場合は、期待値(上記)と現在の `npm config get` の値を比較し、不一致を `[warn]` で報告する。
   apply 前は不一致になるのが正常。report-only で exit code は変えない。
