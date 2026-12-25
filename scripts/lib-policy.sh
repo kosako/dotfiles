@@ -2195,6 +2195,21 @@ module_paths() {
   m="$module" yq '.modules[strenv(m)].paths[]?' "$MODULES_FILE"
 }
 
+# managed_module_paths — "MODULE<tab>PATH" for every path of every module. It
+# fails when one of the lists cannot be read to its end; what it printed by
+# then is no answer (#767).
+managed_module_paths() {
+  local modules module paths managed_path
+  modules="$(known_modules)" || return 1
+  while IFS= read -r module; do
+    [[ -n "$module" ]] || continue
+    paths="$(module_paths "$module")" || return 1
+    while IFS= read -r managed_path; do
+      [[ -z "$managed_path" ]] || printf '%s\t%s\n' "$module" "$managed_path"
+    done <<< "$paths"
+  done <<< "$modules"
+}
+
 # module_paths_shape MODULE — yaml_string_list of MODULE's paths.
 module_paths_shape() {
   policy_memo_mod_index "$1" && return 0
@@ -3153,11 +3168,6 @@ path_state() {
       *) printf 'unknown\n' ;;
     esac
   fi
-}
-
-# target_unknown PATH — for a caller that asks only that of path_state.
-target_unknown() {
-  [[ "$(path_state "$1")" == unknown ]]
 }
 
 # git_excludes_file_setting — classify core.excludesFile the way git resolves

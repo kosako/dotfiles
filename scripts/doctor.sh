@@ -1802,38 +1802,46 @@ section "managed-path orphans"
 # module without such a section fails the LP case of test-doctor.sh (#765).
 orphan_count=0
 orphan_unread=0
-while IFS= read -r module; do
-  [[ -z "$module" ]] && continue
-  while IFS= read -r managed_path; do
-    [[ -z "$managed_path" ]] && continue
-    target="$HOME/$managed_path"
-    if [[ ! -f "$target" ]]; then
-      if target_unknown "$target"; then
-        orphan_unread=$((orphan_unread + 1))
-        warn "whether $target exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header"
-      fi
-      continue
-    fi
-    orphan_rc=0
-    grep -q "Managed by chezmoi" "$target" 2>/dev/null || orphan_rc=$?
-    if [[ "$orphan_rc" -gt 1 ]]; then
+if ! orphan_paths="$(managed_module_paths)"; then
+  orphan_paths=""
+  orphan_unread=1
+  warn "the paths of the modules could not be read (.chezmoidata/modules.yaml), so leftovers of another profile are not looked for"
+fi
+while IFS=$'\t' read -r module managed_path; do
+  [[ -z "$managed_path" ]] && continue
+  target="$HOME/$managed_path"
+  case "$(path_state "$target")" in
+    file) ;;
+    unknown)
       orphan_unread=$((orphan_unread + 1))
-      warn "could not read $target, so whether it carries the managed-by header is not checked"
-      continue
+      warn "whether $target exists cannot be told (its directory, or the one its link points into, could not be entered), so it is not checked for the managed-by header"
+      continue ;;
+    *) continue ;;
+  esac
+  orphan_rc=0
+  grep -q "Managed by chezmoi" "$target" 2>/dev/null || orphan_rc=$?
+  if [[ "$orphan_rc" -gt 1 ]]; then
+    orphan_unread=$((orphan_unread + 1))
+    warn "could not read $target, so whether it carries the managed-by header is not checked"
+    continue
+  fi
+  [[ "$orphan_rc" -eq 0 ]] || continue
+  if module_active_for_profile "$profile" "$module"; then
+    item "managed and active: $target"
+  elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
+    orphan_count=$((orphan_count + 1))
+    item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
+  else
+    orphan_count=$((orphan_count + 1))
+    orphan_steps=()
+    # Once ~/.npmrc is gone, nothing says what to revoke (#767).
+    if [[ "$managed_path" == .npmrc && "$npmrc_secret" != no ]]; then
+      orphan_steps+=("edit $(shell_quote_safe "$target"): take out each credential it names (_auth, _authToken, _password), and revoke it where it was issued if it is no longer used; without the file, nothing says what to revoke")
     fi
-    [[ "$orphan_rc" -eq 0 ]] || continue
-    if module_active_for_profile "$profile" "$module"; then
-      item "managed and active: $target"
-    elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
-      orphan_count=$((orphan_count + 1))
-      item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
-    else
-      orphan_count=$((orphan_count + 1))
-      action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
-        "\$ rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)"
-    fi
-  done < <(module_paths "$module")
-done < <(known_modules)
+    orphan_steps+=("\$ rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)")
+    action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" "${orphan_steps[@]}"
+  fi
+done <<< "$orphan_paths"
 if [[ "$orphan_count" -eq 0 && "$orphan_unread" -eq 0 ]]; then
   ok "no managed-path orphans"
 fi
@@ -1929,13 +1937,14 @@ if [[ "$npm_mode" == "enforce" && ( "$npmrc_state" == file || "$npmrc_state" == 
     no) ok "npmrc names no credential (_auth, _authToken, _password)" ;;
     unknown) npmrc_unread="credentials" ;;
   esac
-  if ! npmrc_head="$(head -n 1 "$HOME/.npmrc" 2>/dev/null)"; then
-    npmrc_unread+="${npmrc_unread:+ or }the managed-by header"
-  elif [[ "$npmrc_head" == *"Managed by chezmoi"* ]]; then
-    ok "npmrc managed-by header present"
-  else
-    warn "npmrc lacks the managed-by header (overwritten by a tool? chezmoi apply restores it)"
-  fi
+  # Not through a variable: bash -x would show a credential on that line.
+  npmrc_header="0 0"
+  head -n 1 "$HOME/.npmrc" 2>/dev/null | grep -q "Managed by chezmoi" 2>/dev/null || npmrc_header="${PIPESTATUS[*]}"
+  case "$npmrc_header" in
+    "0 0") ok "npmrc managed-by header present" ;;
+    "0 1") warn "npmrc lacks the managed-by header (overwritten by a tool? chezmoi apply restores it)" ;;
+    *) npmrc_unread+="${npmrc_unread:+ or }the managed-by header" ;;
+  esac
   [[ -z "$npmrc_unread" ]] \
     || warn "$HOME/.npmrc cannot be read, so whether it carries $npmrc_unread is not checked"
 fi

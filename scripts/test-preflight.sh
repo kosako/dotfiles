@@ -179,8 +179,41 @@ else
   miss "a link that leads nowhere should be reported as there (exit $pf_rc)"
 fi
 rm -f "$perm_home/.npmrc"
+# A file that comes in between the two looks at its path is there, and a
+# ~/.config that is a file is neither absent nor a directory (Codex review on
+# PR #778).
+pf_late="$fixture_home/.dotfiles-late"
+copy_repo_fixture "$pf_late"
+sed 's/^section "existing home files"$/path_state() { echo file; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+rmdir "$perm_home/.config"
+: > "$perm_home/.config"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] \
+  && expect_report "$pf_out" "[warn] $perm_home/.config is not a directory, and apply needs one there: move it away first" ! "$perm_home/.config absent" \
+  && expect_report "$pf_late_out" "[warn] exists: $perm_home/.npmrc" ! "[ok] absent: $perm_home/.npmrc"; then
+  pass "a file in the place of ~/.config, and one that is there at the second look, are not absent"
+else
+  miss "a file in the place of ~/.config or one found at the second look was called absent (exit $pf_rc)"
+fi
+rm -rf "$pf_late"
+rm -f "$perm_home/.config"
+mkdir -m 700 "$perm_home/.config"
 # A file in a directory that cannot be entered is not "absent" (#767).
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 000 "$perm_home"
+  pf_rc=0
+  pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  chmod 700 "$perm_home"
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+    "[warn] whether $perm_home/.config exists cannot be told (a directory on its path cannot be entered)" \
+    "[warn] whether $perm_home/.gitconfig exists cannot be told (a directory on its path cannot be entered)" \
+    ! "$perm_home/.config absent" "absent: $perm_home/.gitconfig"; then
+    pass "a ~/.config in a home that cannot be entered is not called absent"
+  else
+    miss "a ~/.config in a home that cannot be entered should be reported as unknown (exit $pf_rc)"
+  fi
   mkdir "$perm_home/.config/git"
   chmod 000 "$perm_home/.config/git"
   pf_rc=0
@@ -193,6 +226,15 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
     pass "files in a directory that cannot be entered are not called absent"
   else
     miss "files in a directory that cannot be entered must not be called absent (exit $pf_rc)"
+  fi
+  # work does not manage ~/.config/git/ignore: only its presence is told.
+  pf_rc=0
+  pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+    "[warn] whether $perm_home/.config/git/ignore exists cannot be told (a directory on its path cannot be entered; not managed for profile work)"; then
+    pass "a gitignore this profile does not manage, in a directory that cannot be entered, is reported as unknown"
+  else
+    miss "work should report that it cannot tell whether the gitignore exists (exit $pf_rc)"
   fi
   chmod 700 "$perm_home/.config/git"
   rmdir "$perm_home/.config/git"

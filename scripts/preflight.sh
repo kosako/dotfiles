@@ -49,13 +49,13 @@ fi
 # report_existing FILE [EXISTS_NOTE [ABSENT_NOTE]] — whether there is a file,
 # or a link, that apply would replace; "absent" only when that is certain.
 report_existing() {
-  if [[ -e "$1" || -L "$1" ]]; then
-    warn "exists: $1${2:-}"
-  elif target_unknown "$1"; then
-    warn "whether $1 exists cannot be told (a directory on its path cannot be entered)"
-  else
-    ok "absent: $1${3:-}"
-  fi
+  local state=link
+  [[ -L "$1" ]] || state="$(path_state "$1")"
+  case "$state" in
+    absent) ok "absent: $1${3:-}" ;;
+    unknown) warn "whether $1 exists cannot be told (a directory on its path cannot be entered)" ;;
+    *) warn "exists: $1${2:-}" ;;
+  esac
 }
 
 section "existing home files"
@@ -274,18 +274,22 @@ elif [[ -d "$config_dir" ]]; then
     warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
   fi
 else
-  item "$config_dir absent; apply will create it at 0700"
+  case "$(path_state "$config_dir")" in
+    absent) item "$config_dir absent; apply will create it at 0700" ;;
+    unknown) warn "whether $config_dir exists cannot be told (a directory on its path cannot be entered)" ;;
+    *) warn "$config_dir is not a directory, and apply needs one there: move it away first" ;;
+  esac
 fi
 
 section "existing Git config"
 report_existing "$HOME/.config/git/config"
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
-  if [[ -e "$identity_file" ]]; then
-    item "identity file already present: $identity_file"
-  elif target_unknown "$identity_file"; then
-    warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)"
-  fi
+  case "$(path_state "$identity_file")" in
+    absent) ;;
+    unknown) warn "whether the identity file $identity_file exists cannot be told (a directory on its path cannot be entered)" ;;
+    *) item "identity file already present: $identity_file" ;;
+  esac
 done
 # git-ignore apply impact (#248): with the module active, apply replaces
 # ~/.config/git/ignore — git's default global excludes file — with the
@@ -320,8 +324,12 @@ if module_active_for_profile "$profile" git-ignore; then
         ;;
     esac
   fi
-elif [[ -e "$global_ignore" ]]; then
-  item "exists: $global_ignore — not managed for profile $profile (left as-is)"
+else
+  case "$(path_state "$global_ignore")" in
+    absent) ;;
+    unknown) warn "whether $global_ignore exists cannot be told (a directory on its path cannot be entered; not managed for profile $profile)" ;;
+    *) item "exists: $global_ignore — not managed for profile $profile (left as-is)" ;;
+  esac
 fi
 if command -v git >/dev/null 2>&1; then
   if git config --global --get user.name >/dev/null 2>&1; then

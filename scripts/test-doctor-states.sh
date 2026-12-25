@@ -84,11 +84,6 @@ check_state "nor in a directory that is not there" absent path_state "$at_dir/no
 check_state "nothing at the end of a link" absent path_state "$at_dir/dangling"
 check_state "a file where a directory should be" absent path_state "$at_dir/file/x"
 check_state "a link to itself cannot be told" unknown path_state "$at_dir/loop"
-# path_seen PATH — target_unknown's answer in a word.
-path_seen() { if target_unknown "$1"; then echo unknown; else echo told; fi; }
-check_state "only that is unknown" unknown path_seen "$at_dir/loop"
-check_state "a file is told" told path_seen "$at_dir/file"
-check_state "and so is a missing one" told path_seen "$at_dir/none"
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   chmod 000 "$at_dir/shut"
   check_state "a file in a directory that cannot be entered" unknown path_state "$at_dir/shut/file"
@@ -98,6 +93,29 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
 fi
 chmod 000 "$at_dir/file"
 check_state "a file that cannot be read is there" file path_state "$at_dir/file"
+
+section "unit: the paths of every module, or none of them (#767)"
+# paths_seen MODULES_RC PATHS_RC — managed_module_paths with two modules, in
+# one line; the list of modules and that of the second one end with these.
+paths_seen() {
+  local modules_rc="$1" paths_rc="$2" listed
+  if listed="$(
+    known_modules() { printf 'one\ntwo\n'; return "$modules_rc"; }
+    module_paths() {
+      [[ "$1" != one ]] || { printf 'a\nb c\n'; return 0; }
+      printf 'd\n'
+      return "$paths_rc"
+    }
+    managed_module_paths
+  )"; then
+    printf '%s\n' "${listed//$'\n'/;}"
+  else
+    echo failed
+  fi
+}
+check_state "both lists are read" $'one\ta;one\tb c;two\td' paths_seen 0 0
+check_state "the list of modules fails after it printed them" failed paths_seen 1 0
+check_state "the paths of one module fail after they were printed" failed paths_seen 0 1
 
 section "unit: agent-tools targets that are not deployed (#761)"
 check_state "nothing missing" none agent_tools_missing_state 0 0 0
