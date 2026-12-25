@@ -266,22 +266,25 @@ section "config directory permission"
 config_dir="$HOME/.config"
 if [[ -L "$config_dir" ]]; then
   warn "$config_dir is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$config_dir"))"
-elif [[ -d "$config_dir" ]]; then
-  # A stat that fails gave no mode, whatever it printed.
-  config_mode="$(file_mode "$config_dir" 2>/dev/null)" || config_mode=""
-  if [[ ! "$config_mode" =~ ^[0-7]+$ ]]; then
-    warn "the mode of $config_dir could not be read; apply manages it at 0700 (private_dot_config)"
-  elif [[ "$config_mode" == "700" ]]; then
-    ok "$config_dir mode already 0700"
-  else
-    warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
-  fi
 else
-  case "$(path_state "$config_dir")" in
-    absent) item "$config_dir absent; apply will create it at 0700" ;;
-    unknown) warn "whether $config_dir exists cannot be told (a directory on its path cannot be entered)" ;;
-    *) warn "$config_dir is not a directory, and apply needs one there: move it away first" ;;
-  esac
+  config_state="$(path_state "$config_dir")"
+  if [[ "$config_state" == absent ]]; then
+    item "$config_dir absent; apply will create it at 0700"
+  elif [[ "$config_state" == unknown ]]; then
+    warn "whether $config_dir exists cannot be told (a directory on its path cannot be entered)"
+  elif [[ ! -d "$config_dir" ]]; then
+    warn "$config_dir is not a directory, and apply needs one there: move it away first"
+  else
+    # A stat that fails gave no mode, whatever it printed.
+    config_mode="$(file_mode "$config_dir" 2>/dev/null)" || config_mode=""
+    if [[ ! "$config_mode" =~ ^[0-7]+$ ]]; then
+      warn "the mode of $config_dir could not be read; apply manages it at 0700 (private_dot_config)"
+    elif [[ "$config_mode" == "700" ]]; then
+      ok "$config_dir mode already 0700"
+    else
+      warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
+    fi
+  fi
 fi
 
 section "existing Git config"

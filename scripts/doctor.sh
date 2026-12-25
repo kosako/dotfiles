@@ -113,17 +113,19 @@ chezmoi_ask() {
 }
 
 # chezmoi_config_state — whether this home has a chezmoi config file, in a
-# word: present, absent, or unknown when a directory this user cannot search
-# may hide one.
+# word: present, absent, or unknown when one cannot be told to be missing.
 chezmoi_config_state() {
   local dir="$HOME/.config/chezmoi" ext state=absent
   [[ "${XDG_CONFIG_HOME:-}" == /* ]] && dir="$XDG_CONFIG_HOME/chezmoi"
   for ext in toml yaml yml json jsonc; do
-    if [[ -e "$dir/chezmoi.$ext" || -L "$dir/chezmoi.$ext" ]]; then
-      printf 'present\n'
-      return 0
+    if [[ ! -L "$dir/chezmoi.$ext" ]]; then # a link is one, wherever it leads
+      case "$(path_state "$dir/chezmoi.$ext")" in
+        absent) continue ;;
+        unknown) state=unknown; continue ;;
+      esac
     fi
-    absence_confirmed "$dir/chezmoi.$ext" || state=unknown
+    printf 'present\n'
+    return 0
   done
   printf '%s\n' "$state"
 }
@@ -244,11 +246,13 @@ fi
 # of all (the npmrc section at the end). No other section says anything that
 # depends on whether it names one, for that can change while doctor runs, and
 # until the steps are run. A step that names the file looks for itself
-# instead, and does nothing while the file names one or cannot be read (#767,
-# Codex review on PR #778).
+# instead, and goes on only when grep ends with 1, which says that there is no
+# such line: not when the file names one, nor when it cannot be read. It is
+# `command grep`: a shell may have a function or an alias of that name, whose
+# 1 can say something else (#767, Codex review on PR #778).
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
 npmrc_path="$(shell_quote_safe "$HOME/.npmrc")"
-npmrc_unless="[ \"\$(grep -cE '_(auth|password)' $npmrc_path)\" = 0 ] &&"
+npmrc_unless="command grep -qE '_(auth|password)' $npmrc_path; [ \$? = 1 ] &&"
 action_slot
 
 section "Git"
@@ -1883,7 +1887,7 @@ else
       "\$ $drift_diff   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
-    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (it has its own next action)"
+    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
   fi
   if [[ "$drift_lines" -eq 0 ]]; then
     ok "no drift: managed files match the source state"

@@ -2223,17 +2223,21 @@ module_paths() {
 
 # managed_module_paths — "MODULE<tab>PATH" for every path of every module. It
 # fails when one of the lists cannot be read to its end; what it printed by
-# then is no answer (#767).
+# then is no answer (#767). Nor is a list without a path: yq gives that, and
+# exits 0, for a file that is empty.
 managed_module_paths() {
-  local modules module paths managed_path
+  local modules module paths managed_path listed=0
   modules="$(known_modules)" || return 1
   while IFS= read -r module; do
     [[ -n "$module" ]] || continue
     paths="$(module_paths "$module")" || return 1
     while IFS= read -r managed_path; do
-      [[ -z "$managed_path" ]] || printf '%s\t%s\n' "$module" "$managed_path"
+      [[ -n "$managed_path" ]] || continue
+      printf '%s\t%s\n' "$module" "$managed_path"
+      listed=1
     done <<< "$paths"
   done <<< "$modules"
+  [[ "$listed" -eq 1 ]]
 }
 
 # module_paths_shape MODULE — yaml_string_list of MODULE's paths.
@@ -3173,18 +3177,21 @@ git_default_excludes_file() {
 # path_state PATH — what is at PATH, the file a link there points to included,
 # in a word (#767):
 #   file      a regular file
-#   other     something else: a directory, a device
+#   other     something else: a directory, a pipe, a socket, a device
 #   absent    nothing, for certain
-#   unknown   nothing is seen, and it cannot be told to be missing
+#   unknown   neither is seen, and it cannot be told to be missing
 # Only `absent` may be called missing. Opening it tells the reason [[ -e ]]
 # hides, as cd does in absence_confirmed: ENOENT and ENOTDIR mean missing,
-# EACCES, ELOOP and the rest that it could not be told. It cannot block: what
-# is not seen there cannot be opened either.
+# EACCES, ELOOP and the rest that it could not be told. Each answer is of
+# something seen: "there, and not a regular file" would call one that came
+# after the first look `other` (Codex review on PR #778). A pipe is told
+# before the open, which would wait for a writer; only one that comes in
+# between the two could still make it wait.
 path_state() {
   local err
   if [[ -f "$1" ]]; then
     printf 'file\n'
-  elif [[ -e "$1" ]]; then
+  elif [[ -d "$1" || -p "$1" || -S "$1" || -b "$1" || -c "$1" ]]; then
     printf 'other\n'
   elif err="$( (LC_ALL=C; : < "$1") 2>&1)"; then
     printf 'unknown\n' # it came in between

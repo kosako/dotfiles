@@ -97,6 +97,18 @@ check_state "a file" file path_state "$at_dir/file"
 check_state "a link to one" file path_state "$at_dir/link"
 check_state "a directory" other path_state "$at_dir/dir"
 check_state "a device" other path_state /dev/null
+mkfifo "$at_dir/pipe"
+check_state "a pipe, which it does not open" other path_state "$at_dir/pipe"
+# state_late PATH — path_state when its first look did not see a file there.
+state_late() {
+  local first='[[ -f "$1" ]]' body
+  body="$(declare -f path_state)"
+  [[ "$body" == *"$first"* ]] || { echo "no first look"; return 0; }
+  eval "${body%%"$first"*}false${body#*"$first"}"
+  path_state "$1"
+}
+check_state "a file that came after the first look" unknown state_late "$at_dir/file"
+check_state "nothing there at any look" absent state_late "$at_dir/none"
 check_state "nothing at a path" absent path_state "$at_dir/none"
 check_state "nor in a directory that is not there" absent path_state "$at_dir/none/x"
 check_state "nothing at the end of a link" absent path_state "$at_dir/dangling"
@@ -163,6 +175,15 @@ paths_seen() {
 check_state "both lists are read" $'one\ta;one\tb c;two\td' paths_seen 0 0
 check_state "the list of modules fails after it printed them" failed paths_seen 1 0
 check_state "the paths of one module fail after they were printed" failed paths_seen 0 1
+# paths_of TEXT — managed_module_paths with a module file that holds TEXT.
+paths_of() {
+  local MODULES_FILE="$at_dir/modules.yaml"
+  printf '%s\n' "$1" > "$MODULES_FILE"
+  if managed_module_paths; then echo read; else echo failed; fi
+}
+check_state "a file without a module lists nothing to look for" failed paths_of ""
+check_state "nor does one whose modules have no path" failed paths_of "modules: {no-such-module: {}}"
+check_state "a path is listed" $'no-such-module\ta b\nread' paths_of "modules: {no-such-module: {paths: [a b]}}"
 
 section "unit: agent-tools targets that are not deployed (#761)"
 check_state "nothing missing" none agent_tools_missing_state 0 0 0

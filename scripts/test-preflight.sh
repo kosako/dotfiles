@@ -212,9 +212,19 @@ if [[ "$pf_rc" -eq 0 ]] \
 else
   miss "a file in the place of ~/.config or one found at the second look was called absent (exit $pf_rc)"
 fi
-rm -rf "$pf_late"
 rm -f "$perm_home/.config"
-mkdir -m 700 "$perm_home/.config"
+# A directory that comes in after the first look at ~/.config is one.
+sed 's/^config_dir="$HOME\/.config"$/&; path_state() { [[ "$1" != "$config_dir" ]] || mkdir -m 700 "$1"; echo other; }/' \
+  "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "[ok] $perm_home/.config mode already 0700" ! "is not a directory"; then
+  pass "a ~/.config that came in between two looks is a directory"
+else
+  miss "a ~/.config that came in between two looks must not be called something else (exit $pf_rc)"
+fi
+rm -rf "$pf_late"
+[[ -d "$perm_home/.config" ]] || mkdir -m 700 "$perm_home/.config"
 # A file in a directory that cannot be entered is not "absent" (#767).
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   chmod 000 "$perm_home"

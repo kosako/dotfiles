@@ -6860,7 +6860,7 @@ SH
 chmod +x "$hg_fakecz/chezmoi"
 hg_listed=1 PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
   "[info] 1. ${hg_wired_incomplete#"[warn] "}" "${hg_redeploy_steps}personal-git-identity-gate" "$hg_disarms_step" \
-  "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (it has its own next action)" \
+  "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)" \
   "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-push"))" \
   "[warn] drift: MM .npmrc (a diff of it could show a credential: only with the step of its next action)" \
   ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply" \
@@ -9793,7 +9793,7 @@ dr_npmrc="$(shell_quote_safe "$dr_home/.npmrc")"
 dr_by_hand="        edit $dr_npmrc: revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line"
 dr_logout="        for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line"
 # Whatever shows, writes or deletes the file looks for a credential itself.
-dr_unless="        \$ [ \"\$(grep -cE '_(auth|password)' $dr_npmrc)\" = 0 ] &&"
+dr_unless="        \$ command grep -qE '_(auth|password)' $dr_npmrc; [ \$? = 1 ] &&"
 dr_apply="$dr_unless chezmoi apply $dr_npmrc   # does nothing while the file still names one"
 dr_diff="$dr_unless chezmoi diff $dr_npmrc   # shows nothing while the file names a credential (_auth, _authToken, _password; in a comment too): revoke it and take it out first. Then chezmoi apply that target"
 dr_rm="$dr_unless rm -i $dr_npmrc   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list). Does nothing while the file names a credential (_auth, _authToken, _password; in a comment too): take each out first, and revoke it where it was issued if it is no longer used"
@@ -9908,14 +9908,15 @@ dr_run="$fixture_home/dr-run"
 mkdir -p "$dr_run"
 printf '#!/bin/sh\necho "${0##*/} $*"\n' > "$dr_run/chezmoi"
 cp "$dr_run/chezmoi" "$dr_run/rm"
-chmod +x "$dr_run/chezmoi" "$dr_run/rm"
+printf '#!/bin/sh\n[ -n "$DR_RC" ] || exec /usr/bin/grep "$@"\nexit "$DR_RC"\n' > "$dr_run/grep"
+chmod +x "$dr_run/chezmoi" "$dr_run/rm" "$dr_run/grep"
 # dr_steps LABEL WANT — WANT is what a step runs, or none.
 dr_steps() {
   local step got want label="$1" bad=""
   for step in "chezmoi diff|$dr_diff" "rm -i|$dr_rm" "chezmoi apply|$dr_apply"; do
     want=""
     [[ "$2" == none ]] || want="${step%%|*} $dr_home/.npmrc"
-    got="$(PATH="$dr_run:$PATH" /bin/sh -c "${step#*\$ }" 2>/dev/null)" || true
+    got="$(PATH="$dr_run:$PATH" /bin/sh -c "${DR_BEFORE:-}${step#*\$ }" 2>/dev/null)" || true
     [[ "$got" == "$want" ]] || bad+=" [${step%%|*}: $got]"
   done
   if [[ -z "$bad" ]]; then
@@ -9926,10 +9927,19 @@ dr_steps() {
   fi
 }
 dr_steps "one with a credential" none
+DR_BEFORE='grep() { return 1; }; ' dr_steps "one with a credential, in a shell with a grep of its own" none
 dr_plant "# //example.invalid/:_password=secret-placeholder-value"
 dr_steps "one with a credential in a comment" none
 dr_plant
 dr_steps "one without" all
+#     Only a look that ends with 1 lets it run: 0 is a line that names one,
+#     the others say nothing.
+for dr_rc in 0 2 127; do
+  DR_RC="$dr_rc" dr_steps "one without, with a grep that exits $dr_rc" none
+done
+DR_RC=1 dr_steps "one without, with a grep that exits 1" all
+#     A function of that name in the shell is not asked.
+DR_BEFORE='grep() { return 2; }; ' dr_steps "one without, in a shell with a grep of its own" all
 if [[ "$(id -u)" != "0" ]]; then
   chmod 000 "$dr_home/.npmrc"
   dr_steps "one that cannot be read" none
@@ -10252,6 +10262,24 @@ if [[ "$(id -u)" != "0" ]]; then
   as_ended "AS-d: a config directory that cannot be searched is not one without a config" work -- "$as_nocz_first"
   chmod 700 "$as_home/.config/chezmoi"
 fi
+#           A link is a config, wherever it leads.
+mv "$as_home/.config/chezmoi/chezmoi.toml" "$as_home/chezmoi.toml"
+ln -s none "$as_home/.config/chezmoi/chezmoi.toml"
+as_ended "AS-d: a config that is a link to nothing is there" work -- "$as_nocz_first"
+rm -f "$as_home/.config/chezmoi/chezmoi.toml"
+mv "$as_home/chezmoi.toml" "$as_home/.config/chezmoi/chezmoi.toml"
+#           A name too long to open is not one that is missing, although its
+#           directory can be entered (Codex review on PR #778).
+as_long="$(cd "$as_home" && pwd -P)/long"
+as_long_max="$(getconf PATH_MAX /)"
+while ((${#as_long} < as_long_max - 16)); do # with /chezmoi, 8 below the limit
+  as_long_part=$((as_long_max - 17 - ${#as_long}))
+  ((as_long_part <= 200)) || as_long_part=$((as_long_part < 210 ? 100 : 200))
+  as_long+="/$(printf '%*s' "$as_long_part" '' | tr ' ' x)"
+done
+mkdir -p "$as_long/chezmoi"
+as_ended "AS-d: a config whose name is too long to open is not one that is missing" work "XDG_CONFIG_HOME=$as_long" -- "$as_nocz_first"
+rm -rf "$as_home/long"
 as_path=""
 #     AS-e) the lock, in a home with a config: status fails on it and data
 #           answers, as chezmoi does. One action, no config error. An error
