@@ -126,12 +126,24 @@ check_state "the second body, quoted and with its errors dropped" registered hoo
 check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
 check_state "next to a command that only names it" registered hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true # /x/scripts/personal-a-hook"}, {"type": "command", "command": "/x/scripts/personal-b-hook"}]}]}}'
-# Any other form that holds the path is not judged, whether it runs it (the
-# first ones) or not (the last ones).
+# Any other form that holds the name is not judged, whether it runs the body
+# (the first ones) or not (the last ones).
 check_state "with an argument" mentioned hook_reg "/x/scripts/personal-a-hook --flag"
 check_state "in double quotes" mentioned hook_reg '\"$HOME/x/scripts/personal-a-hook\"'
 check_state "quotes in the middle of the path" mentioned hook_reg '/x/\"scripts\"/personal-a-hook'
 check_state "a line that goes on in the middle of the path" mentioned hook_reg '/x/scripts/\\\npersonal-a-hook'
+check_state "quotes in the middle of the name" mentioned hook_reg '/x/scripts/personal-\"a\"-hook'
+check_state "a backslash in the name" mentioned hook_reg '/x/scripts/personal-\\a-hook'
+check_state "a line that goes on in the middle of the name" mentioned hook_reg '/x/scripts/personal-a-\\\nhook'
+check_state "with a doubled slash" mentioned hook_reg "/x/scripts//personal-a-hook"
+check_state "with a dot directory" mentioned hook_reg "/x/scripts/./personal-a-hook"
+check_state "by way of another directory" mentioned hook_reg "/x/scripts/y/../personal-a-hook"
+check_state "in capitals, one file to the file system" mentioned hook_reg "/x/Scripts/Personal-A-Hook"
+check_state "also in a text that is not plain" mentioned hook_reg '$HOME/Scripts/Personal-A-Hook'
+check_state "by its name alone, found on PATH" mentioned hook_reg "personal-a-hook"
+check_state "after a cd to its directory" mentioned hook_reg "cd /x/scripts && ./personal-a-hook"
+check_state "with its directory in another field" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "$D/personal-a-hook", "env": {"D": "/x/scripts"}}]}]}}'
 check_state "a relative path" mentioned hook_reg "scripts/personal-a-hook"
 check_state "a relative path after another command" mentioned hook_reg "cd /x; scripts/personal-a-hook; true"
 check_state "on the second line" mentioned hook_reg 'true\n/x/scripts/personal-a-hook'
@@ -154,6 +166,7 @@ check_state "in a field doctor does not know" mentioned hook_left \
 check_state "before a newline written as an escape" mentioned hook_reg "printf 'scripts/personal-a-hook\\\\n' | sh"
 check_state "after a newline written as an escape" mentioned hook_reg "printf 'cd /x\\\\nscripts/personal-a-hook --flag' | sh"
 check_state "a name that goes on after its quotes" mentioned hook_reg '\"/x/scripts/personal-a-hook\"-local'
+check_state "also when only the name is quoted" mentioned hook_reg '/x/scripts/\"personal-a-hook\"-local'
 check_state "a name that goes on with a variable" mentioned hook_reg '/x/scripts/personal-a-hook$SUFFIX'
 check_state "a name that goes on with a blank in quotes" mentioned hook_reg "'/x/scripts/personal-a-hook copy'"
 check_state "the same after a command substitution" mentioned hook_reg '\"$(pwd)/scripts/personal-a-hook copy\"'
@@ -162,12 +175,32 @@ check_state "a name that goes on with a comma" mentioned hook_reg "/x/scripts/pe
 check_state "in a comment after another command" mentioned hook_reg "/usr/bin/true # /x/scripts/personal-a-hook"
 check_state "as what another command prints" mentioned hook_reg "'/bin/echo' '/x/scripts/personal-a-hook'"
 check_state "in a comment of a script for a shell" mentioned hook_reg "sh -c 'true # /x/scripts/personal-a-hook'"
+check_state "in a matcher that is no string" mentioned hook_left \
+  '{"hooks": {"Stop": [{"matcher": {"command": "/x/scripts/personal-a-hook"}}]}}'
+check_state "next to a text that is not read" mentioned hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "a && b"}, {"command": "personal-a-hook"}]}]}}'
+# Where none holds the name, "none" is only for texts that are read in full.
+check_state "a pattern for the name" unread hook_reg "/x/scripts/personal-a-*"
+check_state "a pattern for one character of it" unread hook_reg "/x/scripts/personal-a-hoo?"
+check_state "a name put together from a variable" unread hook_reg 'A=personal-a; /x/scripts/$A-hook'
+check_state "a name another command prints" unread hook_reg '/x/scripts/personal-a-$(echo hook)'
+check_state "a name put together in a script for a shell" unread hook_reg "sh -c 'for f in a b; do personal-\$f-hook; done'"
+check_state "a name in escapes" unread hook_reg "printf '/x/scripts/personal-a-hoo\\\\153' | sh"
+check_state "any other shell syntax" unread hook_reg "true && true"
+check_state "in the arguments, too" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "/x/scripts/personal-?-hook"]}]}]}}'
+check_state "a second line" unread hook_reg 'true\ntrue'
+check_state "dropped errors before the end" unread hook_reg "true 2>/dev/null x"
+check_state "text that is not ASCII" unread hook_reg "/x/旧/hook"
 check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
+check_state "as the templates render it" none hook_reg "'/x y/scripts/personal-c-hook' 2>/dev/null"
+check_state "a word and an argument" none hook_reg "bash '/x/hook.sh' session"
+check_state "a matcher runs nothing" none hook_left \
+  '{"hooks": {"Stop": [{"matcher": "*|personal-a-hook", "hooks": [{"type": "command", "command": "true"}]}]}}'
 check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a-hook-local"
 check_state "also in quotes" none hook_reg '\"/x y/scripts/personal-a-hook-local\" --flag'
 check_state "but not judged with a variable in the text" mentioned hook_reg '$HOME/scripts/personal-a-hook-local'
 check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
-check_state "so is one that goes on in Japanese" none hook_reg "/x/scripts/personal-a-hook旧"
 check_state "a directory whose name ends the same is not judged" mentioned hook_reg "/x/my-scripts/personal-a-hook"
 check_state "a status message naming the body is no registration" none hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'

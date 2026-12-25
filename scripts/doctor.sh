@@ -3027,10 +3027,12 @@ fi
 # chezmoiignore drops the source but never prunes the target, so it is
 # removed by hand (#201). Report each such file as an action (it must reach
 # --actions-only), as hook_registration_state in lib-policy.sh reads it;
-# never echo its contents. An entry that holds a body in a form not judged
-# there is an action to look at it, not to delete it. One that jq cannot read as JSON but whose text
-# names a body is an action too: made JSON first, then looked at again (Codex
-# review, PR #775). Any other that is there but not a regular file, or cannot
+# never echo its contents. An entry that names a body in a form not judged
+# there is an action to look at it, not to delete it. Where no entry names one
+# but some hold text doctor does not read, that is told instead of the ok. A
+# file jq cannot read as JSON but whose text names a body is an action too:
+# made JSON first, then looked at again (Codex review, PR #775). Any other
+# that is there but not a regular file, or cannot
 # be read, leaves the registration unchecked: warn that instead of a
 # not-wired ok (Codex review, #201). So does a file that cannot be told to be
 # absent: under a ~/.claude or ~/.codex that cannot be searched, [[ -e ]] is
@@ -3039,10 +3041,11 @@ fi
 # Succeeds when at least one file was reported.
 report_lingering_hook() {
   local capability="$1" label="$2" homes="$3" home module live body found=0
-  local bodies=""
+  local bodies="" names=""
   shift 3
   for body in "$@"; do
     bodies+="${bodies:+ or }${body#agent-tools/scripts/}"
+    names+="${names:+ or }${body##*/}"
   done
   for home in $homes; do
     case "$home" in
@@ -3060,8 +3063,13 @@ report_lingering_hook() {
       none) continue ;;
       mentioned)
         found=1
-        action "$capability=false but something under \"hooks\" in $live holds the path of the $label's script in a form doctor does not judge, so it may still run" \
-          "open $(shell_quote_safe "$live"), look at each hook entry that holds $bodies in any of its fields, and delete those that run it, keeping the rest of the file"
+        action "$capability=false but something under \"hooks\" in $live names the $label's script in a form doctor does not judge, so it may still run" \
+          "open $(shell_quote_safe "$live"), look at each hook entry that names $names in any of its fields, and delete those that run it, keeping the rest of the file"
+        continue
+        ;;
+      unread)
+        found=1
+        item "$capability=false and no hook in $live names the $label's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read"
         continue
         ;;
       no-json)
@@ -3715,7 +3723,7 @@ if module_active_for_profile "$profile" claude-settings \
     on) ok "no disableAllHooks in ~/.claude/settings.json: the hooks registered there are not turned off by it" ;;
     off)
       action "disableAllHooks is set in $claude_live, so no hook registered there runs" \
-        "do every step above that removes a hook registration from the file first: without the key, each hook still registered starts to run" \
+        "first do every step above about a hook in the file, then read the hooks that are left: without the key, each of them starts to run" \
         "then edit $(shell_quote_safe "$claude_live") and delete disableAllHooks, keeping the rest of the file"
       ;;
     absent) item "no ~/.claude/settings.json yet: no hook is registered there" ;;

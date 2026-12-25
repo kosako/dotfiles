@@ -1153,20 +1153,22 @@ deployed_executable() {
 
 # hook_registration_state FILE BODY... — whether FILE, a Claude Code
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
-# BODYs, each the end of a body's path (#766). It does not read shell: only
-# the form the templates render says yes, and only no trace of a BODY says no.
+# BODYs, each the end of a body's path (#766). It does not read shell. A text
+# of path characters, blanks and quotes, with at most ` 2>/dev/null` at the
+# end, is plain: a command there runs what it names. Any other can put a name
+# together as it runs (personal-*, $A$B), so a name not found in it says
+# nothing. Status messages, matchers and types run nothing and are left out.
 #   registered  a command hook without "args" whose command is a BODY's
 #               absolute path, bare or in single quotes, with at most
 #               ` 2>/dev/null` after it
-#   mentioned   anything else under "hooks", whatever its shape, holds a BODY
-#               (an argument after it, double quotes, a variable, a script
-#               given to sh -c, a comment, another field): it may run it, or
-#               not. Quotes, backslashes and line continuations are taken off
-#               for the search, so a path with some in the middle is found
-#   none        nothing there holds one, a status message aside. A longer
-#               file name (-local, .bak) is another file, but only in a text
-#               of path characters, blanks and quotes: with any other
-#               character in it ($, \, ;), what follows may be no file name
+#   mentioned   anything else under "hooks", whatever its shape, holds the
+#               file name of a BODY: it may run it, or not. Quotes,
+#               backslashes and line continuations are taken off for the
+#               search, and case does not count, as in the file system. In a
+#               plain text a longer name (-local, .bak) is another file
+#   unread      none holds one, but a text is not plain: not judged
+#   none        every text there is plain, and none holds one. What a program
+#               under another name does (a wrapper, a link) is not seen
 #   no-json     the file is not one strict JSON object, and its text holds a
 #               BODY: it may register it
 #   no-jq       there is no jq that runs, so the file is not judged
@@ -1179,18 +1181,22 @@ hook_registration_state() {
     if state="$(jq -R -s -r "$strict_json_def"'
         strict_json
         | if type != "object" then error("no object") else . end
-        | ("(?:" + ($ARGS.positional | map(gsub("\\."; "\\.")) | join("|")) + ")") as $body
+        | def one_of(f): "(?:" + ($ARGS.positional | map(f | gsub("\\."; "\\.")) | join("|")) + ")";
+          def bare: gsub("\\\\\\n|[\"\u0027\\\\]"; "");
+          one_of(.) as $body | one_of(split("/")[-1]) as $name
+        | [.hooks | walk(if type == "object" then del((.statusMessage, .matcher, .type) | strings) else . end)
+            | .. | strings
+            | {text: ., plain: test("\\A[A-Za-z0-9 \\t\"\u0027/._~-]*(?: 2>/dev/null)?\\z")}] as $texts
         | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
               | select(.type == "command" and (has("args") | not)) | .command | strings;
               test("\\A/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + "(?: 2>/dev/null)?\\z")
               or test("\\A\u0027/(?:[^\u0027]*/)?" + $body + "\u0027(?: 2>/dev/null)?\\z"))
           then "registered"
-          elif any(.hooks | walk(if type == "object" then del(.statusMessage) else . end) | .. | strings;
-              gsub("\\\\\\n|[\"\u0027\\\\]"; "") as $bare
-              | if test("\\A(?:[A-Za-z0-9 \\t\"\u0027/._~-]|[^\\x00-\\x7f])*\\z")
-                then (., $bare) | test($body + "(?![A-Za-z0-9._-]|[^\\x00-\\x7f])")
-                else $bare | test($body) end)
+          elif any($texts[];
+              if .plain then .text | (., bare) | test($name + "(?![A-Za-z0-9._-])"; "i")
+              else .text | bare | test($name; "i") end)
           then "mentioned"
+          elif any($texts[]; .plain | not) then "unread"
           else "none"
           end' --args "$@" 2>/dev/null < "$file")"; then
       printf '%s\n' "$state"

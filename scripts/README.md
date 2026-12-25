@@ -236,9 +236,10 @@ section ごとの内容は次のとおり。
 - hook の節に共通(#766): agent-tools や Bridge One が配備する body は、読んで実行できる通常の file でなければ warn にする。
   capability が off のときは、live の `~/.claude/settings.json` に登録が残っていないかを見る。safe-gh と quality loop は `~/.codex/hooks.json` も見る。
   shell の書き方は読み解かない。template が書く形なら、残っているとする。`type` が `command` で `args` が無く、command が絶対 path そのままか一重引用符で囲んだもの(後ろは ` 2>/dev/null` だけ)のこと。
-  `hooks` の下に、ほかの形で body の path があれば(引数付き、二重引用符、変数、`sh -c` の中、コメント、別の項目など)、動くかは判定せず、開いて見る手順を action に出す。
-  path がどこにも無ければ、残っていないとする。許可の rule と、表示の文(`statusMessage`)は数えない。
-  `-local` や `.bak` のように名前の続く別の file も数えないが、これは文字列が path の文字、空白、引用符だけのときに限る。`$` や `\` などを含むか、閉じ引用符の後に名前が続くときは、別の file と決めずに見る手順を出す。
+  `hooks` の下に、ほかの形で body の file 名があれば(引数付き、二重引用符、変数、`cd` の後、`sh -c` の中、コメント、別の項目など)、動くかは判定せず、開いて見る手順を action に出す。
+  残っていないとするのは、`hooks` の下の文字列がどれも path の文字、空白、引用符だけでできていて(末尾の ` 2>/dev/null` は可)、body の file 名がどこにも無いときだけ。`-local` や `.bak` のように名前の続くものは別の file とする。
+  `*`、`$`、`&&` などを含む文字列は、実行時に名前を組み立てられる。そこに file 名が見つからないときは、ok の代わりに「判定していない」の item を出す。
+  対象から除くのは、許可の rule と、何も実行しない `statusMessage`・`matcher`・`type`。別の名前の script や link を通して動く body は、設定の file からは分からない。
   残るのは、apply 前の flip、profile の切替、手で書いた登録。file ごとに action にし、`--actions-only` にも出す。中身は出さない。
   その profile が file を管理していれば `chezmoi apply` を、管理していなければ hook の項目を手で消す手順を出す(#200 / #201)。手で書いた設定と見分けられないので、file ごと消す手順は出さない。
   JSON でない file では、本文に path があれば、JSON に直して doctor をやり直す action を出す。

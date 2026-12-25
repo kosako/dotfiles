@@ -4212,12 +4212,25 @@ br_both_out="$(HOME="$br_both_home" "$br_off_root/scripts/doctor.sh" personal --
 br_both_first="$(grep -Fn "enableBridgeOneHook=false but a Bridge One hook registration lingers in $br_both_live (this profile manages the file)" <<< "$br_both_out" | cut -d: -f1)"
 br_both_then="$(grep -Fn "disableAllHooks is set in $br_both_live, so no hook registered there runs" <<< "$br_both_out" | cut -d: -f1)"
 if [[ "$br_both_first" =~ ^[0-9]+$ && "$br_both_then" =~ ^[0-9]+$ && "$br_both_first" -lt "$br_both_then" ]] \
-  && steps_consecutive "$br_both_out" "        do every step above that removes a hook registration from the file first: without the key, each hook still registered starts to run" \
+  && steps_consecutive "$br_both_out" "        first do every step above about a hook in the file, then read the hooks that are left: without the key, each of them starts to run" \
     "        then edit $(shell_quote_safe "$br_both_live") and delete disableAllHooks, keeping the rest of the file"; then
   ok "test passed: a registration to remove comes before disableAllHooks in the next actions"
 else
   printf '%s\n' "$br_both_out" >&2
   fail "test failed: the next actions must remove a lingering registration before disableAllHooks"
+  status=1
+fi
+#     BR-a1c) the same with a path doctor does not judge: the step to look at
+#            the entry comes first too.
+printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin//permission-request"}]}]}}\n' "$br_both_home" > "$br_both_live"
+br_both_out="$(HOME="$br_both_home" "$br_off_root/scripts/doctor.sh" personal --actions-only 2>&1)" || br_both_out=""
+br_both_first="$(grep -Fn "look at each hook entry that names permission-request in any of its fields, and delete those that run it" <<< "$br_both_out" | cut -d: -f1)"
+br_both_then="$(grep -Fn "disableAllHooks is set in $br_both_live, so no hook registered there runs" <<< "$br_both_out" | cut -d: -f1)"
+if [[ "$br_both_first" =~ ^[0-9]+$ && "$br_both_then" =~ ^[0-9]+$ && "$br_both_first" -lt "$br_both_then" ]]; then
+  ok "test passed: an entry to look at comes before disableAllHooks in the next actions"
+else
+  printf '%s\n' "$br_both_out" >&2
+  fail "test failed: the next actions must have an entry looked at before disableAllHooks"
   status=1
 fi
 rm -rf "$br_both_home"
@@ -5225,9 +5238,18 @@ doctor_expect "a live file that is no JSON but names a hook body says to make it
 printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c %s"}]}]}}\n' "'true # /x/agent-tools/scripts/personal-changed-scope-qa'" > "$fixture_home/.claude/settings.json"
 doctor_expect "a hook command that only names a hook body is to be looked at" \
   env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal --actions-only -- \
-  "~enableQualityLoopHooks=false but something under \"hooks\" in $fixture_home/.claude/settings.json holds the path of the quality-loop hook's script in a form doctor does not judge, so it may still run" \
-  "        open $ql_claude_q, look at each hook entry that holds personal-fast-edit-check or personal-changed-scope-qa in any of its fields, and delete those that run it, keeping the rest of the file" \
+  "~enableQualityLoopHooks=false but something under \"hooks\" in $fixture_home/.claude/settings.json names the quality-loop hook's script in a form doctor does not judge, so it may still run" \
+  "        open $ql_claude_q, look at each hook entry that names personal-fast-edit-check or personal-changed-scope-qa in any of its fields, and delete those that run it, keeping the rest of the file" \
   ! "quality-loop hook registration lingers in $fixture_home/.claude"
+#     QL-f3b3) no command names a body, but one could put the name together as
+#            it runs: said not to be checked, with no step and no ok (Codex
+#            review, PR #775).
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/x/agent-tools/scripts/personal-changed-*"}]}]}}\n' > "$fixture_home/.claude/settings.json"
+doctor_expect "a hook command doctor does not read is no proof that no hook is left" \
+  env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal -- \
+  "[info] - enableQualityLoopHooks=false and no hook in $fixture_home/.claude/settings.json names the quality-loop hook's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read" \
+  "[info] - enableGitHubIsolatedReader=false and no hook in $fixture_home/.claude/settings.json names the safe-gh hook's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read" \
+  ! "quality-loop hook registration lingers in $fixture_home/.claude" "quality loop hooks not wired" "enableGitHubIsolatedReader not active (false)"
 #     QL-f3c) valid JSON and no jq that runs: nothing is wrong with the file,
 #            so there is no step for it (Codex review, PR #775).
 printf '{"permissions":{"allow":["Bash(/x/agent-tools/scripts/personal-changed-scope-qa)"]}}\n' > "$fixture_home/.claude/settings.json"
