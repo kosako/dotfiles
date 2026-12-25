@@ -235,11 +235,11 @@ section ごとの内容は次のとおり。
 - OpenCode(report-only): `opencode` の presence、`opencode-settings` module が active な profile では managed な permission 床 `~/.config/opencode/opencode.json` の presence — 無ければ apply 手順の action、非 active なら not managed。credential store `~/.local/share/opencode/auth.json` は**存在のみ**で中身も provider 名も読まない(#234)。agent-tools の plugin(`plugins/personal-*.js`)は静的に、global の plugins dir にあるかと、`personal-agent-tools` の init(OpenCode の既存の log の目印の行で「確認できた / 未確認(理由つき)」。いちばん新しい目印の build_id が配置中の marker と一致するときだけ確認できた。過去の起動の証拠で、直近の起動の成功ではない。log の行は出さない。#311)と、二重読込(`.ts` / `.mjs` の併置・単数形 `plugin/` dir・OpenCode が読む設定 — managed の床と `OPENCODE_CONFIG` の指す file — の `plugin` 欄に同じ名前。読まれていない `opencode.local.json` だけなら注記)を報告する — OpenCode は起動しない(`opencode debug config` でさえ DB に書き込むため)、設定ファイルは `plugin` 欄だけを読み表示しない。`opencode.local.json` があるのに `OPENCODE_CONFIG` が未設定 / 別 file を指す場合も報告する(未設定のときは `~/.zshrc.local` に `OPENCODE_CONFIG` という文字列があるかだけを見て、あれば非対話 shell 由来として中立表示。中身は表示しない。#263)。この section の末尾に enforceAiSandbox(sandbox ブロックと human-legit write gate の live state)の行も出る。
 - hook の節に共通(#766): agent-tools や Bridge One が配備する body は、読んで実行できる通常の file でなければ warn にする。
   capability が off のときは、live の `~/.claude/settings.json` に登録が残っていないかを見る。safe-gh と quality loop は `~/.codex/hooks.json` も見る。
-  `hooks` の中の command と引数に body の path があれば、残っているとする。許可の rule や表示の文にある path と、名前の続く別の file は数えない。
+  `hooks` の中の command と引数に body の path があれば、残っているとする。許可の rule や表示の文にある path は数えない。path の後は、shell の語の区切り(空白、引用符、`;` など)で終わるものだけを数える。
   残るのは、apply 前の flip、profile の切替、手で書いた登録。file ごとに action にし、`--actions-only` にも出す。中身は出さない。
   その profile が file を管理していれば `chezmoi apply` を、管理していなければ hook の項目を手で消す手順を出す(#200 / #201)。手で書いた設定と見分けられないので、file ごと消す手順は出さない。
-  JSON として読めない file では、本文に path があれば、JSON に直して doctor をやり直す action を出す。
-  ほかの確かめられない file は warn にする。通常の file でない(FIFO なら読むと止まる)、読めない、親の dir を辿れず有無が分からない、の 3 つ。どちらでも not active の ok は出さない(#439)。
+  JSON でない file では、本文に path があれば、JSON に直して doctor をやり直す action を出す。
+  ほかの確かめられない場合は warn にする。jq が動かない、通常の file でない(FIFO なら読むと止まる)、読めない、親の dir を辿れず有無が分からない、の 4 つ。どちらでも not active の ok は出さない(#439)。
 - Claude MCP exposure(report-only): `gateUnusedClaudeMcp` の deny(claude.ai の Gmail / Google Calendar / Google Drive / Claude Docs / Notion の connector と、template に列挙した Notion の書込 tool)の wired 状態。live の file も、server の側で増えた tool も見ない(#341・#744)。
 - tool call record hook(report-only): `enableToolCallRecordHook` の登録(SessionStart と PreToolUse / PostToolUse / PostToolUseFailure / PermissionDenied / PermissionRequest に `personal-tool-call-record-hook`)の wired 状態。配備された body があるかも見る(#353)。
 - 日本語の答えの guard(report-only): `enableJaReplyGuardHook` の登録(Stop に `personal-ja-reply-guard`)の wired 状態と、配備された body の有無(#497)。

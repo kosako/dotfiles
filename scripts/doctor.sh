@@ -3059,8 +3059,13 @@ report_lingering_hook() {
       none) continue ;;
       named)
         found=1
-        action "$capability=false but whether $live registers the $label is not checked: its text names it, and jq cannot read the file as one JSON object" \
+        action "$capability=false but whether $live registers the $label is not checked: its text names it, and the file is not one valid JSON object" \
           "make $(shell_quote_safe "$live") valid JSON (jq empty names the place of a syntax error; NaN and 01 are no JSON either), then run doctor again: it has the step for a registration that is there"
+        continue
+        ;;
+      no-jq)
+        found=1
+        warn "$capability=false but whether a $label registration lingers in $live is not checked: jq, which reads the file, is not on PATH or does not run"
         continue
         ;;
       *)
@@ -3707,7 +3712,7 @@ if module_active_for_profile "$profile" claude-settings \
         "then edit $(shell_quote_safe "$claude_live") and delete disableAllHooks, keeping the rest of the file"
       ;;
     absent) item "no ~/.claude/settings.json yet: no hook is registered there" ;;
-    *) warn "whether $claude_live sets disableAllHooks, which stops every hook, is not checked: the file could not be read as JSON, or the key is neither true nor false" ;;
+    *) warn "whether $claude_live sets disableAllHooks, which stops every hook, is not checked: jq is not there, the file could not be read as JSON, or the key is neither true nor false" ;;
   esac
 else
   item "Claude Code settings.json not managed for this profile (claude-settings module inactive): disableAllHooks and CLAUDE_CONFIG_DIR are not checked"

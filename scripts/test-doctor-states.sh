@@ -124,9 +124,16 @@ check_state "the second body, quoted and with more after it" registered hook_reg
 check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
 check_state "a body in the arguments" registered hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "bash", "args": ["-e", "/x/scripts/personal-a-hook"]}]}]}}'
+check_state "quoted inside a quoted shell command" registered hook_reg 'bash -c \"\\\"/x/scripts/personal-a-hook\\\"\"'
+check_state "ended by a semicolon" registered hook_reg "cd /x; scripts/personal-a-hook; true"
 check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
 check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a-hook-local"
 check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
+check_state "one that goes on in Japanese" none hook_reg "/x/scripts/personal-a-hook旧"
+check_state "one that goes on with a comma" none hook_reg "/x/scripts/personal-a-hook,local"
+check_state "one that goes on with a variable" none hook_reg '/x/scripts/personal-a-hook$SUFFIX'
+check_state "one that goes on with an escaped space" none hook_reg '/x/scripts/personal-a-hook\\ copy'
+check_state "a directory that starts in Japanese" none hook_reg "/x/旧scripts/personal-a-hook"
 check_state "so is one in a directory whose name ends the same" none hook_reg "/x/my-scripts/personal-a-hook"
 check_state "a status message naming the body is no registration" none hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
@@ -139,9 +146,9 @@ check_state "a value that is no object" unreadable hook_left '[]'
 check_state "an empty file" unreadable hook_left ''
 mkdir "$hooks_dir/no-jq"
 ln -s "$(command -v grep)" "$hooks_dir/no-jq/grep"
-check_state "without jq a permission rule may be all that names it" named hook_left \
+check_state "without jq a file that names the body is not judged" no-jq hook_left \
   '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}}' "$hooks_dir/no-jq"
-check_state "without jq a file that names none is not judged" unreadable hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
+check_state "nor is one that names none" no-jq hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
 check_state "a directory" unreadable hook_registration_state "$hooks_dir" scripts/personal-a-hook
 check_state "no file" unreadable hook_registration_state "$hooks_dir/none.json" scripts/personal-a-hook
 

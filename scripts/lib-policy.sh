@@ -1155,13 +1155,15 @@ deployed_executable() {
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
 # BODYs, each the end of a body's path (#766):
 #   registered  the command (or an argument) of a hook under its "hooks" names
-#               a BODY as a whole path: another file's longer name is not it,
-#               nor is the path in a permission rule or a status message
+#               a BODY, ended by what ends a word in the shell: another file's
+#               longer name is not it, nor is the path in a permission rule or
+#               a status message
 #   none        no hook does
-#   named       the file cannot be read as one strict JSON object, or there is
-#               no jq, and its text holds a BODY: it may register it
-#   unreadable  such a file whose text holds none, or anything but a regular
-#               file, which is never opened (a FIFO would block for good)
+#   named       the file is not one strict JSON object, and its text holds a
+#               BODY: it may register it
+#   no-jq       there is no jq that runs, so the file is not judged
+#   unreadable  not one strict JSON object, with no BODY in its text, or not
+#               a regular file, which is never opened (a FIFO would block)
 hook_registration_state() {
   local file="$1" state body body_args=()
   shift
@@ -1172,12 +1174,17 @@ hook_registration_state() {
         | [.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[]
             | objects | (.command, (.args | arrays | .[])) | strings] as $commands
         | if any($ARGS.positional[];
-              ("(?<![A-Za-z0-9._~+@%-])" + gsub("\\."; "\\.") + "(?![A-Za-z0-9._~+@%/-])") as $path
+              ("(?<![^/ \\t\\n\"\u0027\u0060=;&|<>(])" + gsub("\\."; "\\.")
+                + "(?![^ \\t\\n\"\u0027\u0060;&|<>)\\\\]|\\\\[^\"\u0027\\n])") as $path
               | any($commands[]; test($path)))
           then "registered"
           else "none"
           end' --args "$@" 2>/dev/null < "$file")"; then
       printf '%s\n' "$state"
+      return 0
+    fi
+    if ! jq -n . >/dev/null 2>&1; then
+      printf 'no-jq\n'
       return 0
     fi
     for body in "$@"; do

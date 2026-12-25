@@ -19,7 +19,9 @@ unset AGENT_TOOLS
 # The cases give doctor a HOME of their own. chezmoi and doctor look for the
 # config in XDG_CONFIG_HOME first, so an exported one would lead them to this
 # Mac's (#764). A case about XDG_CONFIG_HOME sets it for its own command.
-unset XDG_CONFIG_HOME
+# An exported CLAUDE_CONFIG_DIR changes what doctor says of the Claude Code
+# settings under each fixture home, in the same way (#766).
+unset XDG_CONFIG_HOME CLAUDE_CONFIG_DIR
 
 # The suite runs in parts on CI (#456, #694): TEST_DOCTOR_PART=N runs the
 # shared setup below and part N only; unset or empty runs every part, as
@@ -5213,10 +5215,20 @@ fi
 printf '{"permissions":{"allow":["Bash(/x/agent-tools/scripts/personal-changed-scope-qa)"]},}\n' > "$fixture_home/.claude/settings.json"
 doctor_expect "a live file that is no JSON but names a hook body says to make it JSON first" \
   env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal -- \
-  "[warn] enableQualityLoopHooks=false but whether $fixture_home/.claude/settings.json registers the quality-loop hook is not checked: its text names it, and jq cannot read the file as one JSON object" \
+  "[warn] enableQualityLoopHooks=false but whether $fixture_home/.claude/settings.json registers the quality-loop hook is not checked: its text names it, and the file is not one valid JSON object" \
   "        make $ql_claude_q valid JSON (jq empty names the place of a syntax error; NaN and 01 are no JSON either), then run doctor again: it has the step for a registration that is there" \
   "[warn] enableGitHubIsolatedReader=false but $fixture_home/.claude/settings.json $ql_unchecked safe-gh hook registration there is unchecked" \
   ! "quality-loop hook registration lingers in $fixture_home/.claude" "quality loop hooks not wired" "enableGitHubIsolatedReader not active (false)"
+#     QL-f3c) valid JSON and no jq that runs: nothing is wrong with the file,
+#            so there is no step for it (Codex review, PR #775).
+printf '{"permissions":{"allow":["Bash(/x/agent-tools/scripts/personal-changed-scope-qa)"]}}\n' > "$fixture_home/.claude/settings.json"
+mkdir -p "$fixture_home/no-jq"
+printf '#!/bin/sh\nexit 127\n' > "$fixture_home/no-jq/jq"
+chmod +x "$fixture_home/no-jq/jq"
+doctor_expect "a valid live file and no jq that runs: not checked, and no step to make it JSON" \
+  env HOME="$fixture_home" PATH="$fixture_home/no-jq:$PATH" "$ql_root/scripts/doctor.sh" personal -- \
+  "[warn] enableQualityLoopHooks=false but whether a quality-loop hook registration lingers in $fixture_home/.claude/settings.json is not checked: jq, which reads the file, is not on PATH or does not run" \
+  ! "valid JSON (jq empty" "quality-loop hook registration lingers in $fixture_home/.claude/settings.json (" "quality loop hooks not wired"
 #     QL-f5) a FIFO in place of ~/.codex/hooks.json: not a regular file, so it
 #            is never read (a grep on it would block for good) and both
 #            registrations there are unchecked. The run has a deadline, so a
