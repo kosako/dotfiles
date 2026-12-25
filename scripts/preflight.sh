@@ -267,8 +267,11 @@ config_dir="$HOME/.config"
 if [[ -L "$config_dir" ]]; then
   warn "$config_dir is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$config_dir"))"
 elif [[ -d "$config_dir" ]]; then
-  config_mode="$(file_mode "$config_dir" 2>/dev/null || echo unknown)"
-  if [[ "$config_mode" == "700" ]]; then
+  # A stat that fails gave no mode, whatever it printed.
+  config_mode="$(file_mode "$config_dir" 2>/dev/null)" || config_mode=""
+  if [[ ! "$config_mode" =~ ^[0-7]+$ ]]; then
+    warn "the mode of $config_dir could not be read; apply manages it at 0700 (private_dot_config)"
+  elif [[ "$config_mode" == "700" ]]; then
     ok "$config_dir mode already 0700"
   else
     warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"

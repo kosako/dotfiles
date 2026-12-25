@@ -94,6 +94,35 @@ fi
 chmod 000 "$at_dir/file"
 check_state "a file that cannot be read is there" file path_state "$at_dir/file"
 
+section "unit: whether an npmrc names a credential (#767)"
+rc_file="$at_dir/npmrc"
+printf 'ignore-scripts=true\n' > "$rc_file"
+check_state "an npmrc without one" no npmrc_credentials "$rc_file"
+: > "$rc_file"
+check_state "an empty one" no npmrc_credentials "$rc_file"
+printf 'a=b\n//r/:_authToken=x\n# _auth\n_password = y\n' > "$rc_file"
+check_state "every line that names one, in a comment too" "yes 3" npmrc_credentials "$rc_file"
+check_state "no npmrc names none" no npmrc_credentials "$at_dir/none"
+check_state "nor does a directory" no npmrc_credentials "$at_dir/dir"
+check_state "a link to itself may" unknown npmrc_credentials "$at_dir/loop"
+# rc_grep RC TEXT — the answer with a grep that prints TEXT and exits RC.
+rc_grep() {
+  local grep_rc="$1" grep_says="$2"
+  # shellcheck disable=SC2329
+  grep() { printf '%s' "$grep_says"; return "$grep_rc"; }
+  npmrc_credentials "$rc_file"
+  unset -f grep
+}
+check_state "a count that failed is no count" unknown rc_grep 2 3
+check_state "nor is one that ended with 1" no rc_grep 1 3
+check_state "nor a 0 that ended with 0" unknown rc_grep 0 0
+check_state "nor no text" unknown rc_grep 0 ""
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  chmod 000 "$rc_file"
+  check_state "one that cannot be read may name one" unknown npmrc_credentials "$rc_file"
+  chmod 600 "$rc_file"
+fi
+
 section "unit: the paths of every module, or none of them (#767)"
 # paths_seen MODULES_RC PATHS_RC — managed_module_paths with two modules, in
 # one line; the list of modules and that of the second one end with these.

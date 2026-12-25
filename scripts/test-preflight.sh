@@ -169,6 +169,21 @@ else
 fi
 rm -f "$perm_home/.config"
 mv "$perm_home/config-target" "$perm_home/.config"
+# A stat that fails gave no mode, whatever it printed (Codex review on PR
+# #778).
+pf_badstat="$fixture_home/bad-stat"
+mkdir "$pf_badstat"
+printf '#!/bin/sh\necho 700\nexit 1\n' > "$pf_badstat/stat"
+chmod +x "$pf_badstat/stat"
+pf_rc=0
+pf_out="$(HOME="$perm_home" PATH="$pf_badstat:$PATH" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+  "[warn] the mode of $perm_home/.config could not be read; apply manages it at 0700 (private_dot_config)" ! "mode already 0700" "mode is 700"; then
+  pass "a mode that stat printed before it failed is not used"
+else
+  miss "a stat that fails must leave the mode of ~/.config unread (exit $pf_rc)"
+fi
+rm -rf "$pf_badstat"
 # A link that leads nowhere is not "absent" either: apply replaces it (#767).
 ln -s none "$perm_home/.npmrc"
 pf_rc=0

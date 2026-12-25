@@ -3170,6 +3170,29 @@ path_state() {
   fi
 }
 
+# npmrc_credentials FILE — whether FILE, an npmrc, names a credential now
+# (#767): `yes N` on N lines, `no` also when there is no such file, `unknown`
+# when it could not be told. By the name of the key alone, in a comment too;
+# no value is read or printed. A file changes while a script runs, so this is
+# asked anew before each step that would show, write or delete it.
+npmrc_credentials() {
+  local lines rc=0
+  case "$(path_state "$1")" in
+    file) ;;
+    unknown) printf 'unknown\n'; return 0 ;;
+    *) printf 'no\n'; return 0 ;;
+  esac
+  # grep exits 1 for a count of 0 and above that when it could not read.
+  lines="$(grep -cE '_(auth|password)' "$1" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 0 && "$lines" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'yes %s\n' "$lines"
+  elif [[ "$rc" -eq 1 ]]; then
+    printf 'no\n'
+  else
+    printf 'unknown\n'
+  fi
+}
+
 # git_excludes_file_setting — classify core.excludesFile the way git resolves
 # it outside any repository (#248): the global scope (~/.gitconfig and
 # $XDG_CONFIG_HOME/git/config) wins over the system scope, and the system
