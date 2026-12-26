@@ -4832,9 +4832,11 @@ section "CI runner autostart (report-only)"
 ci_autostart_runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
 ci_autostart_config="$HOME/.config/agent-tools/ci-runner.json"
 ci_autostart_log="$HOME/Library/Logs/dotfiles-ci-runner.log"
-# report_ci_autostart_job — the job as launchd sees it. It serves all the
-# time, so loaded and not running is a stop. How the run before this one ended
-# is not a verdict on a running job, but not knowing it is said.
+# report_ci_autostart_job CONFIG_STATE — the job as launchd sees it. It serves
+# all the time, so loaded and not running is a stop, except on a Mac without
+# the runner's config (CONFIG_STATE absent), where the wrapper has nothing to
+# do and ends with 0 (#815). How the run before this one ended is not a
+# verdict on a running job, but not knowing it is said.
 report_ci_autostart_job() {
   launchd_job_loaded "CI runner autostart" "$ci_autostart_label" "$ci_autostart_plist" || return 0
   if [[ "$launchd_job_state" == running ]]; then
@@ -4848,6 +4850,8 @@ report_ci_autostart_job() {
     if [[ "$launchd_job_end" == unknown ]]; then
       warn "CI runner autostart: how the run of job $ci_autostart_label before this one ended is not checked: launchctl print shows neither an exit code nor a signal"
     fi
+  elif [[ "$1" == absent && "$launchd_job_end" == "exit 0" ]]; then
+    item "CI runner autostart: job $ci_autostart_label is loaded, and has nothing to do without the runner config: launchd starts the wrapper every 60s, and it ends at once ($launchd_job_state, last run: $launchd_job_end)"
   else
     warn "CI runner autostart: job $ci_autostart_label is loaded but $launchd_job_state (last run: $launchd_job_end); launchd starts it again after 60s, and the wrapper writes why it stopped to $ci_autostart_log"
   fi
@@ -4891,7 +4895,7 @@ if module_active_for_profile "$profile" ci-runner-autostart; then
       ;;
   esac
   if [[ "$ci_autostart_missing" -eq 0 ]]; then
-    report_ci_autostart_job
+    report_ci_autostart_job "$ci_autostart_config_state"
   fi
 elif [[ -e "$ci_autostart_plist" || -L "$ci_autostart_plist" ]]; then
   action "CI runner autostart plist left in place: $ci_autostart_plist (ci-runner-autostart module inactive for profile $profile) — launchd still loads it at every login" \

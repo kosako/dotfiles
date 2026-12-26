@@ -3168,6 +3168,26 @@ rm -f "$ca_config"
 ca_expect "config absent -> item" -- \
   "[info] - CI runner autostart: runner config $ca_config absent — the wrapper starts neither the VM nor serve until a person writes it (agent-tools docs/ci-runner.md)" \
   ! "$ca_config_ok"
+# CA-7b) without the config the wrapper ends with 0 each time launchd starts
+#        it: an item, no warning (#815). Any other end, and the same end with
+#        a config that is there or is no file, stay the warning of CA-3.
+ca_idle="[info] - CI runner autostart: job $ca_label is loaded, and has nothing to do without the runner config: launchd starts the wrapper every 60s, and it ends at once (not running, last run: exit 0)"
+ca_stopped() { printf '[warn] CI runner autostart: job %s is loaded but not running (last run: exit %s); launchd starts it again after 60s, and the wrapper writes why it stopped to %s\n' "$ca_label" "$1" "$ca_log"; }
+ca_healthy
+rm -f "$ca_config"
+ca_print 'not running' 0 > "$ca_state/print-out"
+ca_expect "config absent, the job between two starts -> item, no warning" -- "$ca_idle" ! "is loaded but"
+ca_print 'not running' 1 > "$ca_state/print-out"
+ca_expect "config absent, the last run failed -> warn" -- \
+  "$(ca_stopped 1)" ! "has nothing to do"
+ca_healthy
+ca_print 'not running' 0 > "$ca_state/print-out"
+ca_expect "config present, the last run ended with 0 -> warn" -- \
+  "$(ca_stopped 0)" ! "has nothing to do"
+rm -f "$ca_config"
+mkdir "$ca_config"
+ca_expect "config a directory, the last run ended with 0 -> warn" -- \
+  "$(ca_stopped 0)" ! "has nothing to do"
 ca_healthy
 rm -f "$ca_config"
 mkdir "$ca_config"
