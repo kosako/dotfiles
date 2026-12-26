@@ -1122,16 +1122,16 @@ elif ! corepack_version="$(corepack --version 2>/dev/null)" || ! version_shaped 
   fi
 else
   ok "corepack: $(display_safe "$corepack_version")"
-  if [[ "$corepack_mode" == "enable" ]]; then
-    for pm in pnpm yarn; do
-      pm_path="$(command -v "$pm" 2>/dev/null || true)"
-      if [[ -n "$pm_path" ]]; then
-        item "$pm shim: $pm_path"
-      else
-        warn "corepackMode=enable but $pm not resolvable (run 'corepack enable' manually)"
-      fi
-    done
-  fi
+fi
+if [[ "$corepack_mode" == "enable" ]] && command -v corepack >/dev/null 2>&1; then
+  for pm in pnpm yarn; do
+    pm_path="$(command -v "$pm" 2>/dev/null || true)"
+    if [[ -n "$pm_path" ]]; then
+      item "$pm shim: $pm_path"
+    else
+      warn "corepackMode=enable but $pm not resolvable (run 'corepack enable' manually)"
+    fi
+  done
 fi
 
 # ---- bounded external-command probe ----
@@ -1250,13 +1250,19 @@ section "software catalog (report-only)"
 # The lists are asked for here, before the $(...) installed_inventory reads
 # them in: the handlers that end a probe together with doctor are those of
 # this shell, and a Ctrl-C would leave one started in a subshell behind.
+# brew runs with TERM and HUP ignored, as every probe does with INT (bash
+# starts a process substitution that way): sent to doctor's whole process
+# group, either would otherwise end the probe first and leave a child of it
+# that lives on where probe_cleanup, which goes from parent to child, does not
+# find it (Codex review, PR #780).
 brew_deadline=60
 brew_asked=()
 brew_rcs=()
 brew_lists=()
+brew_run() { trap '' TERM HUP; brew "$@"; } # in the probe's own subshell
 brew_ask() {
   local probe_deadline="$brew_deadline"
-  bounded_probe brew "$@"
+  bounded_probe brew_run "$@"
   brew_asked+=("brew $*")
   brew_rcs+=("$probe_rc")
   brew_lists+=("$probe_lines")

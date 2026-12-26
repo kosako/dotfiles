@@ -2855,7 +2855,9 @@ report_catalog_drift() {
     item "brew: not found (brew sources skipped)"
   fi
   if [[ "$have_npm" -eq 1 ]]; then
+    # Only one absolute path is an answer (#767).
     npm_root="$(npm_quiet root -g 2>/dev/null)" || npm_root=""
+    [[ "$npm_root" == /* && "$npm_root" != *$'\n'* ]] || npm_root=""
     item "npm: $(command -v npm) (global root: $(display_safe "${npm_root:-unknown}"))"
   else
     item "npm: not found (npm_global sources skipped)"
@@ -2971,7 +2973,7 @@ report_catalog_drift() {
   done <<< "$rows"
 
   # Undeclared (sprawl): installed top-level items absent from the catalog.
-  if [[ "$have_brew" -eq 1 ]] && ! grep -Eq '^(brew_formula|brew_leaves)$' <<< "$inventory_failures"; then
+  if [[ "$have_brew" -eq 1 ]] && ! grep -Fxq brew_leaves <<< "$inventory_failures"; then
     while IFS= read -r f; do
       [[ -z "$f" ]] && continue
       grep -Fxq -- "$f" <<< "$decl_brew_formula" || {

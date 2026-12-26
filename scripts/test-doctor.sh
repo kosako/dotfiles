@@ -9780,11 +9780,15 @@ else
     "[info] - corepack on PATH but not runnable: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it" \
     ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
   set_capability_all "$cp_root" corepackMode enable
-  doctor_expect "corepackMode=enable + Node 26 with a corepack shim that does not run -> warn with the install hint" \
+  printf '#!/bin/sh\nexit 1\n' > "$cp_bin/pnpm"
+  chmod +x "$cp_bin/pnpm"
+  doctor_expect "corepackMode=enable + Node 26 with a corepack shim that does not run -> warn with the install hint, and the pnpm / yarn shims still looked for" \
     cp_doctor "$cp_root/scripts" -- \
     "[warn] corepackMode=enable but corepack on PATH is not runnable (shim without a runtime?); install it for the active Node with 'npm i -g corepack', then run 'corepack enable' manually" \
+    "[info] - pnpm shim: $cp_bin/pnpm" \
+    "[warn] corepackMode=enable but yarn not resolvable (run 'corepack enable' manually)" \
     ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
-  rm -f "$cp_bin/corepack"
+  rm -f "$cp_bin/corepack" "$cp_bin/pnpm"
   cp_node not-a-version
   doctor_expect "corepackMode=report + unreadable node version without corepack -> warn" \
     cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not found" ! "corepack not on PATH"
@@ -9792,7 +9796,7 @@ else
   doctor_expect "corepackMode=enable + Node 26 without corepack -> warn with the install hint" \
     cp_doctor "$cp_root/scripts" -- \
     "[warn] corepackMode=enable but corepack not found: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \
-    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on" "not resolvable"
 fi
 rm -rf "$cp_bin" "$cp_sysbin"
 
@@ -9849,32 +9853,44 @@ else
 fi
 # A doctor that ends while brew is still answering takes it along: the TERM
 # comes from the brew itself, as in HI-d3, and the line after its wait is
-# written only by one that was left to finish.
-cat > "$sc_bin/brew" <<SH
+# written only by one that was left to finish. The child brew waits for takes
+# no TERM and no HUP. Sent to doctor's whole process group (a job of its own
+# here), neither must end brew before doctor does: the child would be left
+# behind, in no tree doctor can still find (Codex review, PR #780).
+sed 's/^brew_deadline=3$/brew_deadline=60/' "$sc_root/scripts/doctor.sh" > "$sc_bin/doctor.tmp"
+cat "$sc_bin/doctor.tmp" > "$sc_root/scripts/doctor.sh"
+for sc_case in "TERM doctor 143" "TERM group 143" "HUP group 129"; do
+  read -r sc_signal sc_to sc_want <<< "$sc_case"
+  sc_kill=0
+  [[ "$sc_to" == group ]] || sc_kill="\"\$(cat $(shell_single_quote "$sc_bin/doctor.pid"))\""
+  cat > "$sc_bin/brew" <<SH
 #!/bin/sh
-sleep 20 &
+sh -c 'trap "" TERM HUP; exec sleep 20' &
 echo "\$\$ \$!" > $(shell_single_quote "$sc_bin/brew.pid")
-kill -TERM "\$(cat $(shell_single_quote "$sc_bin/doctor.pid"))"
+sleep 1
+kill -$sc_signal $sc_kill
 wait
 echo finished > $(shell_single_quote "$sc_bin/brew.finished")
 SH
-sed 's/^brew_deadline=3$/brew_deadline=60/' "$sc_root/scripts/doctor.sh" > "$sc_bin/doctor.tmp"
-cat "$sc_bin/doctor.tmp" > "$sc_root/scripts/doctor.sh"
-rm -f "$sc_bin/brew.pid"
-if HOME="$fixture_home" PATH="$sc_bin:$PATH" \
-  sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$sc_bin/doctor.pid" "$sc_root/scripts/doctor.sh" personal \
-  > "$sc_bin/interrupt.out" 2>&1; then sc_rc=0; else sc_rc=$?; fi
-sc_pid=""
-sc_child=""
-read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
-if [[ "$sc_rc" == 143 && -n "$sc_child" && ! -e "$sc_bin/brew.finished" ]] \
-  && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
-  ok "test passed: a doctor interrupted while brew answers dies by the signal and takes brew and its child along"
-else
-  tail -5 "$sc_bin/interrupt.out" >&2
-  fail "test failed: a doctor interrupted while brew answers did not die by the signal (rc=$sc_rc), or waited for brew or left it behind"
-  status=1
-fi
+  rm -f "$sc_bin/brew.pid" "$sc_bin/brew.finished"
+  if (
+    set -m
+    HOME="$fixture_home" PATH="$sc_bin:$PATH" \
+      sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$sc_bin/doctor.pid" "$sc_root/scripts/doctor.sh" personal &
+    wait "$!"
+  ) > "$sc_bin/interrupt.out" 2>&1; then sc_rc=0; else sc_rc=$?; fi
+  sc_pid=""
+  sc_child=""
+  read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
+  if [[ "$sc_rc" == "$sc_want" && -n "$sc_child" && ! -e "$sc_bin/brew.finished" ]] \
+    && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
+    ok "test passed: a $sc_signal to the $sc_to while brew answers ends doctor by the signal, with brew and its child"
+  else
+    tail -5 "$sc_bin/interrupt.out" >&2
+    fail "test failed: a $sc_signal to the $sc_to while brew answers did not end doctor by the signal (rc=$sc_rc), or doctor waited for brew or left it or its child behind"
+    status=1
+  fi
+done
 # Each kind of call is there: one that is not made proves nothing (Codex
 # review on PR #776).
 sc_calls="$(LC_ALL=C sort -u "$sc_bin/npm.calls" 2>/dev/null || true)"

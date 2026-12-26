@@ -67,9 +67,10 @@ if [ "${INVENTORY_TEST_STATE:-present}" = fail ]; then
 fi
 case "${INVENTORY_TEST_STATE:-present}:$manager:$*" in
   partial:brew:list\ --formula*) exit 1 ;;
+  partial:brew:leaves) printf 'fixture-formula\nfixture-stray\n'; exit 0 ;;
 esac
 case "$manager:$*" in
-  npm:root*) printf '%s/npm-root\n' "$INVENTORY_TEST_ROOT"; exit 0 ;;
+  npm:root*) printf '%b\n' "${INVENTORY_TEST_NPM_ROOT-$INVENTORY_TEST_ROOT/npm-root}"; exit 0 ;;
   npm:ls*)
     case "${INVENTORY_TEST_STATE:-present}" in
       malformed) printf 'invalid-json\n' ;;
@@ -356,11 +357,26 @@ INVENTORY_TEST_STATE=partial expect_ok "catalog drift with one failed probe" bas
   'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
 if ! grep -Fq 'catalog inventory INCOMPLETE: brew_formula' <<< "$output" \
   || ! grep -Fq 'not installed: fixture-npm' <<< "$output" \
-  || grep -Eq 'not installed: fixture-formula|no catalog drift' <<< "$output"; then
+  || ! grep -Fq 'undeclared: fixture-stray (brew_formula leaf not in catalog)' <<< "$output" \
+  || grep -Eq 'not installed: fixture-formula|undeclared: fixture-formula|no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
   fail "a failed source must not suppress successful sources or become clean"
   exit 1
 fi
 ok "catalog drift continues inspecting successful sources after a probe failure"
+# npm root -g: one absolute path is the root, also with a blank in it. What
+# else a successful call prints is no path to show (Codex review, PR #780).
+for npm_root_case in '/x y/lib/node_modules:/x y/lib/node_modules' ':unknown' '  :unknown' 'npm says hello:unknown' \
+  'lib/node_modules:unknown' '/x/lib\nnpm says hello:unknown' 'npm says hello\n/x/lib:unknown'; do
+  INVENTORY_TEST_NPM_ROOT="${npm_root_case%%:*}" expect_ok "catalog drift with npm root -g printing '${npm_root_case%%:*}'" bash -c \
+    'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+  if ! grep -Fq "(global root: ${npm_root_case#*:})" <<< "$output"; then
+    printf '%s\n' "$output" >&2
+    fail "npm root -g printing '${npm_root_case%%:*}' must be shown as '${npm_root_case#*:}'"
+    exit 1
+  fi
+done
+ok "only one absolute path is shown as npm's global root"
 # #329: the inventories and declared sets live in variables, so a run creates
 # no temp file an interrupt (Ctrl-C while brew / npm answer) could leave
 # behind. A normal run used to clean its files up, so the fixture's mktemp
