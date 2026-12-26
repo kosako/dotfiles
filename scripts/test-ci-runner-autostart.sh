@@ -1104,14 +1104,16 @@ for w_case in "s serve" "c serve" "s watcher"; do
   : > "$w_state/serve-hold"
   PATH="$personal_root/seqbin:/usr/bin:/bin" /bin/bash "$w_harness" "$w_runner" "$w_state/seq-watcher" >/dev/null 2>&1 </dev/null &
   w_pid=$!
+  # Two processes write the two pids, in either order.
   w_until 60 test -s "$w_state/seq-slow" || true
+  w_until 60 test -s "$w_state/seq-watcher" || true
+  w_left=""
   if [[ "${w_case#* }" == serve ]]; then
     rm -f "$w_state/serve-hold"
     w_watch 30
   else
-    kill -TERM "$(cat "$w_state/seq-watcher")" 2>/dev/null || true
+    kill -TERM "$(cat "$w_state/seq-watcher" 2>/dev/null)" 2>/dev/null || w_left+=" the TERM did not reach the watcher"
   fi
-  w_left=""
   for w_name in seq-watcher seq-slow; do
     w_child="$(cat "$w_state/$w_name" 2>/dev/null || true)"
     if [[ ! "$w_child" =~ ^[0-9]+$ ]]; then
