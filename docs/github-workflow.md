@@ -49,7 +49,7 @@ CI は draft の PR では走らない(#783)。review の指摘を直すたび�
   (`gh pr ready --undo`)。
 - draft を外した後の CI が落ちたら、直した差分の review を取り直す。
 - draft の間は、job が走らずに `skipped` の check だけが残る。名前は workflow に書いた式のままで、必須の check とは一致しない。
-- 前の CI を取り消すのは、新しい commit を push したときだけ。手で取り消した run の check は、その commit に `cancelled` のまま残り、
+- 実行中の CI を取り消すのは、新しい commit を push したときだけ。手で取り消した run の check は、その commit に `cancelled` のまま残り、
   merge 前の検査が通らない。`gh run rerun <run の ID>` で同じ run をやり直す。
 
 推奨 branch 名(`<種別>/<Issue 番号>-<要約>`。種別は `feat` / `fix` / `docs` / `chore` / `refactor` など):

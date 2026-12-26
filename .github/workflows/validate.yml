@@ -17,18 +17,18 @@ permissions:
 
 # A newer push to a PR cancels the run still going for its older commit
 # (#648): this workflow only validates, and the old run would only hold a
-# runner the new one waits for. A push to main gets a group of its own run
-# (head_ref is empty there), so no merge commit's run is cancelled, nor
-# replaced while pending, which GitHub does to a pending run in the same
-# group by default. Only a new commit cancels: a PR put back to draft and
-# marked ready again, or reopened, is still at the same commit, and the
-# cancelled checks would stay on it next to the new ones, where
-# personal-merge-preflight counts them (#783). That run waits for the first.
-# A run that is run again gets a group of its own too: it brings no new
-# commit, and in the PR's group it would cancel a run or take the place of the
-# one that waits.
+# runner the new one waits for. The first runs of a PR share a group, pr-N.
+# Every other run has one of its own, run-ID: a push to main, so no merge
+# commit's run is cancelled, nor replaced while pending, which GitHub does to
+# a pending run in the same group by default; and a run that is run again
+# (#783), which brings no new commit, and would cancel a run of the PR or take
+# the place of the one that waits.
+# Only a new commit cancels: a PR put back to draft and marked ready again, or
+# reopened, is still at the same commit, and the cancelled checks would stay
+# on it next to the new ones, where personal-merge-preflight counts them
+# (#783). That run waits for the first.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.run_attempt == 1 && github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.run_attempt == 1 && github.event.pull_request && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 # Retries keep version pins and checksum verification, so different content is rejected.
