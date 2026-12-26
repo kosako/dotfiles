@@ -389,7 +389,7 @@ elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "missing, not a regular file, or without the owner-execute bit: $hook_gates_deploy_dir/$hook_gates_script"
       hook_gates_missing=1
     elif [[ "$hook_gates_armable" -ne 0 ]]; then
-      warn "its owner-execute bit could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?): $hook_gates_deploy_dir/$hook_gates_script"
+      warn "its owner-execute bit could not be read (a directory on the way that cannot be entered, or a GNU stat ahead of the system one on PATH?): $hook_gates_deploy_dir/$hook_gates_script"
       hook_gates_unknown=1
       if [[ ! -x "$hook_gates_deploy_dir/$hook_gates_script" || ! -r "$hook_gates_deploy_dir/$hook_gates_script" ]]; then
         warn "the current user cannot read and execute it either: $hook_gates_deploy_dir/$hook_gates_script"

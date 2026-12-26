@@ -987,7 +987,7 @@ sg_expect "directory" "[warn] SSH signer is not an executable file: $sg_bin/adir
 if [[ "$(id -u)" != "0" ]]; then
   sg_point "$sg_bin/locked/op-ssh-sign"
   chmod 000 "$sg_bin/locked"
-  sg_expect "directory not enterable" "[warn] whether the SSH signer $sg_bin/locked/op-ssh-sign exists is not checked (a directory on its path cannot be entered)"
+  sg_expect "directory not enterable" "[warn] whether the SSH signer $sg_bin/locked/op-ssh-sign exists cannot be told"
   chmod 755 "$sg_bin/locked"
 fi
 #     SG-f) no gpg.ssh.program -> not checked.
@@ -1326,7 +1326,7 @@ if doctor_part 2; then
 # / exit 0 and must tell apart: managed file in effect (ok), missing
 # (action naming mkdir + apply), redirected by core.excludesFile in the
 # global scope, in the SYSTEM scope only, or by XDG_CONFIG_HOME (git reads
-# another file; the value is a path and IS shown since it is not a secret),
+# another file; the value is not shown),
 # an explicitly EMPTY core.excludesFile (git reads no global excludes file:
 # not "unset"), an unreadable config (unknown, not ok), drifted (a managed
 # pattern line removed -> action), and the module-inactive profile (work).
@@ -1507,7 +1507,7 @@ if [[ "$(id -u)" != "0" ]]; then # root enters them anyway
   chmod 000 "$gi_home/.config/git" "$gi_home/.config/git-profile" "$gi_home/.config/git-hook-gates/hooks"
   doctor_expect "files in directories that cannot be entered are not called missing" gi_doctor personal -- \
     "[warn] global gitignore: whether the managed $gi_managed exists cannot be told" \
-    "[warn] whether the identity reset file $gi_home/.config/git-profile/identity-reset.gitconfig exists cannot be told; the identity lines below take it as present" \
+    "[warn] whether the identity reset file $gi_home/.config/git-profile/identity-reset.gitconfig exists cannot be told, so neither can whether the fail-closed boundary of #202 is in place" \
     "[warn] whether the identity file $gi_home/.config/git/work.gitconfig exists cannot be told" \
     "[warn] whether the identity file $gi_home/.config/git/client.gitconfig exists cannot be told" \
     "~[warn] shim that cannot be read, or cannot be told to be there, so whether it is still the managed one is unknown: " \
@@ -1533,7 +1533,7 @@ for gi_kind in directory device; do
   done
   doctor_expect "a $gi_kind where a file belongs is not called missing" gi_doctor personal GIT_CONFIG_NOSYSTEM=1 -- \
     "[warn] global gitignore: $gi_managed is not a regular file, so the managed patterns are not in it" \
-    "[warn] identity reset is not a regular file: $gi_reset — whether the fail-closed boundary of #202 is in place is not checked; the identity lines below take it as present" \
+    "[warn] identity reset is not a regular file: $gi_reset — whether the fail-closed boundary of #202 is in place is not checked" \
     "[warn] identity file is not a regular file: $gi_home/.config/git/work.gitconfig — which identity commits under $gi_home/src/work get is not checked" \
     "        \$ ls -ld $(shell_quote_safe "$gi_managed")   # move what is there out of the way first" \
     "        \$ ls -ld $(shell_quote_safe "$gi_reset")   # move what is there out of the way first" \
@@ -6464,6 +6464,30 @@ id_expect client bare-keys "[warn] identity file has a key without a value: @F@ 
 id_expect sandbox email-bare "[warn] identity file has a key without a value: @F@ (user.email) $id_bare_tail" "name set + bare email -> action names user.email only, no value shown"
 id_expect agent name-empty-email-unset "[warn] identity file is partial: @F@ has no user.name user.email (and the identity reset is missing: the unset user.email inherits the personal identity in a repo under @R@ whose remote matches the personal patterns — but the commit is still refused because user.name is explicitly empty; an explicitly empty key stays empty)" "reset absent -> empty name + unset email: email inherits, commit still refused"
 id_expect personal name-only "[warn] identity file is partial: @F@ has no user.email $id_partial_tail" "reset absent -> personal keeps the empty-ident wording (personal is the fallback itself)"
+# ID-q) A reset that is there but is no regular file (#767): a link to
+#     /dev/null reads as an empty file, so git keeps the personal identity,
+#     and a directory fails every commit. Which of the two is not looked at,
+#     so no line says "refused" or "inherits" as a fact. personal has no
+#     reset in front of it, and a file whose keys are all there needs none.
+id_reset_unknown="and whether the identity reset is in effect is not checked (see above)"
+ln -s /dev/null "$id_reset"
+id_plant work missing; id_plant client empty; id_plant sandbox complete
+id_plant agent name-empty-email-unset; id_plant personal name-only
+id_run "reset not a regular file"
+id_expect work missing "[warn] identity reset is not a regular file: $id_reset — whether the fail-closed boundary of #202 is in place is not checked" "reset is a device -> not checked"
+id_expect work missing "[warn] project root exists but identity file missing: @F@, $id_reset_unknown — without it, a repo under @R@ whose remote matches the personal patterns takes the personal identity instead of being refused" "reset is a device -> neither refused nor inherited"
+id_expect client empty "[warn] identity file is partial: @F@ has no user.name user.email, $id_reset_unknown — commits under @R@ get an empty ident with it, and may take the unset user.name user.email from the personal identity without it" "reset is a device -> both keys, neither outcome"
+id_expect agent name-empty-email-unset "[warn] identity file is partial: @F@ has no user.name user.email, $id_reset_unknown — commits under @R@ get an empty ident with it, and may take the unset user.email from the personal identity without it" "reset is a device -> only the unset key may be inherited"
+id_expect sandbox complete "[ok] identity file exists: @F@" "reset is a device -> a complete file is still ok"
+id_expect personal name-only "[warn] identity file is partial: @F@ has no user.email $id_partial_tail" "reset is a device -> personal keeps its wording"
+rm -f "$id_reset"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 000 "${id_reset%/*}"
+  id_run "reset cannot be told to be there"
+  chmod 755 "${id_reset%/*}"
+  id_expect work missing "[warn] whether the identity reset file $id_reset exists cannot be told, so neither can whether the fail-closed boundary of #202 is in place" "reset not told -> not known"
+  id_expect work missing "[warn] project root exists but identity file missing: @F@, $id_reset_unknown — without it, a repo under @R@ whose remote matches the personal patterns takes the personal identity instead of being refused" "reset not told -> neither refused nor inherited"
+fi
 # The steps on a fixture whose path contains a space: %q must make both the
 # expectation and the output agree.
 id_space_home="$fixture_home/id space home"
@@ -7147,7 +7171,7 @@ doctor_expect "wired with a list of the shims that fails + an incomplete deploy 
   env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$hg_nolist/scripts/doctor.sh" personal -- \
   "[warn] which shims belong in $hg_shims could not be read (.chezmoidata/modules.yaml), so none of them is checked" \
   "[warn] agent-tools deploy incomplete, or without the owner-execute bit, in $hg_deploy, and whether git commit reaches the gates now is not checked (see above): commits may run the gates, pass without them or be blocked" \
-  ! "shims present, executable" "$hg_wired_incomplete" "the wiring is also incomplete"
+  ! "shims present, executable" "no shim declared" "$hg_wired_incomplete" "the wiring is also incomplete"
 mkdir "$hg_nolist/home"
 doctor_expect "a profile without the gates and a list of the shims that fails -> not known whether wiring lingers" \
   env -i PATH="$PATH" HOME="$hg_nolist/home" GIT_CONFIG_NOSYSTEM=1 "$hg_nolist/scripts/doctor.sh" work -- \
@@ -7404,7 +7428,7 @@ PATH="$hg_fakestat:$PATH" hg_expect "not wired + a dispatcher without the owner-
 #        so commits are not blocked, and no fix-first action is named. With
 #        the dispatcher at 0100 as well, this user cannot run it and chezmoi
 #        may arm, so the fix still comes first (the last case).
-hg_unknown="[warn] whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of: personal-git-hook-dispatcher in $hg_deploy could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)"
+hg_unknown="[warn] whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of: personal-git-hook-dispatcher in $hg_deploy could not be read (a directory on the way that cannot be entered, or a GNU stat ahead of the system one on PATH?)"
 printf 'fail\n' > "$hg_fakestat/answer"
 hg_setup 1 "${hg_all[@]}"
 PATH="$hg_fakestat:$PATH" hg_expect "wired + a stat that fails on the dispatcher -> arming not checked, not DISARMS" -- \

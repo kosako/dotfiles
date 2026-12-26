@@ -337,7 +337,7 @@ if command -v git >/dev/null 2>&1; then
         elif absence_confirmed "$git_sign_program"; then
           warn "SSH signer not found: $(display_safe "$git_sign_program") (gpg.ssh.program in $git_sign_file) — a commit or tag that asks for signing (commit.gpgsign=true, -S) fails until it is there; the managed file names the 1Password app's op-ssh-sign, which the software catalog does not install (docs/git-identity.md)"
         else
-          warn "whether the SSH signer $(display_safe "$git_sign_program") exists is not checked (a directory on its path cannot be entered)"
+          warn "whether the SSH signer $(display_safe "$git_sign_program") exists cannot be told"
         fi
       elif [[ -e "$git_sign_file" || -L "$git_sign_file" ]]; then
         warn "SSH signer not checked: $git_sign_file is not a readable regular file"
@@ -345,7 +345,7 @@ if command -v git >/dev/null 2>&1; then
         action "SSH signing mechanism not deployed yet: $git_sign_file missing (git-signing module), so a commit that asks for signing does not use the SSH signer" \
           "\$ chezmoi apply"
       else
-        warn "whether $git_sign_file exists is not checked (a directory on its path cannot be entered), so the SSH signer is not checked"
+        warn "whether $git_sign_file exists cannot be told, so the SSH signer is not checked"
       fi
     else
       warn "enableGitSigning=true but the git-signing module is inactive for this profile (signing mechanism not managed)"
@@ -695,7 +695,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       warn "shim that cannot be read, or cannot be told to be there, so whether it is still the managed one is unknown:$hook_gates_unreadable in $hook_gates_dir/hooks"
       hook_gates_all_shims_ok=0
     fi
-    if [[ "${#hook_gates_stages[@]}" -eq 0 ]]; then
+    if [[ "${#hook_gates_stages[@]}" -eq 0 && "$hook_gates_unlisted" -eq 0 ]]; then
       warn "no shim declared for the git-hook-gates module in modules.yaml; the hooks are not wired"
     elif [[ "$hook_gates_all_shims_ok" -eq 1 ]]; then
       ok "shims present, executable and managed (each execs the dispatcher): all $hook_gates_present declared stages in $hook_gates_dir/hooks"
@@ -747,7 +747,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     hook_gates_stays_off="do this before any chezmoi apply: until then an apply leaves the gates off"
     [[ -z "$hook_gates_unarmable" ]] || hook_gates_deploy_listed=1
     if [[ -z "$hook_gates_unarmable" && -n "$hook_gates_armunknown" ]]; then
-      # The mode could not be read (stat failed or printed none): whether
+      # The mode could not be read (git_hook_gate_script_armable): whether
       # apply arms or keeps the gates is unknown, never "DISARMS" or "will
       # NOT arm" (Codex review on PR #731). Whether commits are blocked now
       # only needs -r and -x, so that is still said.
@@ -757,7 +757,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       elif [[ -n "$hook_gates_unrunnable" ]]; then
         hook_gates_unknown_tail="; this user cannot read and execute:$hook_gates_unrunnable either"
       fi
-      warn "whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of:$hook_gates_armunknown in $hook_gates_deploy_dir could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?)$hook_gates_unknown_tail"
+      warn "whether chezmoi apply arms or keeps the commit gates is not checked: the owner-execute bit of:$hook_gates_armunknown in $hook_gates_deploy_dir could not be read (a directory on the way that cannot be entered, or a GNU stat ahead of the system one on PATH?)$hook_gates_unknown_tail"
     elif [[ -z "$hook_gates_unarmable" && -z "$hook_gates_unrunnable" ]]; then
       ok "agent-tools deploy complete: dispatcher + all three gates executable in $hook_gates_deploy_dir (bodies owned by agent-tools sync)"
     elif [[ "$hook_gates_reached" == unknown && -z "$hook_gates_unarmable" ]]; then
@@ -842,15 +842,20 @@ section "Git identity contexts"
 # repos without any error. Presence-only check; the remedy is the same apply
 # the Quickstart names (the parent directory target is required).
 identity_reset_file="$HOME/.config/git-profile/identity-reset.gitconfig"
+# Whether it is there: 1, 0, or 2 when that cannot be told or it is no regular
+# file. git reads a link to /dev/null as an empty file, which resets nothing,
+# and fails on a directory: 2 says neither "refused" nor "inherits" (#767).
 identity_reset_present=1
 if module_active_for_profile "$profile" git-profile; then
   identity_reset_state="$(path_state "$identity_reset_file")"
   if [[ "$identity_reset_state" == file ]]; then
     ok "identity reset file present: $identity_reset_file (non-personal contexts fail closed without a context file)"
   elif [[ "$identity_reset_state" == unknown ]]; then
-    warn "whether the identity reset file $identity_reset_file exists cannot be told; the identity lines below take it as present"
+    identity_reset_present=2
+    warn "whether the identity reset file $identity_reset_file exists cannot be told, so neither can whether the fail-closed boundary of #202 is in place"
   elif [[ "$identity_reset_state" == directory || "$identity_reset_state" == other ]]; then
-    action "identity reset is not a regular file: $identity_reset_file — whether the fail-closed boundary of #202 is in place is not checked; the identity lines below take it as present" \
+    identity_reset_present=2
+    action "identity reset is not a regular file: $identity_reset_file — whether the fail-closed boundary of #202 is in place is not checked" \
       "\$ ls -ld $(shell_quote_safe "$identity_reset_file")   # move what is there out of the way first" \
       "$(chezmoi_apply_step "$identity_reset_file")"
   else
@@ -937,6 +942,9 @@ for context in personal work client sandbox agent; do
       elif [[ "$identity_reset_present" -eq 1 || "$context" == "personal" || -z "$identity_unset" ]]; then
         action "identity file is partial: $identity_file has no $identity_missing — commits under $project_root get an empty ident (a missing name is refused; a missing email is accepted as <> and shows as no-identity in the prompt)" \
           "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md); until then a missing email is refused at commit time only where the git hook gates' git-identity gate is armed (#239)"
+      elif [[ "$identity_reset_present" -eq 2 ]]; then
+        action "identity file is partial: $identity_file has no $identity_missing, and whether the identity reset is in effect is not checked (see above) — commits under $project_root get an empty ident with it, and may take the unset $identity_unset from the personal identity without it" \
+          "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md) and fix the identity reset (see above)"
       else
         # Inheritance and the commit outcome are separate facts: an unset
         # key inherits, but an explicitly empty NAME still refuses the commit
@@ -965,6 +973,9 @@ for context in personal work client sandbox agent; do
     if [[ "$identity_reset_present" -eq 1 || "$context" == "personal" ]]; then
       action "project root exists but identity file missing: $identity_file" \
         "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) — commits under $project_root are refused until then, except in a repo whose own config sets both"
+    elif [[ "$identity_reset_present" -eq 2 ]]; then
+      action "project root exists but identity file missing: $identity_file, and whether the identity reset is in effect is not checked (see above) — without it, a repo under $project_root whose remote matches the personal patterns takes the personal identity instead of being refused" \
+        "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) and fix the identity reset (see above)"
     else
       action "project root exists but identity file missing: $identity_file (and the identity reset is missing too: a repo under $project_root whose remote matches the personal patterns inherits the personal identity instead of being refused; other repos are still refused)" \
         "create $identity_file with the [user] name/email for the $context context (local-only, never managed; docs/git-identity.md) and apply the identity reset (see above)"

@@ -3389,11 +3389,12 @@ git_path_setting_is() {
 # fails the render on a file it may not execute), so the observers check -x
 # on their own and warn when an armed deploy could not run. Returns 0 when
 # it is such a file, 1 when it is not (missing, not a regular file, or no
-# owner-execute bit), and 2 when the mode could not be read: PATH's directory
-# cannot be entered (#767), or stat failed or printed no octal mode (a GNU
-# stat ahead of the system one on macOS takes -f for --file-system). chezmoi reads the mode itself, so 2 says nothing
-# about the render: the caller must report it as unknown, never as "does
-# not arm" (Codex review on PR #731).
+# owner-execute bit), and 2 when the mode could not be read: whether PATH
+# exists cannot be told (#767), or stat failed or printed no octal mode (a
+# GNU stat ahead of the system one on macOS takes -f for --file-system).
+# chezmoi reads the mode itself, so 2 says nothing about the render: the
+# caller must report it as unknown, never as "does not arm" (Codex review on
+# PR #731).
 git_hook_gate_script_armable() {
   local mode
   if target_unknown "$1"; then return 2; fi

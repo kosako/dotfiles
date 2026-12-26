@@ -176,12 +176,15 @@ fatal: no email was given and auto-detection is disabled
 - `scripts/doctor.sh` は report-only で以下を確認する。
   - `user.useConfigOnly=true` / `transfer.credentialsInUrl=die`
   - identity reset file(`~/.config/git-profile/identity-reset.gitconfig`)の presence(#241。欠損なら
-    反映する action を出す)
+    反映する action を出す)。有無が分からないときと、通常の file でないときは、効いているかを未確認とする。
+    `/dev/null` への link なら personal の identity が残り、directory なら commit がすべて失敗する。どちらになるかは
+    見分けないので、context の行でも、拒否されるとも継承するとも書かない(#767)
   - 各 context の identity file が存在するか、意図的に未設定か。存在する file は `user.name` /
     `user.email` の**有無だけ**(値は出さない)を見て、どちらか(または両方)が欠ける partial と、
     `=` 無しの値なし key を action として出す(#202 / #241。git が parse できない file はその旨を warn)。
   - global の設定の照会は repo の外(`/`)から行うので、doctor をどの repo の中で実行しても、`gitdir` の条件の
-    includeIf が指す identity file は読まない(#767。[local-overrides](local-overrides.md) の「共通原則」)。
+    includeIf が指す identity file は読まない(#767。[local-overrides](local-overrides.md) の「共通原則」)。identity file の
+    中身の検査(`git config --file`)と remote の検査は、git の環境変数の影響を受けることがある(#787 で直す)。
 - `scripts/preflight.sh` は apply 前に既存の home Git config(`~/.gitconfig`、`~/.config/git/config`)と
   global identity の設定有無を検知する。値そのものは表示しない。同じ `~/.config/git/` 配下の
   global gitignore(`git-ignore` module、#248)の置換 warn もここに出る([git-ignore](git-ignore.md))。
