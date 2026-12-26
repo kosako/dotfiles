@@ -1179,22 +1179,36 @@ deployed_executable() {
 
 # hook_registration_state FILE BODY... — whether FILE, a Claude Code
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
-# BODYs, each the end of a body's path (#766). It does not read shell. A text
-# of path characters, blanks and quotes, with at most ` 2>/dev/null` at the
-# end, is plain: a command there runs what it names. Any other can put a name
-# together as it runs (personal-*, $A$B), so a name not found in it says
-# nothing. Status messages, matchers and types run nothing and are left out.
-#   registered  a command hook without "args" whose command is a BODY's
-#               absolute path, bare or in single quotes, with at most
-#               ` 2>/dev/null` after it
+# BODYs, each the end of a body's path (#766). It does not read shell, and it
+# says that none is left only of a file it knows in full. Known are, under
+# "hooks", events of groups with no field but matcher and hooks, of command
+# hooks with no field but type, command, timeout, async and statusMessage, all
+# with a plain command: path characters, blanks and quoted strings of them,
+# with at most one of the two redirects the templates write (` 2>/dev/null`,
+# ` >/dev/null 2>&1`) at the end. The shell runs what such a command names.
+# Any other text or field (args, env) can put a name together as it runs
+# (personal-*, $A$B, a quote inside quotes as in ruby -e 'exec "a" "b"'), so a
+# name not found there says nothing. The status message, matcher and type of a
+# known hook run nothing and are left out.
+#   registered  a known hook whose command is a BODY's absolute path, bare or
+#               in single quotes (a quote in it as '\''), with at most `exec `
+#               before it and one of the two redirects after it
 #   mentioned   anything else under "hooks", whatever its shape, holds the
 #               file name of a BODY: it may run it, or not. Quotes,
 #               backslashes and line continuations are taken off for the
 #               search, and case does not count, as in the file system. In a
-#               plain text a longer name (-local, .bak) is another file
-#   unread      none holds one, but a text is not plain: not judged
-#   none        every text there is plain, and none holds one. What a program
-#               under another name does (a wrapper, a link) is not seen
+#               plain text a longer name (my-…, …-local, ….bak, …~) and a
+#               directory of the name (…/x) are another file, unless the name
+#               starts an option (env -Sname runs name). A
+#               file name without a `-` is a common word (Bridge One's touch,
+#               #779): it counts when the BODY's first directory is named
+#               too, in any text there and in any order (env -P DIR touch)
+#   unread      none holds one, but not all there is known: not judged
+#   none        all there is known, and none holds one. What a program under
+#               another name does (a wrapper, a link) is not seen, nor what a
+#               hook gets from outside "hooks" (an env, a PATH, a working
+#               directory, another file), nor a name another language puts
+#               together without quotes
 #   no-json     the file is not one strict JSON object, and its text holds a
 #               BODY: it may register it
 #   no-jq       there is no jq that runs, so the file is not judged
@@ -1207,20 +1221,40 @@ hook_registration_state() {
     if state="$(jq -R -s -r "$strict_json_def"'
         strict_json
         | if type != "object" then error("no object") else . end
-        | def one_of(f): "(?:" + ($ARGS.positional | map(f | gsub("\\."; "\\.")) | join("|")) + ")";
+        | def pattern: gsub("\\."; "\\.");
           def bare: gsub("\\\\\\n|[\"\u0027\\\\]"; "");
-          one_of(.) as $body | one_of(split("/")[-1]) as $name
-        | [.hooks | walk(if type == "object" then del((.statusMessage, .matcher, .type) | strings) else . end)
-            | .. | strings
-            | {text: ., plain: test("\\A[A-Za-z0-9 \\t\"\u0027/._~-]*(?: 2>/dev/null)?\\z")}] as $texts
-        | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
-              | select(.type == "command" and (has("args") | not)) | .command | strings;
-              test("\\A/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + "(?: 2>/dev/null)?\\z")
-              or test("\\A\u0027/(?:[^\u0027]*/)?" + $body + "\u0027(?: 2>/dev/null)?\\z"))
+          def names($name; $next): .plain as $plain | .text | (., bare)
+            | if $plain
+              then test("(?:(?<![A-Za-z0-9._~-])|(?<![A-Za-z0-9._~/-])-[A-Za-z0-9._~-]*)" + $name + "(?![A-Za-z0-9._~" + $next + "-])"; "i")
+              else test($name; "i") end;
+          ("(?:" + ($ARGS.positional | map(pattern) | join("|")) + ")") as $body
+          | "(?: 2>/dev/null| >/dev/null 2>&1)?\\z" as $quiet
+          | "[A-Za-z0-9 \\t/._~-]" as $char
+        | def fields($known): type == "object" and keys - $known == [];
+          def may($key; $kind): (has($key) | not) or (.[$key] | type == $kind);
+          def unknown: {text: ""}, (.. | strings, (objects | keys[]) | {text: .});
+          def of_hook:
+            if fields(["async", "command", "statusMessage", "timeout", "type"])
+              and .type == "command" and (.command | type == "string")
+              and may("async"; "boolean") and may("timeout"; "number") and may("statusMessage"; "string")
+            then .command
+              | {text: ., known: true, plain: test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)}
+            else unknown end;
+          def of_group:
+            if fields(["hooks", "matcher"]) and may("matcher"; "string") and (.hooks | type == "array")
+            then .hooks[] | of_hook else unknown end;
+          def of_event:
+            if (.key | test("\\A[A-Za-z]+\\z")) and (.value | type == "array")
+            then .value[] | of_group else unknown end;
+          [if has("hooks") then .hooks | if type == "object" then to_entries[] | of_event else unknown end else empty end] as $texts
+        | if any($texts[] | select(.known) | .text;
+              test("\\A(?:exec )?/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + $quiet)
+              or test("\\A(?:exec )?\u0027/(?:(?:[^\u0027]|\u0027\\\\\u0027\u0027)*/)?" + $body + "\u0027" + $quiet))
           then "registered"
-          elif any($texts[];
-              if .plain then .text | (., bare) | test($name + "(?![A-Za-z0-9._-])"; "i")
-              else .text | bare | test($name; "i") end)
+          elif any($ARGS.positional[] | split("/") | map(pattern);
+              . as $path
+              | any($texts[]; names($path[-1]; "/"))
+                and (($path[-1] | contains("-")) or any($texts[]; names($path[0]; ""))))
           then "mentioned"
           elif any($texts[]; .plain | not) then "unread"
           else "none"
@@ -1241,6 +1275,51 @@ hook_registration_state() {
     fi
   fi
   printf 'unreadable\n'
+}
+
+# permission_hooks_naming FILE LAUNCHER — how many PermissionRequest hooks of
+# FILE, a Claude Code settings.json, name LAUNCHER, an absolute path, in their
+# command (as it is, or in single quotes), and the form of a single one:
+#   0 none    no command names it
+#   1 exec    its entry is the one Bridge One's deploy prints and compares
+#             with: matcher "*" and this one command hook, timeout 600 and no
+#             other key, whose command is exec, the path and ` 2>/dev/null`.
+#             The path may be bare when it needs no quotes, and the redirect
+#             left out
+#   1 shell   the same without exec, as deploy printed it before #740
+#   1 other   anything else. It may not run at all (exec echo '<path>') or
+#             bring no decision back (async, asyncRewake, >/dev/null), and
+#             listing what must not be there misses the next one (Codex
+#             review, PR #782)
+#   N several two or more
+# Fails when FILE is not one strict JSON object, cannot be read, or jq does
+# not run: a lenient reader would turn a file Claude Code cannot load into "no
+# registration" or "registered" (Codex review, PR #513). jq's error names part
+# of the file, so stderr is dropped (2>/dev/null before the <, so a failing
+# open is silent too).
+permission_hooks_naming() {
+  local quoted
+  # As .chezmoitemplates/shell-word renders a path with a quote in it (sed:
+  # bash 3.2 keeps the quotes of a ${//} replacement). The path that needs
+  # none is told by the same characters as there.
+  quoted="'$(printf '%s' "$2" | sed "s/'/'\\\\''/g")'"
+  jq -R -s -r --arg l "$2" --arg q "$quoted" "$strict_json_def"'
+    strict_json
+    | if type == "object" then . else error("not one JSON object") end
+    | [.hooks | objects | .PermissionRequest | arrays | .[] | objects | . as $entry
+        | .hooks | arrays | .[] | objects
+        | select(.command | type == "string" and (contains($l) or contains($q))) | $entry]
+    | if length == 0 then "0 none"
+      elif length > 1 then "\(length) several"
+      else .[0] as $entry
+        | [$q, ($l | select(test("\\A[A-Za-z0-9_@%+=:,./-]+\\z"))) | ., . + " 2>/dev/null"] as $words
+        | def printed($start): any($words[];
+            {matcher: "*", hooks: [{type: "command", command: ($start + .), timeout: 600}]} == $entry);
+          if printed("exec ") then "1 exec"
+          elif printed("") then "1 shell"
+          else "1 other"
+          end
+      end' 2>/dev/null < "$1"
 }
 
 # The streamdeck-heal module's tool (#653): scripts/streamdeck-heal-build.sh

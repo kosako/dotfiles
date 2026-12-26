@@ -31,12 +31,14 @@ set -euo pipefail
 # (ON for personal, #497) -> personal-ja-reply-guard as a second Stop entry
 # (timeout 10, Claude only); enableBridgeOneHook (#508; ON for personal since
 # #510, and the cases take either committed value) ->
-# Bridge One's launcher as a second PermissionRequest entry (timeout 600, no
-# async, the only decision-capable PermissionRequest hook, Claude only);
+# Bridge One's launchers as the last entry of eight events (#779): one that
+# can decide on PermissionRequest (timeout 600, no async, the only decision-
+# capable PermissionRequest hook) and async ones that only tell, Claude only;
 # enableInstructionUpdateNoticeHook (#547; ON for personal, and the cases take
-# either committed value) -> personal-instruction-update-notice as the last
-# SessionStart entry and the only UserPromptSubmit entry (timeout 10, no
-# matcher, no async, Claude only); each capability adds exactly its own
+# either committed value) -> personal-instruction-update-notice on
+# SessionStart after herdr's and the record hook's entries, and on
+# UserPromptSubmit (timeout 10, no matcher, no async, Claude only);
+# each capability adds exactly its own
 # entries, and all seven false -> no hooks key at all.
 # It also fixes the telemetry env (#523): enableClaudeTelemetry with an
 # endpoint file under the destination -> exactly the telemetry variables,
@@ -1148,14 +1150,24 @@ expected_hooks="$(jq -n -S --arg gh "$expected_hook_cmd" --arg edit "$expected_e
     PermissionDenied: [record + {matcher: "*"}],
     PermissionRequest: [record + {matcher: "*"}]
   }')"
-expected_bridge_cmd="$(shell_single_quote "$HOME/.local/share/bridge-one/hook/current/bin/permission-request") 2>/dev/null"
-expected_bridge_entry="$(jq -n -S --arg cmd "$expected_bridge_cmd" '{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: 600}]}')"
+expected_bridge_bin="$HOME/.local/share/bridge-one/hook/current/bin"
+expected_bridge_cmd="exec $(shell_single_quote "$expected_bridge_bin/permission-request") 2>/dev/null"
+# with_bridge — the hooks object on stdin plus Bridge One's entries, each the
+# last of its event (#508, #740, #779).
+with_bridge() {
+  jq -S --arg ask "$expected_bridge_cmd" \
+    --arg touch "exec $(shell_single_quote "$expected_bridge_bin/touch") >/dev/null 2>&1" \
+    --arg ended "exec $(shell_single_quote "$expected_bridge_bin/tool-end") >/dev/null 2>&1" '
+    def async($cmd): {hooks: [{type: "command", command: $cmd, async: true, timeout: 10}]};
+    reduce ("SessionStart", "UserPromptSubmit", "PreToolUse", "CwdChanged", "InstructionsLoaded") as $e (.; .[$e] += [async($touch)])
+    | reduce ("PostToolUse", "PostToolUseFailure") as $e (.; .[$e] += [async($ended) + {matcher: "AskUserQuestion|Bash"}])
+    | .PermissionRequest += [{matcher: "*", hooks: [{type: "command", command: $ask, timeout: 600}]}]'
+}
 expected_notice_cmd="$(shell_word "$HOME/.claude/agent-tools/scripts/personal-instruction-update-notice")"
 expected_notice_entry="$(jq -n -S --arg cmd "$expected_notice_cmd" '{hooks: [{type: "command", command: $cmd, timeout: 10}]}')"
 committed_bridge="$(yq '.profiles.personal.capabilities.enableBridgeOneHook' "$DOTFILES_ROOT/.chezmoidata/profiles.yaml" 2>/dev/null)" || committed_bridge=""
 case "$committed_bridge" in
-  true) expected_committed_hooks="$(jq -S --argjson e "$expected_bridge_entry" '.PermissionRequest += [$e]' <<< "$expected_hooks")" ;;
-  false) expected_committed_hooks="$expected_hooks" ;;
+  true | false) ;;
   *)
     fail "test failed: the committed personal enableBridgeOneHook is neither true nor false ('$committed_bridge')"
     exit 1
@@ -1163,13 +1175,14 @@ case "$committed_bridge" in
 esac
 committed_notice="$(yq '.profiles.personal.capabilities.enableInstructionUpdateNoticeHook' "$DOTFILES_ROOT/.chezmoidata/profiles.yaml" 2>/dev/null)" || committed_notice=""
 case "$committed_notice" in
-  true) expected_committed_hooks="$(jq -S --argjson e "$expected_notice_entry" '.SessionStart += [$e] | .UserPromptSubmit = [$e]' <<< "$expected_committed_hooks")" ;;
-  false) ;;
+  true) expected_committed_hooks="$(jq -S --argjson e "$expected_notice_entry" '.SessionStart += [$e] | .UserPromptSubmit = [$e]' <<< "$expected_hooks")" ;;
+  false) expected_committed_hooks="$expected_hooks" ;;
   *)
     fail "test failed: the committed personal enableInstructionUpdateNoticeHook is neither true nor false ('$committed_notice')"
     exit 1
     ;;
 esac
+[[ "$committed_bridge" == false ]] || expected_committed_hooks="$(with_bridge <<< "$expected_committed_hooks")"
 render_flip hook-base enableBridgeOneHook=false enableInstructionUpdateNoticeHook=false
 hook_base_file="$flip_file"
 render_flip bridge-on enableBridgeOneHook=true enableInstructionUpdateNoticeHook=false
@@ -1377,24 +1390,40 @@ else
   status=1
 fi
 
-# 8g) enableBridgeOneHook (#508): set explicitly in both directions (8a renders
-#     hook_base with it off and bridge_on with it on; the committed render is
-#     one of the two). On, PermissionRequest gains Bridge One's launcher as the
-#     SECOND entry after the record hook: matcher "*", timeout 600, no "async"
-#     and no "onFailure" (it must be able to return a decision, and a failure
-#     must leave the prompt in the terminal); the command is the launcher path
-#     ALWAYS single-quoted plus " 2>/dev/null", the exact string Bridge One's
-#     tools/hook-deploy/deploy.mjs prints. The on render is the off render
-#     plus exactly that entry. With the record hook off it is the only
-#     PermissionRequest entry; alone (the other five off) PermissionRequest is
-#     the only event. Bridge One's design forbids a second decision-capable
-#     PermissionRequest hook, so in every render at most one PermissionRequest
-#     hook lacks "async": true, and that one is Bridge One's.
+# 8g) enableBridgeOneHook (#508, #740, #779): set explicitly in both
+#     directions (8a renders hook_base with it off and bridge_on with it on;
+#     the committed render is one of the two). On, the render is the off
+#     render plus exactly the entries of with_bridge (8a), each the last of its
+#     event: permission-request on PermissionRequest (matcher "*", timeout
+#     600, no "async" and no "onFailure": it must be able to return a
+#     decision, and a failure must leave the prompt in the terminal), touch on
+#     five events and tool-end on two (async, timeout 10). Each command is the
+#     exact string Bridge One's tools/hook-deploy/deploy.mjs prints: exec, the
+#     launcher path ALWAYS single-quoted, and the redirect. With the record
+#     hook off, with all the other hook capabilities off, and next to the record
+#     hook or the update notice alone, the same holds: the separator paths of
+#     every list, and an event of its own. Bridge One's
+#     design forbids a second decision-capable PermissionRequest hook, so in
+#     every render at most one PermissionRequest hook lacks "async": true, and
+#     that one is Bridge One's.
 render_flip bridge-record-off enableBridgeOneHook=true enableToolCallRecordHook=false enableInstructionUpdateNoticeHook=false
 bridge_record_off_file="$flip_file"
 render_flip bridge-only enableBridgeOneHook=true enableGitHubIsolatedReader=false enableQualityLoopHooks=false \
   enableHerdrIntegration=false enableToolCallRecordHook=false enableJaReplyGuardHook=false enableInstructionUpdateNoticeHook=false
 bridge_only_file="$flip_file"
+# Next to one other hook each: the separators between two entries of a list.
+bridge_pair_files=()
+for bridge_pair in enableToolCallRecordHook enableInstructionUpdateNoticeHook; do
+  for bridge_value in true false; do
+    bridge_caps=(enableBridgeOneHook="$bridge_value")
+    for bridge_cap in enableGitHubIsolatedReader enableQualityLoopHooks enableHerdrIntegration \
+      enableToolCallRecordHook enableJaReplyGuardHook enableInstructionUpdateNoticeHook; do
+      if [[ "$bridge_cap" == "$bridge_pair" ]]; then bridge_caps+=("$bridge_cap=true"); else bridge_caps+=("$bridge_cap=false"); fi
+    done
+    render_flip "bridge-$bridge_value-$bridge_pair" "${bridge_caps[@]}"
+    bridge_pair_files+=("$flip_file")
+  done
+done
 # json_or_empty FILTER FILE — jq -S FILTER of FILE when FILE is one strict JSON
 # object, else empty (a broken render must fail the compare, not the suite).
 json_or_empty() {
@@ -1403,36 +1432,29 @@ json_or_empty() {
   fi
 }
 base_norm="$(json_or_empty '.' "$hook_base_file")"
-if [[ -n "$base_norm" \
-  && "$(json_or_empty '.hooks.PermissionRequest | length' "$bridge_on_file")" == "2" \
-  && "$(json_or_empty '.hooks.PermissionRequest[1]' "$bridge_on_file")" == "$expected_bridge_entry" \
-  && "$(json_or_empty 'del(.hooks.PermissionRequest[1])' "$bridge_on_file")" == "$base_norm" ]]; then
-  ok "test passed: enableBridgeOneHook=true adds exactly Bridge One's launcher as the second PermissionRequest entry (quoted path + 2>/dev/null, timeout 600, no async / onFailure) and nothing else"
-else
-  fail "test failed: enableBridgeOneHook=true render is not the enableBridgeOneHook=false render plus the one Bridge One PermissionRequest entry"
-  diff <(printf '%s\n' "$expected_bridge_entry") <(json_or_empty '.hooks.PermissionRequest[1]' "$bridge_on_file") >&2 || true
-  status=1
-fi
-record_off_norm="$(json_or_empty '.' "$record_off_file")"
-if [[ -n "$record_off_norm" \
-  && "$(json_or_empty '.hooks.PermissionRequest' "$bridge_record_off_file")" == "$(jq -S -n --argjson e "$expected_bridge_entry" '[$e]')" \
-  && "$(json_or_empty 'del(.hooks.PermissionRequest)' "$bridge_record_off_file")" == "$record_off_norm" ]]; then
-  ok "test passed: with the record hook off, Bridge One's hook is the only PermissionRequest entry and the rest is the record-off render"
-else
-  fail "test failed: enableBridgeOneHook=true with the record hook off does not render PermissionRequest as the Bridge One entry alone"
-  status=1
-fi
-if [[ "$(json_or_empty '.hooks | keys' "$bridge_only_file" | tr -d ' \n')" == '["PermissionRequest"]' \
-  && "$(json_or_empty '.hooks.PermissionRequest' "$bridge_only_file")" == "$(jq -S -n --argjson e "$expected_bridge_entry" '[$e]')" \
-  && -n "$base_norm" \
-  && "$(json_or_empty 'del(.hooks)' "$bridge_only_file")" == "$(json_or_empty 'del(.hooks)' "$hook_base_file")" ]]; then
-  ok "test passed: Bridge One's hook alone renders PermissionRequest as the only event (valid JSON, nothing else changes)"
-else
-  fail "test failed: enableBridgeOneHook as the only hook capability does not render PermissionRequest alone (or the JSON is broken)"
-  status=1
-fi
+# check_bridge_on LABEL FILE OFF_FILE — FILE must be OFF_FILE, the render of
+# the same capabilities with Bridge One off, plus Bridge One's entries.
+check_bridge_on() {
+  local label="$1" file="$2" off_file="$3" rest hooks
+  rest="$(json_or_empty 'del(.hooks)' "$off_file")"
+  hooks="$(json_or_empty '.hooks // {}' "$off_file")"
+  if [[ -n "$rest" && -n "$hooks" \
+    && "$(json_or_empty 'del(.hooks)' "$file")" == "$rest" \
+    && "$(json_or_empty '.hooks' "$file")" == "$(with_bridge <<< "$hooks")" ]]; then
+    ok "test passed: enableBridgeOneHook=true $label adds exactly Bridge One's entries, each the last of its event, and nothing else"
+  else
+    fail "test failed: enableBridgeOneHook=true $label is not the render with it off plus Bridge One's entries (diff on stderr: expected hooks, then rendered)"
+    diff <(with_bridge <<< "$hooks") <(json_or_empty '.hooks' "$file") >&2 || true
+    status=1
+  fi
+}
+check_bridge_on "next to the other hooks" "$bridge_on_file" "$hook_base_file"
+check_bridge_on "with the record hook off" "$bridge_record_off_file" "$record_off_file"
+check_bridge_on "as the only hook capability" "$bridge_only_file" "$both_off_file"
+check_bridge_on "next to the record hook alone" "${bridge_pair_files[0]}" "${bridge_pair_files[1]}"
+check_bridge_on "next to the update notice alone" "${bridge_pair_files[2]}" "${bridge_pair_files[3]}"
 bridge_decision_misses=""
-for bridge_file in "$off_file" "$hook_base_file" "$bridge_on_file" "$bridge_record_off_file" "$bridge_only_file"; do
+for bridge_file in "$off_file" "$hook_base_file" "$bridge_on_file" "$bridge_record_off_file" "$bridge_only_file" "${bridge_pair_files[@]}"; do
   if ! strict_json_object "$bridge_file" \
     || ! jq -e --arg cmd "$expected_bridge_cmd" \
       '[.hooks.PermissionRequest[]?.hooks[] | select(.async != true)] | length <= 1 and all(.command == $cmd)' \
@@ -1446,11 +1468,15 @@ else
   fail "test failed: a render carries a second decision-capable PermissionRequest hook or one that is not Bridge One's:$bridge_decision_misses"
   status=1
 fi
-# 8h) A home with a space, quotes, `&` and `$` (#329's case): the Bridge One
-#     command still comes back from a shell as ONE word, the launcher path
-#     (the ` 2>/dev/null` is a redirect, not an argument). Rendered with that
-#     HOME so chezmoi's homeDir carries it. The same render turns the notice
-#     (#547) on, whose command must come back as the one body path as well.
+# 8h) A home with a space, quotes, `&` and `$` (#329's case): each of Bridge
+#     One's commands still comes back from a shell as exec and ONE word, the
+#     launcher path (the redirects are no arguments). /bin/sh, which Claude
+#     Code runs them with, becomes the launcher (#740: a shell left between
+#     would hide from the hook that Claude Code is gone); what the async ones
+#     print is dropped, and so is the shell's error without a launcher.
+#     Rendered with that HOME so chezmoi's homeDir carries it. The same render
+#     turns the notice (#547) on, whose command must come back as the one body
+#     path as well.
 bridge_odd_src="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-claude-settings-bridge-odd.XXXXXX")"
 tmp_roots+=("$bridge_odd_src")
 make_flipped_source "$bridge_odd_src"
@@ -1462,18 +1488,39 @@ tmp_roots+=("$bridge_odd_root")
 bridge_odd_home="${bridge_odd_root//\/\//\/}/h\"o\\me & <x> 'q' \$v"
 mkdir -p "$bridge_odd_home"
 if HOME="$bridge_odd_home" render_personal_into "$bridge_odd_src/src" "$bridge_odd_root"; then
-  bridge_odd_cmd="$(json_or_empty '.hooks.PermissionRequest[1].hooks[0].command' "$bridge_odd_root/home/.claude/settings.json" | jq -r '.' 2>/dev/null)" || bridge_odd_cmd=""
-  bridge_odd_words="$(bash -c 'eval "set -- $1" && printf "%s\n" "$@"' _ "$bridge_odd_cmd" 2>/dev/null)" || bridge_odd_words="<shell error>"
-  if [[ -n "$bridge_odd_cmd" && "$bridge_odd_words" == "$bridge_odd_home/.local/share/bridge-one/hook/current/bin/permission-request" ]]; then
-    ok "test passed: with an unusual home the Bridge One command is one shell word, the launcher path"
+  bridge_odd_bin="$bridge_odd_home/.local/share/bridge-one/hook/current/bin"
+  mkdir -p "$bridge_odd_bin"
+  bridge_odd_misses=""
+  for bridge_odd_pair in PermissionRequest:permission-request SessionStart:touch UserPromptSubmit:touch PreToolUse:touch \
+    CwdChanged:touch InstructionsLoaded:touch PostToolUse:tool-end PostToolUseFailure:tool-end; do
+    bridge_odd_event="${bridge_odd_pair%:*}"
+    bridge_odd_name="${bridge_odd_pair#*:}"
+    bridge_odd_cmd="$(json_or_empty ".hooks.${bridge_odd_event}[-1].hooks[0].command" "$bridge_odd_root/home/.claude/settings.json" | jq -r '.' 2>/dev/null)" || bridge_odd_cmd=""
+    bridge_odd_words="$(bash -c 'eval "set -- $1" && printf "%s|" "$@"' _ "$bridge_odd_cmd" 2>/dev/null)" || bridge_odd_words="<shell error>"
+    [[ "$bridge_odd_words" == "exec|$bridge_odd_bin/$bridge_odd_name|" ]] || bridge_odd_misses+=" $bridge_odd_event:words"
+    rm -f "$bridge_odd_bin/$bridge_odd_name"
+    [[ -z "$(/bin/sh -c "$bridge_odd_cmd" 2>&1)" ]] || bridge_odd_misses+=" $bridge_odd_event:error-shown"
+    printf '#!/bin/sh\nprintf "%%s" "$$" > "${0%%/*}/pid"\necho out\necho err >&2\n' > "$bridge_odd_bin/$bridge_odd_name"
+    chmod +x "$bridge_odd_bin/$bridge_odd_name"
+    /bin/sh -c "$bridge_odd_cmd" > "$bridge_odd_bin/printed" 2>&1 &
+    bridge_odd_pid=$!
+    wait "$bridge_odd_pid" || true
+    [[ "$(cat "$bridge_odd_bin/pid" 2>/dev/null)" == "$bridge_odd_pid" ]] || bridge_odd_misses+=" $bridge_odd_event:shell-left"
+    bridge_odd_want=""
+    [[ "$bridge_odd_name" != permission-request ]] || bridge_odd_want=out
+    [[ "$(cat "$bridge_odd_bin/printed")" == "$bridge_odd_want" ]] || bridge_odd_misses+=" $bridge_odd_event:printed"
+    rm -f "$bridge_odd_bin/pid"
+  done
+  if [[ -z "$bridge_odd_misses" ]]; then
+    ok "test passed: with an unusual home each Bridge One command runs its launcher in place of the shell, and shows no more than it should"
   else
-    printf 'command: %s\nwords:\n%s\n' "$bridge_odd_cmd" "$bridge_odd_words" >&2
-    fail "test failed: with an unusual home the Bridge One command does not split into the one launcher path"
+    printf 'last command: %s\nits words: %s\n' "$bridge_odd_cmd" "$bridge_odd_words" >&2
+    fail "test failed: with an unusual home a Bridge One command does not run its launcher as it should:$bridge_odd_misses"
     status=1
   fi
   notice_odd_words=""
   for notice_event in SessionStart UserPromptSubmit; do
-    notice_odd_cmd="$(json_or_empty ".hooks.${notice_event}[-1].hooks[0].command" "$bridge_odd_root/home/.claude/settings.json" | jq -r '.' 2>/dev/null)" || notice_odd_cmd=""
+    notice_odd_cmd="$(json_or_empty ".hooks.${notice_event}[-2].hooks[0].command" "$bridge_odd_root/home/.claude/settings.json" | jq -r '.' 2>/dev/null)" || notice_odd_cmd=""
     notice_odd_words+="$(bash -c 'eval "set -- $1" && printf "%s|" "$@"' _ "$notice_odd_cmd" 2>/dev/null || printf '<shell error>')"
   done
   notice_odd_path="$bridge_odd_home/.claude/agent-tools/scripts/personal-instruction-update-notice"
@@ -1501,13 +1548,15 @@ fi
 #     main's template before #508, so the case also showed that the new
 #     capability left off does not change the output (#547 kept the file as
 #     it was, the same check for the notice). Intended template changes have
-#     re-rendered it since (#530 added the MCP login denies). With the Bridge
-#     hook ON, the render must equal that file with exactly the Bridge One
-#     entry's lines inserted after the record hook's PermissionRequest entry
-#     (built here as text, not by a JSON tool). With the notice ON the render
-#     must equal it with exactly the notice entry's lines appended to
-#     SessionStart and a UserPromptSubmit event holding the same entry right
-#     after SessionStart (also built as text). The committed render must
+#     re-rendered it since (#530 added the MCP login denies). With Bridge
+#     One's hooks ON, the render must equal that file with exactly the lines
+#     of its entries added at the end of their events, and those of the events
+#     only it uses in their places (golden_add_bridge: built as text, not by a
+#     JSON tool). With the notice ON the render must equal it with exactly the
+#     notice entry's lines appended to SessionStart and a UserPromptSubmit
+#     event holding the same entry right after SessionStart (golden_add_notice,
+#     as text too). With both on, Bridge One's come after the notice's. The
+#     committed render must
 #     equal the one of the four its profile selects (both on for personal
 #     since #510 / #547). To update the file after an INTENDED template
 #     change, render personal as this case does
@@ -1517,46 +1566,78 @@ fi
 #     in a copy of the source (make_flipped_source and
 #     flip_personal_capability), since the committed personal profile has
 #     both on. Only the off file is rendered: the on files come from the awk
-#     below (the Bridge entry insert and golden_add_notice), so a template
-#     change to the shape of the Bridge One or notice entry must change that
-#     awk too.
+#     in the two functions, so a template change to the shape of the Bridge One
+#     or notice entries must change that awk too.
 golden_home="$RENDER_TEST_HOME"
 golden_settings="$DOTFILES_ROOT/scripts/testdata/claude-settings.personal.json"
-golden_hint="if the template change is intended, render personal with HOME=$golden_home, enableBridgeOneHook=false and enableInstructionUpdateNoticeHook=false (set in a copy of the source) into a throwaway destination and copy its .claude/settings.json over scripts/testdata/claude-settings.personal.json; if the change alters the Bridge One or notice entry, also update the awk that builds the on files from that file (see 8i)"
+golden_hint="if the template change is intended, render personal with HOME=$golden_home, enableBridgeOneHook=false and enableInstructionUpdateNoticeHook=false (set in a copy of the source) into a throwaway destination and copy its .claude/settings.json over scripts/testdata/claude-settings.personal.json; if the change alters a Bridge One or notice entry, also update the awk that builds the on files from that file (see 8i)"
 golden_bridge_expected_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-claude-settings.XXXXXX")"
 tmp_roots+=("$golden_bridge_expected_root")
 golden_bridge_expected="$golden_bridge_expected_root/expected.json"
-# The expected file plus the Bridge entry: the record entry's closing "}" gets
-# a comma and the entry's lines follow it, before PermissionRequest's "]". The
-# command is written as chezmoi's toJson writes it: Go's JSON encoder escapes
-# ">" as \u003e (the decoded string is the same; 8g compares decoded values).
-# It reaches awk through the environment, which awk does not escape-process
-# (an -v value would turn the backslash into an escape sequence).
-golden_bridge_cmd="'$golden_home/.local/share/bridge-one/hook/current/bin/permission-request' 2\\u003e/dev/null"
-if ! BRIDGE_CMD="$golden_bridge_cmd" awk '
-  NR > 1 {
-    if (in_pr && $0 == "    ]") {
-      print prev ","
+# golden_add_bridge IN OUT — IN plus Bridge One's entries: in each event that
+# has one, the last entry's closing "}" gets a comma and the lines follow;
+# UserPromptSubmit, unless IN has it, comes after SessionStart, CwdChanged and
+# InstructionsLoaded after PermissionDenied. Fails (exit 1) when IN lacks an
+# event they belong in. The commands are written as chezmoi's toJson writes
+# them: Go's JSON encoder escapes ">" as \u003e and "&" as \u0026 (the decoded
+# string is the same; 8g compares decoded values). They reach awk through the
+# environment, which awk does not escape-process (an -v value would turn the
+# backslash into an escape sequence).
+golden_add_bridge() {
+  local bin="$golden_home/.local/share/bridge-one/hook/current/bin" has_prompt=0
+  if grep -Fxq '    "UserPromptSubmit": [' "$1"; then has_prompt=1; fi
+  ASK_CMD="exec '$bin/permission-request' 2\\u003e/dev/null" \
+    TOUCH_CMD="exec '$bin/touch' \\u003e/dev/null 2\\u003e\\u00261" \
+    END_CMD="exec '$bin/tool-end' \\u003e/dev/null 2\\u003e\\u00261" awk -v has_prompt="$has_prompt" '
+    function kind(ev) {
+      if (ev == "PermissionRequest") return "ASK_CMD"
+      if (ev == "PostToolUse" || ev == "PostToolUseFailure") return "END_CMD"
+      if (ev ~ /^(SessionStart|UserPromptSubmit|PreToolUse|CwdChanged|InstructionsLoaded)$/) return "TOUCH_CMD"
+      return ""
+    }
+    function entry(ev) {
       print "      {"
-      print "        \"matcher\": \"*\","
+      if (kind(ev) == "ASK_CMD") print "        \"matcher\": \"*\","
+      if (kind(ev) == "END_CMD") print "        \"matcher\": \"AskUserQuestion|Bash\","
       print "        \"hooks\": ["
       print "          {"
       print "            \"type\": \"command\","
-      print "            \"command\": \"" ENVIRON["BRIDGE_CMD"] "\","
-      print "            \"timeout\": 600"
+      print "            \"command\": \"" ENVIRON[kind(ev)] "\","
+      if (kind(ev) != "ASK_CMD") print "            \"async\": true,"
+      print "            \"timeout\": " (kind(ev) == "ASK_CMD" ? 600 : 10)
       print "          }"
       print "        ]"
       print "      }"
-      in_pr = 0
-      inserted = 1
-    } else {
-      print prev
     }
-  }
-  { if ($0 == "    \"PermissionRequest\": [") in_pr = 1; prev = $0 }
-  END { print prev; if (!inserted) exit 1 }
-' "$golden_settings" > "$golden_bridge_expected"; then
-  fail "test failed: could not build the expected enableBridgeOneHook=true file from scripts/testdata/claude-settings.personal.json (no PermissionRequest record entry to follow; $golden_hint)"
+    function event(ev) {
+      print "    \"" ev "\": ["
+      entry(ev)
+      print "    ],"
+    }
+    function flush() {
+      print prev
+      if (closed == "SessionStart" && !has_prompt) event("UserPromptSubmit")
+      if (closed == "PermissionDenied") { event("CwdChanged"); event("InstructionsLoaded"); placed++ }
+      closed = ""
+    }
+    {
+      if ($0 ~ /^    \],?$/ && kind(ev) != "") {
+        prev = prev ","
+        flush()
+        entry(ev)
+        placed++
+      } else if (NR > 1) {
+        flush()
+      }
+      if ($0 ~ /^    \],?$/) { closed = ev; ev = "" }
+      if ($0 ~ /^    "[A-Za-z]+": \[$/) { ev = $1; gsub(/[":]/, "", ev) }
+      prev = $0
+    }
+    END { flush(); if (placed != 6 + has_prompt) exit 1 }
+  ' "$1" > "$2"
+}
+if ! golden_add_bridge "$golden_settings" "$golden_bridge_expected"; then
+  fail "test failed: could not build the expected enableBridgeOneHook=true file from scripts/testdata/claude-settings.personal.json (an event Bridge One's entries belong in is not there; $golden_hint)"
   status=1
   : > "$golden_bridge_expected"
 fi
@@ -1623,7 +1704,7 @@ if ! golden_add_notice "$golden_settings" "$golden_notice_expected"; then
   status=1
   : > "$golden_notice_expected"
 fi
-if [[ ! -s "$golden_bridge_expected" ]] || ! golden_add_notice "$golden_bridge_expected" "$golden_both_expected"; then
+if [[ ! -s "$golden_notice_expected" ]] || ! golden_add_bridge "$golden_notice_expected" "$golden_both_expected"; then
   fail "test failed: could not build the expected file with both enableBridgeOneHook and enableInstructionUpdateNoticeHook on ($golden_hint)"
   status=1
   : > "$golden_both_expected"

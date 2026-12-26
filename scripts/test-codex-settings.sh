@@ -322,7 +322,7 @@ else
 fi
 
 # 2e) enableBridgeOneHook (#508) is Claude-only: Bridge One connects to
-#     Claude Code's PermissionRequest hook only, so the Codex render must not
+#     Claude Code's hooks, not to Codex's, so the Codex render must not
 #     carry it and must not change with it. It is set explicitly both ways
 #     (the committed value may be either; #510 turned it on for personal):
 #     hooks.json with it on and with it off is byte-identical to the
