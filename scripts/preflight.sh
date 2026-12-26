@@ -46,216 +46,135 @@ else
   warn "Xcode Command Line Tools: not configured"
 fi
 
-# report_existing FILE [EXISTS_NOTE [ABSENT_NOTE]] — whether there is a file,
-# or a link, that apply would replace; "absent" only when that is certain.
-report_existing() {
-  local state=link
-  [[ -L "$1" ]] || state="$(path_state "$1")"
-  case "$state" in
-    absent) ok "absent: $1${3:-}" ;;
-    unknown) warn "whether $1 exists cannot be told" ;;
-    *) warn "exists: $1${2:-}" ;;
-  esac
+# entry_state PATH — path_state (lib-policy.sh), but `link` for a symlink
+# itself: apply replaces one that leads nowhere too.
+entry_state() {
+  if [[ -L "$1" ]]; then printf 'link\n'; else path_state "$1"; fi
 }
 
-section "existing home files"
-report_existing "$HOME/.gitconfig"
-report_existing "$HOME/.npmrc"
-
-section "shell config (apply impact)"
-# When shell-extra is active for this profile, apply replaces ~/.zshenv,
-# ~/.zshrc and ~/.zprofile with managed versions. Surface that, and point
-# to the local-override files so machine-specific lines are not lost.
-if module_active_for_profile "$profile" "shell-extra"; then
-  shell_managed=1
+section "files apply replaces"
+# One loop over every path the profile's active modules declare
+# (.chezmoidata/modules.yaml): a file that is there and was not placed by this
+# repo is replaced by the first apply, which without --less-interactive asks
+# nothing. A module needs no code of its own here (#720 and #768 were modules
+# without it); replace_note holds what is worth knowing about one
+# file. Whether this repo placed a file is read from its managed-by header
+# only (a file that cannot be read counts as one's own): nothing of a file is
+# shown, and none is run. A path that cannot be told to be missing is said to
+# be so, and leaves no ok.
+#
+# replace_note PATH — what to do about PATH before apply, or nothing.
+replace_note() {
+  case "$1" in
+    .gitconfig) printf '%s' "per-context name and email go to ~/.config/git/<context>.gitconfig (see docs/git-identity.md)" ;;
+    .npmrc) printf '%s' "registry credentials and settings of your own do not stay (see docs/supply-chain-npm.md); open the file yourself rather than its diff, which shows them" ;;
+    # .zshenv has no ~/.zshenv.local: it must stay minimal.
+    .zshenv) printf '%s' ".zshenv has no ~/.zshenv.local: move interactive lines to ~/.zshrc.local; non-interactive needs must go into managed .zshenv (see docs/shell.md)" ;;
+    .zshrc | .zprofile) printf '%s' "move machine-specific lines to ~/$1.local first (see docs/shell.md)" ;;
+    .config/starship.toml) printf '%s' "starship has no local override: fold custom prompt config into the managed file (see docs/shell.md)" ;;
+    .ssh/config) printf '%s' "move machine-specific hosts to ~/.ssh/config.local first (see docs/ssh.md)" ;;
+    .config/git/ignore) printf '%s' "git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first (see docs/git-ignore.md)" ;;
+    .config/herdr/config.toml) printf '%s' "herdr reads one config file (no .local): fold host-only settings into the managed file (see docs/herdr-config.md)" ;;
+    .colima/_lima/_config/override.yaml) printf '%s' "Lima reads this one override for every Colima VM: fold other overrides into the managed file (see docs/otel-backend.md)" ;;
+    .colima/ci/colima.yaml) printf '%s' "Colima reads this one file for the profile ci (see docs/ci-runner-vm.md)" ;;
+    .config/agent-tools/usage-reader.json) printf '%s' "agent-tools reads this one file (no .local; see docs/agent-tools-usage-reader.md)" ;;
+    .claude/settings.json) printf '%s' "the model and the keys it does not manage stay, your own permissions, hooks and env do not (see docs/claude-settings.md)" ;;
+    .codex/rules/default.rules) printf '%s' "the approvals Codex saved there do not stay" ;;
+    .config/opencode/opencode.json) printf '%s' "settings of your own go to ~/.config/opencode/opencode.local.json (see docs/opencode-settings.md)" ;;
+    .config/mise/config.toml) printf '%s' "global tool versions of your own do not stay (see docs/runtime.md)" ;;
+  esac
+}
+# These carry no managed-by header (strict JSON, or a format its reader
+# checks), so the managed file and one's own look alike here.
+no_header_possible() {
+  case "$1" in
+    .claude/settings.json | .codex/hooks.json | .codex/rules/default.rules | .config/opencode/opencode.json \
+      | .config/agent-tools/usage-reader.json | .config/dotfiles/claude-launch-baseline) return 0 ;;
+  esac
+  return 1
+}
+replace_paths=0
+replace_placed=0
+replace_found=0
+replace_shims=0
+replace_shims_unknown=0
+replace_unknown=0
+replace_left=""
+replace_left_unknown=""
+replace_module=""
+module_active=0
+replace_list="$(managed_module_paths)" || replace_list=""
+while IFS=$'\t' read -r module managed_path; do
+  [[ -n "$managed_path" ]] || continue
+  if [[ "$module" != "$replace_module" ]]; then
+    replace_module="$module"
+    module_active=0
+    if module_active_for_profile "$profile" "$module"; then module_active=1; fi
+  fi
+  replace_paths=$((replace_paths + module_active))
+  target="$HOME/$managed_path"
+  target_state="$(entry_state "$target")"
+  [[ "$target_state" != absent ]] || continue
+  if [[ "$module_active" -eq 0 ]]; then
+    if [[ "$target_state" == unknown ]]; then
+      replace_left_unknown="$replace_left_unknown, $target"
+    else
+      replace_left="$replace_left, $target"
+    fi
+    continue
+  fi
+  if [[ "$target_state" == unknown ]]; then
+    replace_unknown=$((replace_unknown + 1))
+    if [[ "$module" == git-hook-gates ]]; then
+      replace_shims_unknown=$((replace_shims_unknown + 1))
+    else
+      warn "whether $target exists cannot be told — apply ($module) replaces a file there"
+    fi
+    continue
+  fi
+  if [[ "$target_state" == file ]] \
+    && grep -Fq "Managed by chezmoi from kosako/dotfiles" "$target" 2>/dev/null; then
+    replace_placed=$((replace_placed + 1))
+    continue
+  fi
+  replace_found=$((replace_found + 1))
+  if [[ "$module" == git-hook-gates ]]; then
+    # Two dozen shims with one answer: one line, below.
+    replace_shims=$((replace_shims + 1))
+    continue
+  fi
+  note="$(replace_note "$managed_path")"
+  # A diff of ~/.npmrc shows its credential lines (#767).
+  [[ "$managed_path" == .npmrc ]] || note="${note:+$note; }diff first"
+  if no_header_possible "$managed_path"; then
+    warn "exists: $target — this repo's file or your own (it cannot carry the managed-by header); apply ($module) replaces your own; $note"
+  else
+    warn "exists: $target — apply ($module) replaces it; $note"
+  fi
+done <<< "$replace_list"
+if [[ "$replace_shims" -gt 0 ]]; then
+  warn "exists: $replace_shims file(s) under $HOME/.config/git-hook-gates without the managed-by header — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)"
+fi
+if [[ "$replace_shims_unknown" -gt 0 ]]; then
+  warn "whether $replace_shims_unknown file(s) under $HOME/.config/git-hook-gates exist cannot be told — apply (git-hook-gates) replaces a file there (see docs/git-hook-gates.md)"
+fi
+replace_untold=""
+[[ "$replace_unknown" -eq 0 ]] || replace_untold=", not told: $replace_unknown"
+if [[ -z "$replace_list" ]]; then
+  warn "the list of the paths apply manages could not be read, so which files it replaces is not checked"
+elif [[ "$replace_found" -eq 0 && "$replace_unknown" -eq 0 ]]; then
+  ok "no file of your own at the $replace_paths paths apply manages for profile $profile ($replace_placed already placed by this repo)"
 else
-  shell_managed=0
+  item "paths apply manages for profile $profile: $replace_paths, of which already placed by this repo: $replace_placed$replace_untold"
 fi
-for file in "$HOME/.zshenv" "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.config/starship.toml"; do
-  base="$(basename "$file")"
-  if [[ ! -e "$file" ]]; then
-    ok "absent: $file"
-  elif [[ "$shell_managed" -eq 1 ]]; then
-    if [[ "$base" == ".zshenv" ]]; then
-      # .zshenv has no ~/.zshenv.local override (it must stay minimal), so do
-      # not tell users to move lines there — they would be lost. See docs/shell.md.
-      warn "exists: $file — apply (shell-extra) replaces it; back up and diff first. .zshenv has no ~/.zshenv.local: move interactive lines to ~/.zshrc.local; non-interactive needs must go into managed .zshenv (see docs/shell.md)"
-    elif [[ "$base" == "starship.toml" ]]; then
-      # starship has no local-override file; the managed config is the whole file.
-      warn "exists: $file — apply (shell-extra) replaces it; back up and diff first. starship has no local override: fold custom prompt config into the managed ~/.config/starship.toml (see docs/shell.md)"
-    else
-      warn "exists: $file — apply (shell-extra) replaces it; move machine-specific lines to ~/$base.local first (see docs/shell.md)"
-    fi
-  else
-    item "exists: $file — not managed for profile $profile (left as-is)"
-  fi
-done
-
-section "ssh config (apply impact)"
-# When ssh-1password is active, apply replaces ~/.ssh/config with the managed
-# version. Machine-specific hosts (and the 1Password agent for them) must move
-# to ~/.ssh/config.local first, or they are lost. The local file is reported by
-# existence only — never read (docs/local-overrides.md). See docs/ssh.md.
-if module_active_for_profile "$profile" "ssh-1password"; then
-  if [[ -e "$HOME/.ssh/config" ]]; then
-    warn "exists: $HOME/.ssh/config — apply (ssh-1password) replaces it; move machine-specific hosts to ~/.ssh/config.local first, then diff (see docs/ssh.md)"
-  else
-    ok "absent: $HOME/.ssh/config"
-  fi
-  if [[ -e "$HOME/.ssh/config.local" ]]; then
-    item "local override present: $HOME/.ssh/config.local (contents not read)"
-  fi
-elif [[ -e "$HOME/.ssh/config" ]]; then
-  item "exists: $HOME/.ssh/config — not managed for profile $profile (left as-is)"
-else
-  ok "absent: $HOME/.ssh/config"
+if [[ -n "$replace_left" ]]; then
+  item "not managed for profile $profile, left as they are: ${replace_left#, }"
 fi
-
-section "herdr config (apply impact)"
-# When herdr-config is active (#261), apply replaces ~/.config/herdr/config.toml
-# with the managed version. herdr reads exactly one config file — no include
-# or .local layer — so a host-only setting must be folded into the managed
-# file (or dropped) before apply. Existence only; the file is never read
-# here. See docs/herdr-config.md.
-herdr_config="$HOME/.config/herdr/config.toml"
-if module_active_for_profile "$profile" herdr-config; then
-  if [[ -e "$herdr_config" ]]; then
-    warn "exists: $herdr_config — apply (herdr-config) replaces it; herdr reads one config file (no .local), so diff first and fold host-only settings into the managed file (see docs/herdr-config.md)"
-  else
-    ok "absent: $herdr_config (apply creates the managed herdr config)"
-  fi
-elif [[ -e "$herdr_config" ]]; then
-  item "exists: $herdr_config — not managed for profile $profile (left as-is)"
+if [[ -n "$replace_left_unknown" ]]; then
+  warn "whether these exist cannot be told (not managed for profile $profile): ${replace_left_unknown#, }"
 fi
-
-section "Lima override (apply impact)"
-# When otel-backend is active (#658), apply places Lima's global override
-# ~/.colima/_lima/_config/override.yaml (the rule that keeps a VM's port 53
-# off the host). Lima reads one override file for every Colima VM, so an
-# existing one (other overrides of one's own) is replaced: diff first.
-# Existence only; the file is never read here. See docs/otel-backend.md.
-lima_override="$HOME/.colima/_lima/_config/override.yaml"
-if module_active_for_profile "$profile" otel-backend; then
-  if [[ -e "$lima_override" || -L "$lima_override" ]]; then
-    warn "exists: $lima_override — apply (otel-backend) replaces it; Lima reads this one override for every Colima VM, so diff first and fold other overrides into the managed file (see docs/otel-backend.md)"
-  else
-    ok "absent: $lima_override (apply creates the managed Lima override)"
-  fi
-elif [[ -e "$lima_override" || -L "$lima_override" ]]; then
-  item "exists: $lima_override — not managed for profile $profile (left as-is)"
-fi
-
-section "CI runner VM (apply impact)"
-# When ci-runner-vm is active (#656), apply replaces ~/.colima/ci/colima.yaml
-# (the Colima profile `ci`) with the managed version. Colima reads that one
-# file for the profile (no .local layer), and a profile created by hand may
-# hold other settings, so compare before apply. Existence only; the file is
-# never read here. See docs/ci-runner-vm.md.
-ci_vm_config="$HOME/.colima/ci/colima.yaml"
-if module_active_for_profile "$profile" ci-runner-vm; then
-  if [[ -e "$ci_vm_config" || -L "$ci_vm_config" ]]; then
-    warn "exists: $ci_vm_config — apply (ci-runner-vm) replaces it; Colima reads this one file for the profile ci (no .local), so diff first (see docs/ci-runner-vm.md)"
-  else
-    ok "absent: $ci_vm_config (apply creates the managed Colima profile ci)"
-  fi
-elif [[ -e "$ci_vm_config" || -L "$ci_vm_config" ]]; then
-  item "exists: $ci_vm_config — not managed for profile $profile (left as-is)"
-fi
-
-section "CI runner autostart (apply impact)"
-# When ci-runner-autostart is active (#656 part 2), apply places the launchd
-# user agent and its wrapper. launchd reads ~/Library/LaunchAgents at the
-# next login, so placing the plist installs the autostart; an existing file
-# at either path is replaced. Existence only; neither file is read here, and
-# nothing asks launchd. See docs/ci-runner-autostart.md.
-for ci_autostart_target in \
-  "$HOME/Library/LaunchAgents/local.dotfiles.ci-runner.plist" \
-  "$HOME/.config/dotfiles/ci-runner-autostart"; do
-  if module_active_for_profile "$profile" ci-runner-autostart; then
-    if [[ -e "$ci_autostart_target" || -L "$ci_autostart_target" ]]; then
-      warn "exists: $ci_autostart_target — apply (ci-runner-autostart) replaces it, so diff first (see docs/ci-runner-autostart.md)"
-    else
-      ok "absent: $ci_autostart_target (apply creates it; launchd starts the CI runner from the next login)"
-    fi
-  elif [[ -e "$ci_autostart_target" || -L "$ci_autostart_target" ]]; then
-    item "exists: $ci_autostart_target — not managed for profile $profile (left as-is)"
-  fi
-done
-
-section "private-backup auto (apply impact)"
-# When private-backup-auto is active (#671), apply places the launchd user
-# agent and its wrapper. launchd reads ~/Library/LaunchAgents at the next
-# login, so placing the plist installs the job; it backs up nothing until a
-# person writes the destination file. An existing file at either path is
-# replaced. Existence only; neither file is read here, and nothing asks
-# launchd. See docs/private-backup.md.
-for pba_target in \
-  "$HOME/Library/LaunchAgents/local.dotfiles.private-backup.plist" \
-  "$HOME/.config/dotfiles/private-backup-auto"; do
-  if module_active_for_profile "$profile" private-backup-auto; then
-    if [[ -e "$pba_target" || -L "$pba_target" ]]; then
-      warn "exists: $pba_target — apply (private-backup-auto) replaces it, so diff first (see docs/private-backup.md)"
-    else
-      ok "absent: $pba_target (apply creates it; launchd starts the job from the next login, and it backs up once the destination file is written)"
-    fi
-  elif [[ -e "$pba_target" || -L "$pba_target" ]]; then
-    item "exists: $pba_target — not managed for profile $profile (left as-is)"
-  fi
-done
-
-section "Stream Deck heal (apply impact)"
-# When streamdeck-heal is active (#653), apply places the launchd user agent
-# and its wrapper. launchd reads ~/Library/LaunchAgents at the next login, so
-# placing the plist installs the job; it re-enumerates nothing until a
-# person builds the tool. An existing file at either path is replaced.
-# Existence only; neither file is read here, and nothing asks launchd. See
-# docs/streamdeck.md.
-for streamdeck_heal_target in \
-  "$HOME/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist" \
-  "$HOME/.config/dotfiles/streamdeck-heal"; do
-  if module_active_for_profile "$profile" streamdeck-heal; then
-    if [[ -e "$streamdeck_heal_target" || -L "$streamdeck_heal_target" ]]; then
-      warn "exists: $streamdeck_heal_target — apply (streamdeck-heal) replaces it, so diff first (see docs/streamdeck.md)"
-    else
-      ok "absent: $streamdeck_heal_target (apply creates it; launchd starts the job from the next login, and it acts once a person builds the tool)"
-    fi
-  elif [[ -e "$streamdeck_heal_target" || -L "$streamdeck_heal_target" ]]; then
-    item "exists: $streamdeck_heal_target — not managed for profile $profile (left as-is)"
-  fi
-done
-
-section "dev-tunnel (apply impact)"
-# When dev-tunnel is active (#706), apply places the command
-# ~/.local/bin/dev-tunnel. An existing file there (a command of one's own of
-# the same name) is replaced. Existence only; the file is never read or run
-# here. The per-Mac settings file ~/.config/dotfiles/dev-tunnel.local is not
-# managed and is left alone. See docs/dev-tunnel.md.
-dev_tunnel_command="$HOME/.local/bin/dev-tunnel"
-if module_active_for_profile "$profile" dev-tunnel; then
-  if [[ -e "$dev_tunnel_command" || -L "$dev_tunnel_command" ]]; then
-    warn "exists: $dev_tunnel_command — apply (dev-tunnel) replaces it, so diff first (see docs/dev-tunnel.md)"
-  else
-    ok "absent: $dev_tunnel_command (apply creates the managed dev-tunnel command)"
-  fi
-elif [[ -e "$dev_tunnel_command" || -L "$dev_tunnel_command" ]]; then
-  item "exists: $dev_tunnel_command — not managed for profile $profile (left as-is)"
-fi
-
-section "agent-tools usage reader (apply impact)"
-# When agent-tools-usage-reader is active (#301), apply replaces
-# ~/.config/agent-tools/usage-reader.json with the managed version. agent-tools'
-# wrapper reads that one file (no .local layer), so a hand-placed reader
-# should be compared before apply. Existence only; the file is never read
-# here. See docs/agent-tools-usage-reader.md.
-usage_reader_config="$HOME/.config/agent-tools/usage-reader.json"
-if module_active_for_profile "$profile" agent-tools-usage-reader; then
-  if [[ -e "$usage_reader_config" || -L "$usage_reader_config" ]]; then
-    warn "exists: $usage_reader_config — apply (agent-tools-usage-reader) replaces it; agent-tools reads this one file (no .local), so diff first (see docs/agent-tools-usage-reader.md)"
-  else
-    ok "absent: $usage_reader_config (apply creates the managed usage reader config)"
-  fi
-elif [[ -e "$usage_reader_config" || -L "$usage_reader_config" ]]; then
-  item "exists: $usage_reader_config — not managed for profile $profile (left as-is)"
+if [[ -e "$HOME/.ssh/config.local" ]] && module_active_for_profile "$profile" ssh-1password; then
+  item "local override present: $HOME/.ssh/config.local (contents not read)"
 fi
 
 section "config directory permission"
@@ -285,7 +204,11 @@ else
 fi
 
 section "existing Git config"
-report_existing "$HOME/.config/git/config"
+case "$(entry_state "$HOME/.config/git/config")" in
+  absent) ok "absent: $HOME/.config/git/config" ;;
+  unknown) warn "whether $HOME/.config/git/config exists cannot be told" ;;
+  *) warn "exists: $HOME/.config/git/config" ;;
+esac
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
   case "$(path_state "$identity_file")" in
@@ -294,20 +217,13 @@ for context in personal work client sandbox agent; do
     *) item "identity file already present: $identity_file" ;;
   esac
 done
-# git-ignore apply impact (#248): with the module active, apply replaces
-# ~/.config/git/ignore — git's default global excludes file — with the
-# managed one. Git reads exactly ONE global excludes file, so there is no
-# .local companion: host-specific patterns must move to each repo's
-# .git/info/exclude before apply (or be diffed first). Existence only; the
-# file is never read here. A core.excludesFile set in the global OR system
-# scope makes git read a different file than the managed one (an explicitly
-# empty one makes it read none), so report the state (value not shown) —
-# the managed ~/.gitconfig does not pin it (docs/git-ignore.md).
+# With git-ignore active, apply places ~/.config/git/ignore, git's default
+# global excludes file. A core.excludesFile set in the global OR system scope
+# makes git read a different file than the managed one (an explicitly empty
+# one makes it read none), so report the state (value not shown): the managed
+# ~/.gitconfig does not pin it (docs/git-ignore.md).
 global_ignore="$HOME/.config/git/ignore"
 if module_active_for_profile "$profile" git-ignore; then
-  report_existing "$global_ignore" \
-    " — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)" \
-    " (apply creates the managed global gitignore)"
   if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_path_setting core.excludesFile)"
     case "$excludes_setting" in
@@ -326,12 +242,6 @@ if module_active_for_profile "$profile" git-ignore; then
         ;;
     esac
   fi
-else
-  case "$(path_state "$global_ignore")" in
-    absent) ;;
-    unknown) warn "whether $global_ignore exists cannot be told (not managed for profile $profile)" ;;
-    *) item "exists: $global_ignore — not managed for profile $profile (left as-is)" ;;
-  esac
 fi
 git_config_answer="$(git_config_state)"
 if [[ "$git_config_answer" == ok ]]; then

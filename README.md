@@ -120,8 +120,15 @@ chezmoi diff --source ~/dotfiles
 #    chezmoi は target の外の祖先 dir を作らないので、新しい home では ~/.config を先に作る
 #    (権限は後の全体 apply で managed の 0700 に揃う)
 mkdir -p ~/.config
-chezmoi apply --source ~/dotfiles ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig
+chezmoi apply --source ~/dotfiles --less-interactive ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig
+
+# 4. 残りを適用する。置き換わる自分の file は、先に preflight で見る
+./scripts/preflight.sh personal
+chezmoi apply --source ~/dotfiles --less-interactive
 ```
+
+`--less-interactive` を付けると、前からある file を 1 つずつ、置き換えてよいか聞く。付けないと、chezmoi がまだ書いたことの
+ない path では、手で書いた file も聞かずに置き換える。一度書いた file が手元で変わったときは、付けなくても聞く。
 
 前の Mac の暗号化バックアップがあるときは、下の identity file を手で書かずに復元できる。手順と、復元の後に要る `chezmoi apply` は [docs/private-backup.md](docs/private-backup.md) の「新マシン bootstrap 手順」にある。
 

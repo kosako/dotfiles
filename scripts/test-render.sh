@@ -412,8 +412,10 @@ section "Quickstart minimal Git apply deploys the identity reset (#241)"
 # and ~/.config is created beforehand because chezmoi does not create
 # ancestors outside the target set — and ~/.config as a TARGET would apply
 # its whole subtree, which is not minimal (probed on chezmoi 2.70.5).
+# --less-interactive asks about a file that is already there (#768); on the
+# fresh home here there is none, so it must not ask and the apply goes through.
 quickstart_mkdir='mkdir -p ~/.config'
-quickstart_cmd='chezmoi apply --source ~/dotfiles ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig'
+quickstart_cmd='chezmoi apply --source ~/dotfiles --less-interactive ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig'
 if grep -Fxq -- "$quickstart_mkdir" "$DOTFILES_ROOT/README.md" && grep -Fxq -- "$quickstart_cmd" "$DOTFILES_ROOT/README.md"; then
   ok "test passed: README Quickstart creates ~/.config and applies ~/.gitconfig together with the identity reset"
 else
@@ -423,7 +425,7 @@ fi
 make_root
 write_config personal
 mkdir -p "$root/home/.config"
-if output="$(throwaway_chezmoi apply "$root/home/.gitconfig" "$root/home/.config/git-profile" \
+if output="$(throwaway_chezmoi apply --less-interactive "$root/home/.gitconfig" "$root/home/.config/git-profile" \
     "$root/home/.config/git-profile/identity-reset.gitconfig" 2>&1)" \
   && [[ -f "$root/home/.gitconfig" && -f "$root/home/.config/git-profile/identity-reset.gitconfig" ]] \
   && [[ "$(find "$root/home" -type f | wc -l | tr -d ' ')" -eq 2 ]]; then

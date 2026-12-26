@@ -49,11 +49,8 @@ managed file `~/.config/herdr/config.toml`(source: `private_dot_config/herdr/con
 - module 列挙だけで gate する(capability は無い。git-ignore / opencode-settings と同型)。managed-by の
   見出しを持つので、profile 切替で非 active になった残置は doctor の managed-path orphan scan が拾う。
 
-## doctor / preflight
+## doctor
 
-- `preflight`(apply 前): module active で `~/.config/herdr/config.toml` が**既にある**と「apply が置換する。
-  `.local` は無いので host 固有の設定は managed file に入れる」の warn(中身は読まない)。非 active profile
-  では left-as-is の item。
 - `doctor`(apply 後、「herdr config」section): 次の 2 つを**独立に**見る。
   1. 読み先: doctor を実行した環境の `HERDR_CONFIG_PATH` / `XDG_CONFIG_HOME` が別の file を指す(空の値を
      含む)→ warn。同じ file かは、同じ綴り(`XDG_CONFIG_HOME` の末尾 `/` は落とす)か、両方あれば `-ef` で
@@ -72,4 +69,4 @@ managed file `~/.config/herdr/config.toml`(source: `private_dot_config/herdr/con
 byte 単位で不変)、1 行目の managed-by 見出し、TOML として parse でき設定値が pin どおり
 (`[ui.toast] delivery = "system"` を含む)、mode が file 0644 / directory 0755(既存 host の初回 apply で
 権限を変えない。mode は apply する process の umask に従うので、test は umask 022 に固定する。#332 F38)、隣の `session.json` と log が apply で変わらないこと。doctor の分岐は `test-doctor.sh`
-(`herdr config check` は PATH の先頭に置いた fake)、preflight の warn は `test-preflight.sh`。
+(`herdr config check` は PATH の先頭に置いた fake)。

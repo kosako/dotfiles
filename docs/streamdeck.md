@@ -240,7 +240,6 @@ Stream Deck MK.2(USB の vendor 4057、product 165)は、使っている途中�
   ので、そこに link があっても、その先を書き換えない。失敗したときは作った file を消す(#715)。
   module の無い profile に plist が残っていれば、`launchctl bootout` と `rm -i` の action を出す(#720)。apply は消さず、
   file を消すだけでは読み込み済みの job がその login の間は残るため。
-- preflight は、apply の前に plist と wrapper のどちらかがあれば、apply が置き換えることを warn する。中身は読まない(#720)。
 - 入れ方(個人の Mac): `chezmoi apply` で plist と wrapper を置き、`./scripts/streamdeck-heal-build.sh` で道具を組み立てる。
   launchd は次の login から読む。すぐ動かすなら `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist`。
   止めるなら `launchctl bootout gui/$(id -u)/local.dotfiles.streamdeck-heal`(この login の間だけ。道具を消せば次の login の後も

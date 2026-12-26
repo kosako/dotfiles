@@ -66,8 +66,7 @@ config.local は **github.com に接続したときしか読まれない**(他 h
 4. **apply**: `chezmoi apply ~/.ssh/config`(targeted)。
 5. **検証**: `ssh -G github.com` と `ssh -G <自分の host>` で `identityagent` 等が期待通り解決するか確認する。
 
-`preflight.sh` は ssh-1password が有効な profile で `~/.ssh/config` が存在するとき、置き換えと
-`config.local` への退避を warning で促す(report-only、中身は読まない)。
+`preflight.sh` は、apply の前にある `~/.ssh/config` を警告し、`config.local` への退避を案内する。
 
 ## バックアップ
 

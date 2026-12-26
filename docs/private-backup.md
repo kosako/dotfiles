@@ -283,7 +283,7 @@ secret ではないが repo にはコミットしない)。
 - 完全に外す: `launchctl bootout gui/$(id -u)/local.dotfiles.private-backup` の後、profile から module を外し、plist を消す。
 - 新しい machine に restore した後は、置き場の file を書き直す(backup の対象に入れていない)。
 
-### doctor・preflight
+### doctor
 
 - doctor の「private-backup auto」節: 2 つの file、置き場の file の有無と形、wrapper の記録(前回の run の結果、前回の完全な
   自動の backup からの日数、job が数えた archive の数)、`launchctl print` での job の状態。置き場の path は出さず、置き場にも
@@ -297,7 +297,6 @@ secret ではないが repo にはコミットしない)。
   返すので、1 で終わっていて記録にも失敗(失敗・不完全・不明)があるときは、記録の warn にまとめて、job の行は item にする。
 - 手で取る backup の節は、最後の backup の日時に経過日数を添える。古さは warn にしない(自動の job を使わない Mac では、
   いつも出る warn になるため)。
-- preflight: 2 つの file の置換の warn。
 
 ## 安全境界(スクリプトが守る規約)
 

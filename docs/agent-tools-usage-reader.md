@@ -51,10 +51,8 @@ managed file `~/.config/agent-tools/usage-reader.json`(source:
   扱い。doctor の非 active profile の表示が「在る」ことだけを中立に出す。`XDG_CONFIG_HOME` で読み先がずれて
   いれば、wrapper が読むのはその先だと示す)。
 
-## doctor / preflight
+## doctor
 
-- `preflight`(apply 前): module active で file が**既にある**と「apply が置換する。`.local` は無いので
-  diff してから」の warn(中身は読まない)。非 active profile では left-as-is の item。
 - `doctor`(apply 後、「agent-tools usage reader」section): 読み取り口は実行しない(tacho は実行時に cache を
   書くので、doctor の副作用なしを保つため)。契約の規則は写さず、wrapper の `--check`(agent-tools#400)に
   判定させる(#303)。
