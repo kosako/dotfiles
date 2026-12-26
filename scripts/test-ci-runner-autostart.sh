@@ -584,22 +584,29 @@ mv "$w_state/runner.aside" "$w_runner"
 # 6d2) No runner config -> nothing started, exit 0 and not a line in the log:
 #      the VM of a Mac that serves no repo stays down (#786), and launchd
 #      starts the wrapper every 60s there (#815). The same when the other two
-#      files are missing as well. A config that is no regular file is refused
-#      with a reason.
+#      files, or the config's directory, are missing as well. A config that is
+#      no regular file, or whose directory cannot be searched or is a file,
+#      is refused with a reason (Codex review, PR #824).
 w_config="$w_home/.config/agent-tools/ci-runner.json"
 mv "$w_config" "$w_state/config.aside"
-for w_label in alone "with the managed VM file and the runner gone too"; do
+for w_label in alone "with the managed VM file and the runner gone too" "with its directory gone too"; do
   w_healthy
-  if [[ "$w_label" != alone ]]; then
-    mv "$w_home/.colima/ci/colima.yaml" "$w_state/colima.yaml.aside"
-    mv "$w_runner" "$w_state/runner.aside"
-  fi
+  case "$w_label" in
+    *"the runner"*)
+      mv "$w_home/.colima/ci/colima.yaml" "$w_state/colima.yaml.aside"
+      mv "$w_runner" "$w_state/runner.aside"
+      ;;
+    *directory*) mv "${w_config%/*}" "$w_state/config-dir.aside" ;;
+  esac
   w_rc=0
   w_run || w_rc=$?
-  if [[ "$w_label" != alone ]]; then
-    mv "$w_state/colima.yaml.aside" "$w_home/.colima/ci/colima.yaml"
-    mv "$w_state/runner.aside" "$w_runner"
-  fi
+  case "$w_label" in
+    *"the runner"*)
+      mv "$w_state/colima.yaml.aside" "$w_home/.colima/ci/colima.yaml"
+      mv "$w_state/runner.aside" "$w_runner"
+      ;;
+    *directory*) mv "$w_state/config-dir.aside" "${w_config%/*}" ;;
+  esac
   if [[ "$w_rc" -eq 0 && ! -e "$w_state/runner-argv" && ! -s "$w_log" ]] && w_calls_are ""; then
     ok "test passed: wrapper without the runner's config, $w_label -> exit 0, nothing started, nothing logged"
   else
@@ -608,12 +615,25 @@ for w_label in alone "with the managed VM file and the runner gone too"; do
     status=1
   fi
 done
+w_unreachable="not starting: the runner's config $w_config is not a regular file this user can reach"
 for w_label in directory "dangling symlink"; do
   w_healthy
   if [[ "$w_label" == directory ]]; then mkdir "$w_config"; else ln -s "$w_state/nowhere" "$w_config"; fi
-  w_refuses "with a $w_label for the runner's config" "not starting: the runner's config $w_config is not a regular file"
+  w_refuses "with a $w_label for the runner's config" "$w_unreachable"
   if [[ "$w_label" == directory ]]; then rmdir "$w_config"; else rm -f "$w_config"; fi
 done
+w_healthy
+mv "${w_config%/*}" "$w_state/config-dir.aside"
+: > "${w_config%/*}"
+w_refuses "with a file where the config's directory belongs" "$w_unreachable"
+rm -f "${w_config%/*}"
+mv "$w_state/config-dir.aside" "${w_config%/*}"
+if [[ "$(id -u)" != 0 ]]; then # root searches it anyway
+  w_healthy
+  chmod 000 "${w_config%/*}"
+  w_refuses "with a config directory it cannot search" "$w_unreachable"
+  chmod 755 "${w_config%/*}"
+fi
 mv "$w_state/config.aside" "$w_config"
 # 6e) colima start fails -> no read, no serve.
 w_healthy

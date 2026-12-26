@@ -28,7 +28,7 @@ launchd が読んで起動する。**module を personal の profile に列挙�
 3. 起動に要る file を見る。runner の設定が無ければ、受け持つ repo の無い Mac なので、VM を起動せずに exit 0 で終わる(#786)。
    故障ではなく、launchd が 60 秒ごとに起こし直すので、log には書かない(#815)。`~/.colima/ci/colima.yaml` が無いときも起動しない。
    無いまま `colima start --profile ci` を走らせると、Colima の既定(`$HOME` を書き込み可で共有する)で VM ができてしまう。runner の
-   本体が無いとき、設定が regular file でないときも起動しない。電源を待つ間に file が消えることもあるので、起動の直前に見る。
+   本体が無いとき、設定が regular file でないか、その directory を辿れないときも起動しない。電源を待つ間に file が消えることもあるので、起動の直前に見る。
 4. `colima start --profile ci --save-config=false`。VM が動いていれば「already running」ですぐ戻る(実測)。
 5. VM の守りを読み戻す。doctor の「CI runner VM」の節と同じ 3 つの読み取りと、同じ期待で照合する。
    - `colima ssh --profile ci -- mount`: virtiofs・9p・sshfs の行が 1 つも無く、root の file system の行がある。

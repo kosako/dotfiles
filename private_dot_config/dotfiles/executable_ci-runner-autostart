@@ -305,8 +305,16 @@ fi
 # the runner's config this Mac serves no repo: nothing is wrong, so nothing is
 # logged, or a line would be added every 60s for as long as the Mac runs
 # (#815). It comes first, since the other files matter only to a Mac that
-# serves one. doctor says that the config is absent.
-if [[ ! -e "$runner_config" && ! -L "$runner_config" ]]; then
+# serves one. doctor says that the config is absent, and reads that the same
+# way: its directory can be entered and nothing has the name, or there is no
+# such directory. -e alone would also call a config absent whose directory
+# cannot be searched, or is a file (Codex review, PR #824); cd says why it
+# failed.
+if err="$( (LC_ALL=C; cd -P -- "${runner_config%/*}") 2>&1)"; then
+  if [[ ! -e "$runner_config" && ! -L "$runner_config" ]]; then
+    exit 0
+  fi
+elif [[ "$err" == *": No such file or directory" ]]; then
   exit 0
 fi
 if [[ ! -f "$config" ]]; then
@@ -318,7 +326,7 @@ if [[ ! -x "$runner" ]]; then
   exit 1
 fi
 if [[ ! -f "$runner_config" ]]; then
-  say "not starting: the runner's config $runner_config is not a regular file (a person writes it with the repos this Mac serves; agent-tools docs/ci-runner.md)"
+  say "not starting: the runner's config $runner_config is not a regular file this user can reach (a person writes it with the repos this Mac serves; agent-tools docs/ci-runner.md)"
   exit 1
 fi
 
