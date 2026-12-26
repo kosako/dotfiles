@@ -24,11 +24,12 @@ permissions:
 # marked ready again, or reopened, is still at the same commit, and the
 # cancelled checks would stay on it next to the new ones, where
 # personal-merge-preflight counts them (#783). That run waits for the first.
-# Nor does a rerun cancel: a run that a push started, run again, brings no new
-# commit.
+# A run that is run again gets a group of its own too: it brings no new
+# commit, and in the PR's group it would cancel a run or take the place of the
+# one that waits.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+  group: ${{ github.workflow }}-${{ github.run_attempt == 1 && github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 # Retries keep version pins and checksum verification, so different content is rejected.
 env:

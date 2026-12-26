@@ -407,11 +407,11 @@ trigger_is on \
 # A run cancelled at the commit that is merged leaves cancelled checks there,
 # and personal-merge-preflight wants every check of a required name to be a
 # success: only a push (synchronize), which brings another commit, cancels,
-# and not when its run is run again.
+# and a run that is run again stays out of the PR's group.
 # shellcheck disable=SC2016 # the literal expressions, not expansions
 trigger_is concurrency \
-  '{"group":"${{ github.workflow }}-${{ github.head_ref || github.run_id }}","cancel-in-progress":"${{ github.event.action == '"'synchronize'"' && github.run_attempt == 1 }}"}' \
-  "only a new commit cancels the run still going in a PR"
+  '{"group":"${{ github.workflow }}-${{ github.run_attempt == 1 && github.head_ref || github.run_id }}","cancel-in-progress":"${{ github.event.action == '"'synchronize'"' }}"}' \
+  "only a new commit cancels the run still going in a PR, and a rerun is on its own"
 
 # A bash32 step gated on one group (`if: matrix.group == '<group>'`) runs in
 # no group once that group is renamed, and the compares above only tell the
