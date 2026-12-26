@@ -633,7 +633,7 @@ launchd_loaded_definition() {
         | "/minimum runtime =" | "/base minimum runtime =" | "/exponential throttling grace limit =" | "/exit timeout =" \
         | "/runs =" | "/successive crashes =" | "/pid =" | "/immediate reason =" | "/forks =" | "/execs =" | "/initialized =" \
         | "/trampolined =" | "/started suspended =" | "/proxy started suspended =" | "/pended spawn =" | "/pended nondemand spawn =" \
-        | "/checked allocations =" | "/checked allocations reason =" | "/checked allocations flags =" \
+        | "/checked allocations =" | "/checked allocations reason =" | "/checked allocations flags =" | "/sanitizer flags =" \
         | "/last exit code =" | "/last exit reason =" | "/last terminating signal =" | "/last jetsam exit details =" \
         | "/spawn type =" | "/spawn role =" | "/jetsam priority =" | "/jetsamproperties category =" | "/jetsam thread limit =" \
         | "/jetsam memory limit (active) =" | "/jetsam memory limit (active, soft) =" | "/jetsam memory limit (inactive) =" \

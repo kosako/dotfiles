@@ -820,7 +820,7 @@ check_state "the calendar time, sorted" "PATH /bin|argument 0 /bin/sh|argument 1
 # changed SED... — the definition read from an answer with an interval and a
 # calendar time after sed changed it: "" for a form that is not known.
 changed() { job_print "exec x" /bin 30 12 | sed "$@" | launchd_loaded_definition gui/501/local.x; }
-known() { [[ -n "$(changed "$@")" ]] && echo read; }
+known() { if [[ -n "$(changed "$@")" ]]; then echo read; else echo "not read"; fi; }
 check_state "the answer the changes below are made to is read" read known -e ''
 tab=$'\t'
 check_state "an answer without arguments has no definition" "" changed "/^${tab}arguments/,/^${tab}}/d"
@@ -879,7 +879,7 @@ check_state "nor one after the answer" read known '$s/$/\'$'\n''/'
 # What launchctl adds for a job that crashed, or runs: none of it is a part
 # of the definition, and none stops it from being read.
 crashed="$(printf '\\\n\t%s' "job state = exited" "successive crashes = 2" "last terminating signal = Killed: 9" "last exit reason = (0)" "spawn role = (null) (0)" \
-  "last exit code = 1: Operation not permitted" "pid = 1" "immediate reason = speculative" "checked allocations = 0 (queried = 1)" "jetsam memory limit (inactive, soft) = (unlimited)")"
+  "last exit code = 1: Operation not permitted" "pid = 1" "immediate reason = speculative" "checked allocations = 0 (queried = 1)" "sanitizer flags = 0x0" "jetsam memory limit (inactive, soft) = (unlimited)")"
 check_state "the lines of a job that crashed or runs are known" read known "s/^${tab}state = running/&$crashed/"
 check_state "a PATH line in another form is not left out" "" changed 's/PATH => \/bin/PATH = \/bin/'
 for number in 's/run interval = 30/run interval = 030/' 's/"Minute" => 0/"Minute" => 00/' 's/"Hour" => 12/"Hour" => 08/'; do
