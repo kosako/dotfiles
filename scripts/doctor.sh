@@ -3791,22 +3791,25 @@ if command -v herdr >/dev/null 2>&1; then
   case "$probe_rc" in
     0)
       herdr_status="$probe_lines"
-      herdr_unchecked="herdr integration status names no state for it"
+      herdr_unchecked="herdr integration status names no state that doctor knows for it"
       ;;
     "") herdr_unchecked="herdr integration status gave no answer within ${probe_deadline}s" ;;
     *) herdr_unchecked="herdr integration status exited $probe_rc" ;;
   esac
 fi
 # herdr_integration_state AGENT
-# Print the state herdr reports for AGENT ("current", "outdated", "needs
-# repair", "not installed"), or nothing when herdr gave no usable line.
+# Print the state herdr reports for AGENT, or nothing when herdr gave no line
+# for it or one with another word: what that means for the user is not known,
+# so it is no reason to install again (#767).
 herdr_integration_state() {
   local line
   line="$(LC_ALL=C grep -E "^$1: " <<< "$herdr_status" 2>/dev/null | head -n 1 || true)"
   [[ -n "$line" ]] || return 0
   line="${line#"$1: "}"
-  display_safe "${line%% (*}"
-  printf '\n'
+  line="${line%% (*}"
+  case "$line" in
+    current | outdated | "needs repair" | "not installed") printf '%s\n' "$line" ;;
+  esac
 }
 # herdr_integration_home DIR
 # Set the per-home facts for .claude / .codex: agent, settings module, the
@@ -3917,6 +3920,8 @@ if command -v opencode >/dev/null 2>&1; then
   opencode_herdr_state="$(herdr_integration_state opencode)"
   if [[ -n "$opencode_herdr_state" ]]; then
     item "herdr's own view: opencode integration $opencode_herdr_state (~/.config/opencode/plugins/herdr-agent-state.js is placed by herdr integration install opencode and not managed by dotfiles; install it if you run OpenCode in herdr panes)"
+  elif [[ "$herdr_unchecked_as" == warn ]]; then
+    warn "herdr's own view: opencode integration not checked: $herdr_unchecked"
   fi
 fi
 

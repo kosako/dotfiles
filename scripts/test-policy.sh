@@ -2091,20 +2091,37 @@ run_drift "catalog drift: go toolchain binaries are not undeclared sprawl" \
   "no catalog drift"
 
 # With none of the managers there is nothing to compare, which is not the
-# same as no drift (#767).
+# same as no drift (#767). mas alone is the same: no entry of the catalog is
+# of it, and it has no check for undeclared apps. An entry of it is compared.
 setup_drift
 rm -f "$drift_fakebin/brew" "$drift_fakebin/npm" "$drift_fakebin/go"
-for drift_mode in "" count; do
-  drift_out="$(drift_report ${drift_mode:+"$drift_mode"} 2>&1)"
-  if grep -Fxq "[info] - catalog: nothing was compared: brew, npm, go and mas are all missing" <<< "$drift_out" \
-    && ! grep -Fq "no catalog drift" <<< "$drift_out" && ! grep -Fq "[warn]" <<< "$drift_out"; then
-    ok "test passed: catalog drift: without a manager nothing is compared, and that is not clean (${drift_mode:-each})"
-  else
-    printf '%s\n' "$drift_out" >&2
-    fail "test failed: catalog drift: without a manager the report must say that nothing was compared (${drift_mode:-each})"
-    exit 1
+drift_compared="[info] - catalog: nothing was compared: no package manager that its entries need is on PATH"
+for drift_managers in none mas; do
+  if [[ "$drift_managers" == mas ]]; then
+    printf '#!/bin/sh\necho "497799835  Xcode  (26.0)"\n' > "$drift_fakebin/mas"
+    chmod +x "$drift_fakebin/mas"
   fi
+  for drift_mode in "" count; do
+    drift_out="$(drift_report ${drift_mode:+"$drift_mode"} 2>&1)"
+    if grep -Fxq "$drift_compared" <<< "$drift_out" \
+      && ! grep -Fq "no catalog drift" <<< "$drift_out" && ! grep -Fq "[warn]" <<< "$drift_out"; then
+      ok "test passed: catalog drift: nothing compared is not clean (managers: $drift_managers, ${drift_mode:-each})"
+    else
+      printf '%s\n' "$drift_out" >&2
+      fail "test failed: catalog drift: the report must say that nothing was compared (managers: $drift_managers, ${drift_mode:-each})"
+      exit 1
+    fi
+  done
 done
+yq -i '.packages += [{"name": "xcode", "source": "mas", "pkg": "497799835"}]' "$fixture/.chezmoidata/packages.yaml"
+drift_out="$(drift_report 2>&1)"
+if grep -Fxq "[ok] installed: xcode (mas)" <<< "$drift_out" && grep -Fxq "[ok] no catalog drift" <<< "$drift_out"; then
+  ok "test passed: catalog drift: an entry of mas alone is a comparison"
+else
+  printf '%s\n' "$drift_out" >&2
+  fail "test failed: catalog drift: an entry of mas must count as compared"
+  exit 1
+fi
 
 # `count` (#767): the two kinds of gap are numbers in one line, not warns; a
 # source drift is still named, and no gap is still "no catalog drift".

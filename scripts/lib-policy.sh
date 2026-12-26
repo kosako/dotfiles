@@ -2969,7 +2969,9 @@ report_catalog_drift() {
     item "mas: not found (mas sources skipped)"
   fi
 
-  local drift_count=0 gap_absent=0 gap_undeclared=0
+  # compared: an inventory was read and held against the catalog. mas has no
+  # check for undeclared apps, so only an entry of its own counts there.
+  local drift_count=0 gap_absent=0 gap_undeclared=0 compared=0
   local name source pkg bin track_only canonical bincmd
   while IFS='|' read -r name source pkg bin track_only; do
     [[ -z "$name$source" ]] && continue
@@ -3054,11 +3056,14 @@ report_catalog_drift() {
       mas)
         if [[ "$have_mas" -eq 0 ]]; then
           item "skip $name: mas not available"
-        elif grep -Fxq -- "$canonical" <<< "$mas_ids"; then
-          ok "installed: $name (mas)"
         else
-          catalog_gap absent "not installed: $name (mas)"
-          drift_count=$((drift_count + 1))
+          compared=1
+          if grep -Fxq -- "$canonical" <<< "$mas_ids"; then
+            ok "installed: $name (mas)"
+          else
+            catalog_gap absent "not installed: $name (mas)"
+            drift_count=$((drift_count + 1))
+          fi
         fi
         ;;
       *)
@@ -3070,6 +3075,7 @@ report_catalog_drift() {
 
   # Undeclared (sprawl): installed top-level items absent from the catalog.
   if [[ "$have_brew" -eq 1 ]] && ! grep -Fxq brew_leaves <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r f; do
       [[ -z "$f" ]] && continue
       grep -Fxq -- "$f" <<< "$decl_brew_formula" || {
@@ -3079,6 +3085,7 @@ report_catalog_drift() {
     done <<< "$brew_leaves"
   fi
   if [[ "$have_brew" -eq 1 ]] && ! grep -Fxq brew_cask <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r c; do
       [[ -z "$c" ]] && continue
       grep -Fxq -- "$c" <<< "$decl_brew_cask" || {
@@ -3088,6 +3095,7 @@ report_catalog_drift() {
     done <<< "$brew_casks"
   fi
   if [[ "$have_npm" -eq 1 ]] && ! grep -Fxq npm_global <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r n; do
       [[ -z "$n" ]] && continue
       case "$n" in npm|corepack) continue ;; esac
@@ -3098,6 +3106,7 @@ report_catalog_drift() {
     done <<< "$npm_globals"
   fi
   if [[ "$have_go" -eq 1 ]] && ! grep -Fxq go_install <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r b; do
       [[ -z "$b" ]] && continue
       # `go` and `gofmt` are the Go distribution's own binaries, shipped in
@@ -3120,10 +3129,12 @@ report_catalog_drift() {
   if [[ "$gap_mode" == count && $((gap_absent + gap_undeclared)) -gt 0 ]]; then
     item "catalog: $gap_absent entries not installed, $gap_undeclared installed but not in the catalog; counts only, because this profile installs nothing from it (installPackages and installGuiApps are false)"
   fi
-  if [[ $((have_brew + have_npm + have_go + have_mas)) -eq 0 ]]; then
-    item "catalog: nothing was compared: brew, npm, go and mas are all missing"
-  elif [[ "$drift_count" -eq 0 && -z "$inventory_failures" ]]; then
-    ok "no catalog drift"
+  if [[ "$drift_count" -eq 0 && -z "$inventory_failures" ]]; then
+    if [[ "$compared" -eq 1 ]]; then
+      ok "no catalog drift"
+    else
+      item "catalog: nothing was compared: no package manager that its entries need is on PATH"
+    fi
   fi
 
   return 0

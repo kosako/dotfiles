@@ -5756,6 +5756,7 @@ hi_codex_ok="managed ~/.codex/hooks.json registers SessionStart -> herdr-agent-s
 hi_codex_note="(Codex: inert until a one-time /hooks trust; the installer also sets [features] hooks = true in codex-owned ~/.codex/config.toml, which dotfiles does not manage)"
 hi_unchecked="(version currency not checked: herdr integration status exited 1)"
 hi_no_answer="(version currency not checked: herdr integration status gave no answer within 5s)"
+hi_unknown="herdr integration status names no state that doctor knows for it"
 # hi_restore_steps_ok OUT: the Codex re-install action lists, right after
 # its install step, the diff and the apply of the managed ~/.codex/hooks.json
 # (the installer rewrites it, #672), each once; the Claude action does not.
@@ -5894,6 +5895,13 @@ else
   fail "test failed: doctor must stay exit 0 (herdr integration, status failing)"
   status=1
 fi
+#            One line that cannot be used leaves the other as it is.
+write_fake_herdr_status "sleeping (v9)" "current (v8)" ok
+doctor_expect "an unknown herdr state for one agent -> unchecked warn for it, the other stays current" \
+  env HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal -- \
+  "[warn] enableHerdrIntegration=true; $hi_claude_ok (version currency not checked: $hi_unknown)" \
+  "~[ok] enableHerdrIntegration=true; $hi_codex_ok and current per herdr integration status" \
+  ! "reports it" "sleeping"
 #     HI-d2) herdr hangs -> doctor must kill it at the deadline, finish, and
 #            report the same unchecked state (a stuck herdr must not stall
 #            the whole diagnosis). The fake's grandchild sleeps 60s; the run
@@ -6117,7 +6125,16 @@ doctor_expect "a failing herdr status with inactive settings modules -> unchecke
   env HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal -- \
   "[warn] herdr's own view: claude integration not checked: herdr integration status exited 1" \
   "[warn] herdr's own view: codex integration not checked: herdr integration status exited 1" \
+  "[warn] herdr's own view: opencode integration not checked: herdr integration status exited 1" \
   ! "integration current"
+#           A word that doctor does not know for one agent is unchecked too,
+#           and no reason to install again; the other agent's line stands.
+write_fake_herdr_status "sleeping (v9)" "current (v8)" ok
+doctor_expect "an unknown herdr state with inactive settings modules -> unchecked for that agent only" \
+  env HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal -- \
+  "[warn] herdr's own view: claude integration not checked: $hi_unknown" \
+  "~[info] - herdr's own view: codex integration current" \
+  ! "herdr integration for claude is" "herdr integration install claude" "sleeping"
 #     HI-e2b) the same run, for the isolated reader committed true: with
 #             codex-settings inactive the Codex side is dangling too (the
 #             Claude side is checked in QL-e2).

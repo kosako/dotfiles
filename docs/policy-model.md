@@ -297,7 +297,7 @@ session restore 用。Claude の lifecycle state は引き続き画面検出)。
   で起動するので実行ビットは見ず、読取可能な通常ファイルかで判定)+ `herdr integration
   status` の currency(current / outdated / needs repair。herdr は body header を読むだけで
   server 不要・書き込み無し。**5 秒の期限付きで実行し exit 0 のときだけ出力を採用** — herdr
-  が PATH に無ければ「currency 未確認」の `info`、失敗と hang は `warn` にし(#767)、doctor を止めない。
+  が PATH に無ければ「currency 未確認」の `info`、失敗、hang、知らない状態は `warn` にし(#767)、doctor を止めない。
   一時ファイルは使わず(mktemp 失敗で report-only 契約を破らない)、stdin は `/dev/null`
   (対話 prompt で待たない)、期限到達時は probe の process tree ごと回収し、doctor が
   INT / TERM で中断されても trap で回収する)を report-only で出す。この期限付き実行は
