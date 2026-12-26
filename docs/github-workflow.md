@@ -41,8 +41,8 @@ main
 
 ### draft と CI
 
-CI は draft の PR では走らない(#783)。macOS の runner は account 全体で同時に 5 個までで、この repo は 1 回に 6 個使う。review の
-指摘を直すたびに走らせると、途中の commit の CI が順番を埋めて、ほかの PR を待たせる。
+CI は draft の PR では走らない(#783)。review の指摘を直すたびに走らせると、途中の commit の CI が macOS の runner の順番を埋めて、
+ほかの PR を待たせるため。
 
 - draft の間は、手元で「最低限の validation」を回す。変えた部分に関係する test だけでもよい。
 - draft を外した後に push すると、その commit でも CI が走る。review をやり直すほど直すときは、先に draft に戻す
