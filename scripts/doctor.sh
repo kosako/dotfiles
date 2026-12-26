@@ -209,7 +209,7 @@ for hook_gates_script in "${hook_gates_scripts[@]}"; do
     || hook_gates_unrunnable+=" $hook_gates_script"
 done
 # When a chezmoi apply would arm (or may arm) the gates on scripts this user
-# cannot run, the fix comes first among the next actions: report_actions
+# cannot run, the fix comes before them among the next actions: report_actions
 # lists them in the order they are registered, and the sections below name a
 # whole chezmoi apply for other reasons (the signing file, the gh credential
 # helper, the hooksPath). An apply before the fix arms gates that block
@@ -711,10 +711,10 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ "$hook_gates_setting" == unset ]]; then
       if [[ "$hook_gates_fix_first" -eq 1 ]]; then
         # --actions-only drops the warns that say this apply would arm
-        # scripts this user cannot run; the fix is the first next action
-        # (registered before the Git section), and the step says so.
+        # scripts this user cannot run; the fix is a next action before this
+        # one (registered before the Git section), and the step says so.
         action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-          "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+          "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed before every apply; docs/git-hook-gates.md)"
       else
         action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
           "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
@@ -734,7 +734,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     fi
     # A script apply does not arm on: the next apply removes the wiring that
     # is there, or leaves the gates off, whatever it was run for. So the
-    # deploy comes first in the next actions, before every apply (#763).
+    # deploy comes before every apply in the next actions (#763).
     hook_gates_redeploy="deploy them again as this user (agent-tools' scripts/setup.sh --apply), or fix their owner and mode; not deployed, or without the owner-execute bit:$hook_gates_unarmable"
     # With only those fixed, an apply would arm the gates on the others.
     hook_gates_unrunnable_only=""
@@ -2012,47 +2012,31 @@ fi
 # pending-intake drift is expected operation (docs/claude-settings.md), so
 # drift is a warn, never an exit-code change.
 # report_apply_source — the directory a chezmoi apply writes from and what is
-# checked out there (#764): from another branch than main, an apply writes
-# work that is not merged. Uncommitted changes are not counted: to count them
-# git can start other programs (a filter, an fsmonitor), and what they change
-# in this home is in the drift. git runs under `env -i`, so an exported
-# GIT_DIR does not lead it to another repository, and it fetches nothing for
-# a commit that is missing here. The way back to main is ahead of every apply
-# in the next actions. Non-zero when the state lock left it unread.
+# checked out there (#764; the states are apply_source_state's): from another
+# branch than main, an apply writes work that is not merged, so the way back
+# is ahead of every apply in the next actions. Uncommitted changes are not
+# counted: to count them git can start other programs (a filter, an
+# fsmonitor), and what they change in this home is in the drift. Non-zero
+# when the state lock left it unread.
 report_apply_source() {
-  local dir dir_state="" dir_shown ref ref_rc=0 commit git_there
+  local dir dir_shown state commit branch
   if ! chezmoi_ask source-path; then
     [[ "$chezmoi_rc" != locked ]] || return 1
     warn "apply source not checked: chezmoi source-path failed"
     return 0
   fi
   dir="$chezmoi_out"
-  [[ -z "$dir" ]] || dir_state="$(path_state "$dir")"
-  if [[ "$dir_state" == absent ]]; then
-    item "chezmoi has no source directory for this home yet"
-    return 0
-  fi
   dir_shown="$(display_safe "$dir")"
-  git_there=(env -i PATH="$PATH" HOME="$HOME" GIT_NO_LAZY_FETCH=1 git -C "$dir")
-  # HEAD^{commit} is the commit itself: a ref can outlive the object it names.
-  if [[ "$dir_state" != directory || ! -r "$dir" || ! -x "$dir" ]] \
-    || [[ "$("${git_there[@]}" rev-parse --is-inside-work-tree 2>/dev/null)" != true ]] \
-    || ! commit="$("${git_there[@]}" rev-parse --short --verify 'HEAD^{commit}' 2>/dev/null)"; then
-    warn "apply source not checked: what is checked out${dir:+ in $dir_shown} could not be read (not a directory this user can read, not the work tree of a git repository, or no commit there)"
-    return 0
-  fi
-  # The whole name of the ref: the short one is heads/main beside a tag main.
-  # 1 is a HEAD that is on no branch, any other failure is no answer.
-  ref="$("${git_there[@]}" symbolic-ref -q HEAD 2>/dev/null)" || ref_rc=$?
-  if [[ "$ref_rc" -gt 1 ]]; then
-    warn "apply source not checked: git could not read which branch is checked out in $dir_shown"
-  elif [[ "$ref_rc" -eq 0 && "$ref" == refs/heads/main ]]; then
-    ok "chezmoi apply writes from $dir_shown (main at $commit)"
-  else
-    [[ "$ref_rc" -eq 0 ]] || ref="no branch"
-    action_first "chezmoi apply writes from $dir_shown ($(display_safe "${ref#refs/heads/}") at $commit), not from main — an apply writes what is checked out there, merged or not" \
-      "\$ env -i PATH=\"\$PATH\" HOME=\"\$HOME\" git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try what is there"
-  fi
+  read -r state commit branch <<< "$(apply_source_state "$dir")"
+  case "$state" in
+    main) ok "chezmoi apply writes from $dir_shown (main at $commit)" ;;
+    branch | detached)
+      action_first "chezmoi apply writes from $dir_shown ($(display_safe "${branch:-no branch}") at $commit), not from main — an apply writes what is checked out there, merged or not" \
+        "\$ env -i PATH=\"\$PATH\" HOME=\"\$HOME\" git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try what is there"
+      ;;
+    absent) item "chezmoi has no source directory for this home yet: $dir_shown is not there" ;;
+    *) warn "apply source not checked: what is checked out${dir:+ in $dir_shown} could not be read (not a directory this user can read, not the work tree of a git repository, no commit there, or a git that fails or does not know --no-lazy-fetch)" ;;
+  esac
 }
 
 section "managed drift (report-only)"

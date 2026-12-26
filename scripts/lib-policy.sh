@@ -3367,6 +3367,51 @@ path_state() {
   fi
 }
 
+# apply_source_state DIR — what is checked out in DIR, the directory a chezmoi
+# apply writes from (#764), in a line:
+#   main COMMIT          the branch main
+#   branch COMMIT NAME   another one
+#   detached COMMIT      a commit, on no branch
+#   absent               no DIR, for certain
+#   unread               anything else: not a directory this user can read, not
+#                        in the work tree of a repository, a branch without a
+#                        commit, a commit that is not here, a git that fails
+# git runs under `env -i`, so an exported GIT_DIR does not lead it to another
+# repository, and it fetches nothing for a commit that is missing here: a git
+# that does not know --no-lazy-fetch fails, where it would ignore the variable
+# of that name. The branch is asked by its whole name, since a short one, HEAD
+# included, can be a tag; the commit by its id, since a ref can outlive the
+# object it names.
+apply_source_state() {
+  local dir="$1" inside ref ref_rc=0 id commit git_there
+  if [[ -n "$dir" && "$(path_state "$dir")" == absent ]]; then
+    printf 'absent\n'
+    return 0
+  fi
+  git_there=(env -i PATH="$PATH" HOME="$HOME" git --no-lazy-fetch -C "$dir")
+  if ! [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || ! git_version_line >/dev/null \
+    || ! inside="$("${git_there[@]}" rev-parse --is-inside-work-tree 2>/dev/null)" || [[ "$inside" != true ]]; then
+    printf 'unread\n'
+    return 0
+  fi
+  # 1 is a HEAD on no branch; any other failure is no answer.
+  ref="$("${git_there[@]}" symbolic-ref -q HEAD 2>/dev/null)" || ref_rc=$?
+  case "$ref_rc" in
+    0) id="$("${git_there[@]}" show-ref --verify --hash "$ref" 2>/dev/null)" || id="" ;;
+    1) id="$("${git_there[@]}" rev-parse --verify HEAD 2>/dev/null)" || id="" ;;
+    *) id="" ;;
+  esac
+  if [[ -z "$id" ]] || ! commit="$("${git_there[@]}" rev-parse --short --verify "$id^{commit}" 2>/dev/null)"; then
+    printf 'unread\n'
+  elif [[ "$ref_rc" -eq 1 ]]; then
+    printf 'detached %s\n' "$commit"
+  elif [[ "$ref" == refs/heads/main ]]; then
+    printf 'main %s\n' "$commit"
+  else
+    printf 'branch %s %s\n' "$commit" "${ref#refs/heads/}"
+  fi
+}
+
 # npmrc_credentials FILE — whether FILE, an npmrc, names a credential now
 # (#767): `yes N` on N lines, `no` also when there is no such file, `unknown`
 # when it could not be told. By the name of the key alone, in a comment too;

@@ -104,17 +104,17 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
   (doctor / preflight が誘導する)。
 - **配備が消えた**場合 → 次の apply が配線を可視に解除(disarm)する。apply
   するまでの間は fail-closed で commit が止まる(doctor が最も強く warn)。
-  次の apply が gate を外す、または配線しない状態なら、doctor は agent-tools を配備し直す action を next actions の
-  先頭に出す(#763)。配備の前に apply すると、gate を通らない commit ができるため。同じ理由で、apply で消える
+  次の apply が gate を外す、または配線しない状態なら、doctor は agent-tools を配備し直す action を next actions の中で、
+  どの `chezmoi apply` よりも前に出す(#763)。配備の前に apply すると、gate を通らない commit ができるため。同じ理由で、apply で消える
   gate の file の乖離は 1 行にまとめ、`chezmoi apply` を案内しない。
 - `preflight` は apply **前**に 4 本の配備状態と「apply が武装するか」を報告する
   (apply impact)。`doctor` は apply **後**の配線 chain(shim とその中身 / hooksPath /
   4 script)を report-only で監視し、「配線済みで、今の user が実行できない script がある = commit が
   止まっている」を最も強い警告にする(shim の中身の検査は下記「hook を入れる tool との衝突」)。
   apply が今の user の動かせない script で武装するときは、持ち主と mode を直す action(`ls -l` と `ls -lL`)を、
-  next actions の先頭に出す。ほかの action が案内する `chezmoi apply` より先に並び、`--actions-only` でも出る。
+  next actions の中で、ほかの action が案内する `chezmoi apply` より前に出す。`--actions-only` でも出る。
   stat が mode を読めないときは、武装するかを「確かめられない」と出し、武装しないとは言わない(chezmoi は mode を自分で読む)。
-  そのときも、今の user が動かせない script があれば、直す action を先頭に出す(chezmoi が武装しうるため)。
+  そのときも、今の user が動かせない script があれば、直す action を同じ場所に出す(chezmoi が武装しうるため)。
   capability off で配線が残置していれば
   それも warn する(git-hook-gates module が active な profile で capability を off に
   した場合は apply で prune される。profile 切替で module 自体が非 active になった場合は

@@ -7326,6 +7326,7 @@ cat > "$hg_fakecz/chezmoi" <<'SH'
 case "$1" in
   --version) echo "chezmoi version v0.0.0-fake" ;;
   data) echo '{"profile":"personal"}' ;;
+  source-path) printf '%s\n' "${0%/*}/source" ;;
   status) printf '%s\n' " D .config/git-hook-gates/hooks.gitconfig" "MD .config/git-hook-gates/hooks/pre-commit" " M .config/git-hook-gates/hooks/pre-push" "MM .npmrc" ;;
 esac
 SH
@@ -7346,6 +7347,22 @@ else
   fail "test failed: hook gates readiness under --actions-only, a missing gate: want the list and the count of the full report"
   status=1
 fi
+#        A source that is not on main goes before the deploy, and both stay
+#        ahead of every apply (#764).
+hg_git() { env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$hg_fakecz/source" -c user.name=t -c user.email=t@example.invalid "$@"; }
+mkdir "$hg_fakecz/source"
+hg_git init -q --template= -b other
+hg_git commit -q --allow-empty -m init
+hg_only="$(env -i PATH="$hg_fakecz:$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || true
+hg_order="$(sed -n 's/^\[info\] 1\. chezmoi apply writes from .* not from main .*/main/p; s/^\[info\] 2\. agent-tools deploy INCOMPLETE .*/deploy/p; s/^        \$ chezmoi apply.*/apply/p' <<< "$hg_only" | uniq | tr '\n' ' ')"
+if [[ "$hg_order" == "main deploy apply " ]]; then
+  ok "test passed: hook gates readiness, a missing gate and a source that is not on main: both are ahead of every apply"
+else
+  printf '%s\n' "${hg_only:-<no output>}" >&2
+  fail "test failed: hook gates readiness, a missing gate and a source that is not on main: both must be ahead of every apply (order: $hg_order)"
+  status=1
+fi
+rm -rf "$hg_fakecz/source"
 # HG-2c) with the deploy complete the same status is plain drift, file by file.
 hg_setup 1 "${hg_all[@]}"
 PATH="$hg_fakecz:$PATH" hg_expect "wired + complete deploy + the same chezmoi status -> each file its own drift action" -- \
@@ -7425,7 +7442,7 @@ hg_fix_lines() {
   hg_fix_lsl="        \$ ls -lL $(printf '%q' "$hg_deploy/$1")   # what a link points to"
 }
 hg_fix_how="        deploy them again as this user (agent-tools sync), or fix their owner and mode so that this user can read and execute each"
-hg_fix_apply="        \$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+hg_fix_apply="        \$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed before every apply; docs/git-hook-gates.md)"
 # hg_fix_first_ok LABEL — a --actions-only run on personal in $hg_home (with
 # the caller's PATH) lists the fix of hg_fix_lines as one action with its
 # three steps in a row, the hooksPath action's apply waits for it, and every
@@ -10955,91 +10972,44 @@ fi
 rm -rf "$as_home/.config/chezmoi"
 doctor_expect "AS-f: a home without chezmoi and its config is judged" env -i PATH="$as_nocz:/usr/bin:/bin" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
   "$SCRIPT_DIR/doctor.sh" work -- "[warn] chezmoi not found" "$as_step_rm" ! "is not judged for profile" "the report ends here"
-#     AS-g) the directory an apply writes from, a repository made without the
-#           host's config and hooks: main is ok, another branch or none is an
-#           action, whatever repository an exported GIT_DIR names. One that
-#           could not be read is a warning, never an ok.
+#     AS-g) the directory an apply writes from (its states are for
+#           test-doctor-states.sh): main is ok, another branch or none is an
+#           action, ahead of the applies other sections name. One that could
+#           not be read is a warning, never an ok.
 as_src="$fixture_home/as src"
 as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" -c user.name=t -c user.email=t@example.invalid "$@"; }
-as_unsure() { printf 'apply source not checked: what is checked out%s could not be read (not a directory this user can read, not the work tree of a git repository, or no commit there)' "${1:+ in $1}"; }
-mkdir -p "$as_src/below"
+mkdir -p "$as_src"
 as_git init -q --template= -b main
-as_expect "AS-g: a source without a commit is not checked" personal FAKE_SOURCE="$as_src" -- \
-  "[warn] $(as_unsure "$as_src")" ! "chezmoi apply writes from"
 as_git commit -q --allow-empty -m init
 as_commit="$(as_git rev-parse --short HEAD)"
-as_expect "AS-g: main is ok, from a directory below the top too" personal FAKE_SOURCE="$as_src/below" -- \
-  "[ok] chezmoi apply writes from $as_src/below (main at $as_commit)" ! "not from main" "apply source not checked"
-as_git tag main
-as_expect "AS-g: main is ok beside a tag of its name" personal FAKE_SOURCE="$as_src" -- \
+as_expect "AS-g: main is ok, whatever repository an exported GIT_DIR names" personal FAKE_SOURCE="$as_src" GIT_DIR="$as_home/none" -- \
   "[ok] chezmoi apply writes from $as_src (main at $as_commit)" ! "not from main" "apply source not checked"
-as_git tag -d main > /dev/null
-#           Not a work tree, a directory whose names cannot be read, a commit
-#           whose object is gone, and a branch git fails to tell: a ref main
-#           can be read in the first three, and none of them is an ok.
-as_expect "AS-g: a git directory is no work tree to apply from" personal FAKE_SOURCE="$as_src/.git" -- \
-  "[warn] $(as_unsure "$as_src/.git")" ! "chezmoi apply writes from"
-if [[ "$(id -u)" != "0" ]]; then
-  chmod 311 "$as_src"
-  as_expect "AS-g: a source whose names cannot be read is not checked" personal FAKE_SOURCE="$as_src" -- \
-    "[warn] $(as_unsure "$as_src")" ! "chezmoi apply writes from"
-  chmod 755 "$as_src"
-fi
-as_full="$(as_git rev-parse HEAD)"
-as_object="$as_src/.git/objects/${as_full:0:2}/${as_full:2}"
-mv "$as_object" "$as_src/object"
-as_expect "AS-g: a main whose commit is gone is not checked" personal FAKE_SOURCE="$as_src" -- \
-  "[warn] $(as_unsure "$as_src")" ! "chezmoi apply writes from"
-mv "$as_src/object" "$as_object"
-as_gitbin="$fixture_home/as-gitbin"
-mkdir -p "$as_gitbin"
-printf '#!/bin/sh\ncase " $* " in *" symbolic-ref "*) exit 128 ;; esac\nexec %s "$@"\n' "$(shell_quote_safe "$(command -v git)")" > "$as_gitbin/git"
-chmod +x "$as_gitbin/git"
-as_expect "AS-g: a branch git fails to tell is not a HEAD on none" personal PATH="$as_gitbin:$as_fakebin:$PATH" FAKE_SOURCE="$as_src" -- \
-  "[warn] apply source not checked: git could not read which branch is checked out in $as_src" ! "chezmoi apply writes from"
 as_git switch -q -c main-2
 for as_at in main-2 "no branch"; do
   [[ "$as_at" == main-2 ]] || as_git switch -q --detach
-  as_expect "AS-g: $as_at is an action" personal FAKE_SOURCE="$as_src" -- \
+  as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 'FAKE_DATA={"profile":"personal"}' \
+    FAKE_SOURCE="$as_src" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || true
+  as_order="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$as_out" | sed -n 's/^\[info\] 1\. chezmoi apply writes from .*/main/p; s/^        \$ chezmoi apply.*/apply/p' | uniq | tr '\n' ' ')"
+  if [[ "$as_order" == "main apply " ]] && expect_report "$as_out" \
     "[warn] chezmoi apply writes from $as_src ($as_at at $as_commit), not from main — an apply writes what is checked out there, merged or not" \
-    "[info] 1. chezmoi apply writes from $as_src ($as_at at $as_commit), not from main — an apply writes what is checked out there, merged or not" \
     "        \$ env -i PATH=\"\$PATH\" HOME=\"\$HOME\" git -C $(shell_quote_safe "$as_src") status   # go back to main before any chezmoi apply, unless you mean to try what is there" \
-    "[ok] no drift: managed files match the source state" ! "[ok] chezmoi apply writes from"
+    "[ok] no drift: managed files match the source state" ! "[ok] chezmoi apply writes from"; then
+    ok "test passed: AS-g: $as_at is the first next action, ahead of every apply"
+  else
+    printf '%s\n' "$as_out" >&2
+    fail "test failed: AS-g: $as_at must be the first next action, ahead of every apply (order: $as_order)"
+    status=1
+  fi
 done
-#           First in the list, so ahead of the applies other sections name.
-as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 'FAKE_DATA={"profile":"personal"}' \
-  FAKE_SOURCE="$as_src" "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || true
-as_order="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$as_out" | sed -n 's/^\[info\] 1\. chezmoi apply writes from .*/main/p; s/^        \$ chezmoi apply.*/apply/p' | uniq | tr '\n' ' ')"
-if [[ "$as_order" == "main apply " ]]; then
-  ok "test passed: AS-g: the way back to main is ahead of every apply in the next actions"
-else
-  printf '%s\n' "$as_out" >&2
-  fail "test failed: AS-g: the way back to main must be ahead of every apply (order: $as_order)"
-  status=1
-fi
-as_git switch -q main
-as_other="$fixture_home/as-other"
-mkdir -p "$as_other"
-env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_other" init -q --template= -b other
-as_expect "AS-g: an exported GIT_DIR does not name the source" personal FAKE_SOURCE="$as_src" GIT_DIR="$as_other/.git" GIT_WORK_TREE="$as_other" -- \
-  "[ok] chezmoi apply writes from $as_src (main at $as_commit)" ! "not from main" "apply source not checked"
 as_expect "AS-g: a source-path that fails is not checked, never ok" personal FAKE_SOURCE="$as_src" FAKE_SOURCE_RC=1 -- \
   "[warn] apply source not checked: chezmoi source-path failed" "[ok] no drift: managed files match the source state" \
   ! "chezmoi apply writes from" "holds its state lock"
-cd "$as_src" # an empty path means the current directory to git
-as_expect "AS-g: a source-path without an answer is not checked, and is not the current directory" personal FAKE_SOURCE= -- \
-  "[warn] $(as_unsure "")" ! "chezmoi apply writes from"
-cd "$OLDPWD"
+as_expect "AS-g: a source that is no repository is not checked" personal FAKE_SOURCE="$as_home" -- \
+  "[warn] apply source not checked: what is checked out in $as_home could not be read (not a directory this user can read, not the work tree of a git repository, no commit there, or a git that fails or does not know --no-lazy-fetch)" \
+  ! "chezmoi apply writes from"
 as_expect "AS-g: a source that is not there yet is not a warning" personal FAKE_SOURCE="$as_home/none" -- \
-  "[info] - chezmoi has no source directory for this home yet" ! "apply source not checked" "chezmoi apply writes from"
-if [[ "$(id -u)" != "0" ]]; then
-  mkdir -p "$as_home/shut/src"
-  chmod 600 "$as_home/shut"
-  as_expect "AS-g: one behind a directory that cannot be searched is not one that is not there" personal FAKE_SOURCE="$as_home/shut/src" -- \
-    "[warn] $(as_unsure "$as_home/shut/src")" ! "no source directory for this home yet"
-  chmod 700 "$as_home/shut"
-fi
-rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src" "$as_other" "$as_gitbin"
+  "[info] - chezmoi has no source directory for this home yet: $as_home/none is not there" ! "apply source not checked" "chezmoi apply writes from"
+rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src"
 
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
