@@ -3120,7 +3120,9 @@ report_catalog_drift() {
   if [[ "$gap_mode" == count && $((gap_absent + gap_undeclared)) -gt 0 ]]; then
     item "catalog: $gap_absent entries not installed, $gap_undeclared installed but not in the catalog; counts only, because this profile installs nothing from it (installPackages and installGuiApps are false)"
   fi
-  if [[ "$drift_count" -eq 0 && -z "$inventory_failures" ]]; then
+  if [[ $((have_brew + have_npm + have_go + have_mas)) -eq 0 ]]; then
+    item "catalog: nothing was compared: brew, npm, go and mas are all missing"
+  elif [[ "$drift_count" -eq 0 && -z "$inventory_failures" ]]; then
     ok "no catalog drift"
   fi
 

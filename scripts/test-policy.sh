@@ -2090,6 +2090,22 @@ chmod +x "$drift_dir/go/bin/go" "$drift_dir/go/bin/gofmt"
 run_drift "catalog drift: go toolchain binaries are not undeclared sprawl" \
   "no catalog drift"
 
+# With none of the managers there is nothing to compare, which is not the
+# same as no drift (#767).
+setup_drift
+rm -f "$drift_fakebin/brew" "$drift_fakebin/npm" "$drift_fakebin/go"
+for drift_mode in "" count; do
+  drift_out="$(drift_report ${drift_mode:+"$drift_mode"} 2>&1)"
+  if grep -Fxq "[info] - catalog: nothing was compared: brew, npm, go and mas are all missing" <<< "$drift_out" \
+    && ! grep -Fq "no catalog drift" <<< "$drift_out" && ! grep -Fq "[warn]" <<< "$drift_out"; then
+    ok "test passed: catalog drift: without a manager nothing is compared, and that is not clean (${drift_mode:-each})"
+  else
+    printf '%s\n' "$drift_out" >&2
+    fail "test failed: catalog drift: without a manager the report must say that nothing was compared (${drift_mode:-each})"
+    exit 1
+  fi
+done
+
 # `count` (#767): the two kinds of gap are numbers in one line, not warns; a
 # source drift is still named, and no gap is still "no catalog drift".
 setup_drift

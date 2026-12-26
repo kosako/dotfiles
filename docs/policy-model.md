@@ -297,7 +297,7 @@ session restore 用。Claude の lifecycle state は引き続き画面検出)。
   で起動するので実行ビットは見ず、読取可能な通常ファイルかで判定)+ `herdr integration
   status` の currency(current / outdated / needs repair。herdr は body header を読むだけで
   server 不要・書き込み無し。**5 秒の期限付きで実行し exit 0 のときだけ出力を採用** — herdr
-  不在・失敗・hang はいずれも「currency 未確認」の `info` にし(#767)、doctor を止めない。
+  が PATH に無ければ「currency 未確認」の `info`、失敗と hang は `warn` にし(#767)、doctor を止めない。
   一時ファイルは使わず(mktemp 失敗で report-only 契約を破らない)、stdin は `/dev/null`
   (対話 prompt で待たない)、期限到達時は probe の process tree ごと回収し、doctor が
   INT / TERM で中断されても trap で回収する)を report-only で出す。この期限付き実行は
@@ -309,8 +309,8 @@ session restore 用。Claude の lifecycle state は引き続き画面検出)。
   登録は次の apply で消える drift」、非 active な home では「unmanaged なので登録も body も
   installer 任せ」。後者(work 機)で herdr が PATH にあるのに not installed / outdated なら
   **action として warn し、末尾の next actions に `herdr integration install <agent>` を出す**
-  (#227 — 新マシンで手動の installer 実行に気づける唯一の経路)。herdr 不在なら catalog section の
-  declared-missing に委ねて pointer だけ出す。capability=false で body が残っても害は無い
+  (#227 — 新マシンで手動の installer 実行に気づける唯一の経路)。herdr が PATH にあるのに
+  答えを読めなければ、どちらの home でも `warn` にし、herdr が PATH に無ければ、調べるものが無いことを 1 行で出す。capability=false で body が残っても害は無い
   (登録が無ければ呼ばれない。`herdr integration uninstall` が両方を消す)。
 - **状態**: personal=true(#225)、work=false。
 
