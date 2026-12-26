@@ -11133,7 +11133,7 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
   for ds_line in \
     "[warn] check manifest_validation: fail?[2J" \
     "[warn] agent-tools sync conflicts (unmanaged same-name targets; tools: co?]0;x?dex); sync must not change them" \
-    "[info] - herdr's own view: opencode integration not?[2J installed (" \
+    "[warn] herdr's own view: opencode integration not checked: herdr integration status names no state that doctor knows for it" \
     "[ok] source directory: $ds_repo_shown" \
     "[info] - npm userconfig=/x?y?z/.npmrc" \
     "[ok] git: git version 2?[2J" \
@@ -11160,7 +11160,9 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
   for ds_byte in "$ds_esc" "$ds_bel" "$ds_c1" "$ds_rlo" "$ds_ff"; do
     LC_ALL=C grep -Fq -- "$ds_byte" <<< "$ds_out" && ds_raw+=" $(printf '%q' "$ds_byte")"
   done
-  if [[ -z "$ds_missing" && -z "$ds_raw" ]] && ! grep -Fq "canary-ds-335" <<< "$ds_out"; then
+  # herdr's word for opencode is no state doctor knows, so it is not shown.
+  if [[ -z "$ds_missing" && -z "$ds_raw" ]] && ! grep -Fq "canary-ds-335" <<< "$ds_out" \
+    && ! grep -Fq "not?[2J installed" <<< "$ds_out"; then
     ok "test passed: every value doctor did not make itself is shown through display_safe (no raw control, C1 or bidi byte in the report)"
   else
     printf '%s\n' "$ds_out" | LC_ALL=C cat -v >&2
