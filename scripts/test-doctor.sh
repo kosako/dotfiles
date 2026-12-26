@@ -4058,8 +4058,11 @@ doctor_expect "HK-b: disableAllHooks is an action, another CLAUDE_CONFIG_DIR a w
   "~[warn] enableGitHubIsolatedReader=true; PreToolUse hook registered in managed settings.json but the body is absent, or not a file this user can read and execute ($hk_bodies/personal-safe-gh-hook; " \
   "~[warn] enableQualityLoopHooks=true; managed ~/.claude/settings.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-fast-edit-check (in " \
   ! "$hk_switch_on" "no project-level Claude allow rule covers"
-printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "%s/personal-tool-call-record-hook"}, {"type": "command", "command": "%s/personal-ja-reply-guard"}, {"type": "command", "command": "%s/personal-instruction-update-notice"}, {"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin/permission-request"}]}]}}\n' \
-  "$hk_bodies" "$hk_bodies" "$hk_bodies" "$hk_home" > "$hk_live"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "%s"}, {"type": "command", "command": "%s"}, {"type": "command", "command": "%s"}, {"type": "command", "command": "%s"}]}]}}\n' \
+  "$(shell_word "$hk_bodies/personal-tool-call-record-hook")" \
+  "$(shell_word "$hk_bodies/personal-ja-reply-guard")" \
+  "$(shell_word "$hk_bodies/personal-instruction-update-notice")" \
+  "$(shell_word "$hk_home/.local/share/bridge-one/hook/current/bin/permission-request")" > "$hk_live"
 hk_dir=""
 hk_left="registration lingers in $hk_live (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand"
 doctor_expect "HK-c: work with the four hooks still registered -> an action for each, never not active" hk_doctor work -- \
@@ -4207,7 +4210,7 @@ fi
 br_both_home="$fixture_home/bridge-both"
 br_both_live="$br_both_home/.claude/settings.json"
 mkdir -p "$br_both_home/.claude"
-printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "%s/.local/share/bridge-one/hook/current/bin/permission-request"}]}]}}\n' "$br_both_home" > "$br_both_live"
+printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "%s"}]}]}}\n' "$(shell_word "$br_both_home/.local/share/bridge-one/hook/current/bin/permission-request")" > "$br_both_live"
 br_both_out="$(HOME="$br_both_home" "$br_off_root/scripts/doctor.sh" personal --actions-only 2>&1)" || br_both_out=""
 br_both_first="$(grep -Fn "enableBridgeOneHook=false but a Bridge One hook registration lingers in $br_both_live (this profile manages the file)" <<< "$br_both_out" | cut -d: -f1)"
 br_both_then="$(grep -Fn "disableAllHooks is set in $br_both_live, so no hook registered there runs" <<< "$br_both_out" | cut -d: -f1)"
@@ -4405,6 +4408,8 @@ brw_case() {
 }
 brw_home="$fixture_home/bridge-work"
 brw_launcher="$brw_home/.local/share/bridge-one/hook/current/bin/permission-request"
+# The path as a command names it: bare, or quoted where TMPDIR needs that.
+brw_word="$(shell_word "$brw_launcher")"
 mkdir -p "$brw_home"
 brw_case "with no ~/.claude/settings.json warns not registered" "$brw_home" none warn
 brw_settings "$brw_home"
@@ -4414,15 +4419,15 @@ brw_case "with another PermissionRequest command only warns not registered" "$br
 mkdir -p "${brw_launcher%/*}"
 printf '#!/bin/sh\nexit 0\n' > "$brw_launcher"
 chmod +x "$brw_launcher"
-brw_settings "$brw_home" "/somewhere/else/permission-request 2>/dev/null" "exec $brw_launcher 2>/dev/null"
+brw_settings "$brw_home" "/somewhere/else/permission-request 2>/dev/null" "exec $brw_word 2>/dev/null"
 brw_case "with the launcher registered once (bare path) and deployed reports ok" "$brw_home" "$brw_reg_one" ok
-brw_settings "$brw_home" "$brw_launcher 2>/dev/null"
+brw_settings "$brw_home" "$brw_word 2>/dev/null"
 brw_case "with the launcher registered without exec warns to rewrite it" "$brw_home" "$brw_reg_no_exec" ok
 brw_settings "$brw_home" "exec echo '$brw_launcher'"
 brw_case "with a command that only names the launcher says not checked" "$brw_home" "$brw_reg_other" ok
-brw_settings "$brw_home" "$brw_launcher 2>/dev/null" "exec $brw_launcher 2>/dev/null"
+brw_settings "$brw_home" "$brw_word 2>/dev/null" "exec $brw_word 2>/dev/null"
 brw_case "with the launcher registered with and without exec warns keep one" "$brw_home" "$brw_reg_two" ok
-brw_settings "$brw_home" "exec $brw_launcher 2>/dev/null" "exec '$brw_launcher' 2>/dev/null"
+brw_settings "$brw_home" "exec $brw_word 2>/dev/null" "exec '$brw_launcher' 2>/dev/null"
 brw_case "with the launcher registered twice warns keep one" "$brw_home" "$brw_reg_two" ok
 printf '{bad\n' > "$brw_home/.claude/settings.json"
 brw_case "with settings that are not JSON says not checked" "$brw_home" "$brw_reg_unread" ok
@@ -4430,7 +4435,7 @@ brw_case "with settings that are not JSON says not checked" "$brw_home" "$brw_re
 #            missing comma before the registration, and a second document
 #            holding it. A lenient read would count it (ok) or miss it (not
 #            registered); only "not checked" is right. An empty file too.
-brw_settings "$brw_home" "exec $brw_launcher 2>/dev/null"
+brw_settings "$brw_home" "exec $brw_word 2>/dev/null"
 brw_valid="$(cat "$brw_home/.claude/settings.json")"
 printf '{"model":"x" "hooks":%s}\n' "$(yq -p=json -o=json -I=0 '.hooks' <<< "$brw_valid")" > "$brw_home/.claude/settings.json"
 brw_case "with a missing comma (yq takes it) says not checked" "$brw_home" "$brw_reg_unread" ok
@@ -4470,7 +4475,7 @@ rmdir "$brw_home/.claude/settings.json"
 #            The first case above (no ~/.claude at all, ENOENT) is the
 #            contrast. Skipped as root (root searches a directory without x).
 if [[ "$(id -u)" != "0" ]]; then
-  brw_settings "$brw_home" "exec $brw_launcher 2>/dev/null"
+  brw_settings "$brw_home" "exec $brw_word 2>/dev/null"
   chmod u-x "$brw_home/.claude"
   brw_case "with ~/.claude not searchable says not checked (not 'not registered')" "$brw_home" "$brw_reg_unread" ok
   chmod u+x "$brw_home/.claude"
@@ -4485,7 +4490,7 @@ brw_case "with an unusual home and the single-quoted registration reports ok" "$
 #            The person's file registers the launcher and turns every hook
 #            off: the registration line stays ok, and the switch is an action
 #            (#766), though dotfiles does not manage the file.
-brw_settings "$brw_home" "exec $brw_launcher 2>/dev/null"
+brw_settings "$brw_home" "exec $brw_word 2>/dev/null"
 yq -i -p=json -o=json '.disableAllHooks = true' "$brw_home/.claude/settings.json"
 doctor_expect "work with Bridge One's hook on and disableAllHooks in the person's file -> an action" \
   env HOME="$brw_home" "$brw_root/scripts/doctor.sh" work -- \
@@ -4499,7 +4504,7 @@ doctor_expect "work with Bridge One's hook on and disableAllHooks in the person'
 brw_off_root="$fixture_home/.dotfiles-bridge-work-off"
 copy_repo_fixture "$brw_off_root"
 flip_profile_capability "$brw_off_root" work enableBridgeOneHook false
-brw_settings "$brw_home" "exec $brw_launcher 2>/dev/null"
+brw_settings "$brw_home" "exec $brw_word 2>/dev/null"
 if brw_off_out="$(HOME="$brw_home" "$brw_off_root/scripts/doctor.sh" work 2>&1)"; then
   brw_off_step="        edit $(shell_quote_safe "$brw_home/.claude/settings.json") and delete the hook entries that run bridge-one/hook/current/bin/permission-request or bridge-one/hook/current/bin/touch or bridge-one/hook/current/bin/tool-end, keeping the rest of the file"
   if grep -Fxq "[warn] enableBridgeOneHook=false but a Bridge One hook registration lingers in $brw_home/.claude/settings.json (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand" <<< "$brw_off_out" \

@@ -240,9 +240,9 @@ section ごとの内容は次のとおり。
   capability が off のときは、live の `~/.claude/settings.json` に登録が残っていないかを見る。safe-gh と quality loop は `~/.codex/hooks.json` も見る。
   shell の書き方は読み解かない。template が書く形なら、残っているとする。`type` が `command` で `args` が無く、command が絶対 path そのままか一重引用符で囲んだもの(前は `exec ` だけ、後ろは ` 2>/dev/null` か ` >/dev/null 2>&1` だけ)のこと。
   `hooks` の下に、ほかの形で body の file 名があれば(引数付き、二重引用符、変数、`cd` の後、`sh -c` の中、コメント、別の項目など)、動くかは判定せず、開いて見る手順を action に出す。
-  残っていないとするのは、`hooks` の下の文字列がどれも path の文字、空白、それを囲む引用符だけでできていて(引用符の中に別の引用符は無い。末尾の ` 2>/dev/null` と ` >/dev/null 2>&1` は可)、body の file 名がどこにも無いときだけ。`my-` で始まる、`-local`・`.bak`・`~` で終わるなど、名前の続くものは別の file とする。閉じる引用符の後に名前が続くもの(`'…/tool-end'.bak`)は、区別せずに残っているほうへ入れ、開いて見る手順を出す。ただし `env -S<名前>` のように option に付けて書いたものは、その body とみなす。
+  残っていないとするのは、`hooks` の下の文字列がどれも path の文字、空白、それを囲む引用符だけでできていて(末尾の ` 2>/dev/null` と ` >/dev/null 2>&1` は可)、body の file 名がどこにも無いときだけ。引用符と末尾の redirect を許すのは、shell が読む `command`(`args` の無いもの)だけ。引用符の中に別の引用符があれば、残っていないとは言わない。`my-` で始まる、`-local`・`.bak`・`~` で終わるなど、名前の続くものと、その名前の directory(`…/tool-end/x`)は別の file とする。閉じる引用符の後に名前が続くもの(`'…/tool-end'.bak`)は、区別せずに残っているほうへ入れ、開いて見る手順を出す。ただし `env -S<名前>` のように option に付けて書いたものは、その body とみなす。
   body の file 名が `-` を含まない普通の語なら(Bridge One の `touch`)、body の最初の directory 名(`bridge-one`)も `hooks` の下のどこかにあるときだけ、その body とみなす。順序や、同じ文字列かどうかは問わない(#779)。`hooks` の外で決めた PATH や作業 directory から見つかる `touch` は、設定の file からは分からない。
-  `*`、`$`、`&&`、引用符の中の引用符などを含む文字列は、実行時に名前を組み立てられる。そこに file 名が見つからないときは、ok の代わりに「判定していない」の item を出す。
+  `*`、`$`、`&&`、引用符の中の引用符、`args` の中の引用符などを含む文字列は、実行時に名前を組み立てられる。そこに file 名が見つからないときは、ok の代わりに「判定していない」の item を出す。
   対象から除くのは、許可の rule と、何も実行しない `statusMessage`・`matcher`・`type`。別の名前の script や link を通して動く body と、ほかの言語の 1 行の script が引用符なしで組み立てる名前は、設定の file からは分からない。
   残るのは、apply 前の flip、profile の切替、手で書いた登録。file ごとに action にし、`--actions-only` にも出す。中身は出さない。
   その profile が file を管理していれば `chezmoi apply` を、管理していなければ hook の項目を手で消す手順を出す(#200 / #201)。手で書いた設定と見分けられないので、file ごと消す手順は出さない。

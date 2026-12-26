@@ -1184,7 +1184,9 @@ deployed_executable() {
 # the two redirects the templates write (` 2>/dev/null`, ` >/dev/null 2>&1`)
 # at the end, is plain: a command there runs what it names. Any other can put
 # a name together as it runs (personal-*, $A$B, a quote inside quotes as in
-# ruby -e 'exec "a" "b"'), so a name not found in it says nothing.
+# ruby -e 'exec "a" "b"'), so a name not found in it says nothing. Quotes are
+# the shell's in a "command" without "args" only: no shell reads any other
+# text, so there a quote is code of whatever does, and the text is not plain.
 # Status messages, matchers and types run nothing and are left out.
 #   registered  a command hook without "args" whose command is a BODY's
 #               absolute path, bare or in single quotes (a quote in it as
@@ -1194,8 +1196,9 @@ deployed_executable() {
 #               file name of a BODY: it may run it, or not. Quotes,
 #               backslashes and line continuations are taken off for the
 #               search, and case does not count, as in the file system. In a
-#               plain text a longer name (my-…, …-local, ….bak, …~) is another
-#               file, unless it starts an option (env -Sname runs name). A
+#               plain text a longer name (my-…, …-local, ….bak, …~) and a
+#               directory of the name (…/x) are another file, unless the name
+#               starts an option (env -Sname runs name). A
 #               file name without a `-` is a common word (Bridge One's touch,
 #               #779): it counts when the BODY's first directory is named
 #               too, in any text there and in any order (env -P DIR touch)
@@ -1219,16 +1222,18 @@ hook_registration_state() {
         | if type != "object" then error("no object") else . end
         | def pattern: gsub("\\."; "\\.");
           def bare: gsub("\\\\\\n|[\"\u0027\\\\]"; "");
-          def names($name): .plain as $plain | .text | (., bare)
+          def names($name; $next): .plain as $plain | .text | (., bare)
             | if $plain
-              then test("(?:(?<![A-Za-z0-9._~-])|(?<![A-Za-z0-9._~/-])-[A-Za-z0-9._~-]*)" + $name + "(?![A-Za-z0-9._~-])"; "i")
+              then test("(?:(?<![A-Za-z0-9._~-])|(?<![A-Za-z0-9._~/-])-[A-Za-z0-9._~-]*)" + $name + "(?![A-Za-z0-9._~" + $next + "-])"; "i")
               else test($name; "i") end;
           ("(?:" + ($ARGS.positional | map(pattern) | join("|")) + ")") as $body
           | "(?: 2>/dev/null| >/dev/null 2>&1)?\\z" as $quiet
           | "[A-Za-z0-9 \\t/._~-]" as $char
-        | [.hooks | walk(if type == "object" then del((.statusMessage, .matcher, .type) | strings) else . end)
-            | .. | strings
-            | {text: ., plain: test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)}] as $texts
+        | [{hooks} | walk(if type == "object" then del((.statusMessage, .matcher, .type) | strings) else . end)
+            | . as $all | paths(strings) as $at | getpath($at)
+            | {text: ., plain: (if $at[-1] == "command" and ($all | getpath($at[:-1]) | has("args") | not)
+                then test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)
+                else test("\\A" + $char + "*\\z") end)}] as $texts
         | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
               | select(.type == "command" and (has("args") | not)) | .command | strings;
               test("\\A(?:exec )?/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + $quiet)
@@ -1236,8 +1241,8 @@ hook_registration_state() {
           then "registered"
           elif any($ARGS.positional[] | split("/") | map(pattern);
               . as $path
-              | any($texts[]; names($path[-1]))
-                and (($path[-1] | contains("-")) or any($texts[]; names($path[0]))))
+              | any($texts[]; names($path[-1]; "/"))
+                and (($path[-1] | contains("-")) or any($texts[]; names($path[0]; ""))))
           then "mentioned"
           elif any($texts[]; .plain | not) then "unread"
           else "none"

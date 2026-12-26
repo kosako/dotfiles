@@ -323,6 +323,7 @@ check_state "in a hook of no type" mentioned hook_left \
 check_state "in a hook where a list of them belongs" mentioned hook_left \
   '{"hooks": {"Stop": [{"hooks": {"type": "command", "command": "/x/scripts/personal-a-hook"}}]}}'
 check_state "in hooks that are no object" mentioned hook_left '{"hooks": ["/x/scripts/personal-a-hook"]}'
+check_state "nor a list" mentioned hook_left '{"hooks": "/x/scripts/personal-a-hook"}'
 check_state "in a field doctor does not know" mentioned hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "$HOOK", "env": {"HOOK": "/x/scripts/personal-a-hook"}}]}]}}'
 check_state "before a newline written as an escape" mentioned hook_reg "printf 'scripts/personal-a-hook\\\\n' | sh"
@@ -353,6 +354,18 @@ check_state "in the arguments, too" unread hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "/x/scripts/personal-?-hook"]}]}]}}'
 check_state "a name another language puts together from strings" unread hook_reg "ruby -e 'exec \\\"/x/scripts/personal-a-\\\" \\\"hook\\\"'"
 check_state "the same with the quotes the other way round" unread hook_reg "perl -e \\\"exec '/x/scripts/personal-a-'.'hook'\\\""
+check_state "the same in arguments, which no shell reads" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "perl", "args": ["-e", "exec \"/x/scripts/personal-a\".\"-hook\""]}]}]}}'
+check_state "also with single quotes" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "perl", "args": ["-e", "exec '"'/x/scripts/personal-a'.'-hook'"'"]}]}]}}'
+check_state "a quote in a command with arguments" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "/x/it'"'"'s/run'"'"'", "args": []}]}]}}'
+check_state "a quote in a field doctor does not know" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "true", "env": {"X": "\"a\""}}]}]}}'
+check_state "a redirect in the arguments" unread hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "true 2>/dev/null"]}]}]}}'
+check_state "arguments without a quote" none hook_left \
+  '{"hooks": {"Stop": [{"hooks": [{"command": "/x/notify", "args": ["-t", "done now"]}]}]}}'
 check_state "a quote that is not closed" unread hook_reg "true 'x"
 check_state "a second line" unread hook_reg 'true\ntrue'
 check_state "dropped errors before the end" unread hook_reg "true 2>/dev/null x"
@@ -370,6 +383,7 @@ check_state "also in quotes" none hook_reg '\"/x y/scripts/personal-a-hook-local
 check_state "but not judged with a variable in the text" mentioned hook_reg '$HOME/scripts/personal-a-hook-local'
 check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
 check_state "and an editor's copy" none hook_reg "/x/scripts/personal-a-hook~"
+check_state "a directory of that name is another file" none hook_reg "/x/personal-a-hook/notify"
 check_state "a directory whose name ends the same is not judged" mentioned hook_reg "/x/my-scripts/personal-a-hook"
 check_state "a status message naming the body is no registration" none hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
