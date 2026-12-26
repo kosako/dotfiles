@@ -3235,8 +3235,8 @@ section "Bridge One hook (report-only)"
 # unmanaged and the registration is made there by hand, outside dotfiles. So
 # on work the flag is the declared intent, and the section reads that file
 # for the one fact it can check: how many PermissionRequest hooks name the
-# launcher, and, for a single one, whether it has the form Bridge One's deploy
-# prints (permission_hooks_naming in lib-policy.sh). Without the exec of #740
+# launcher, and, for a single one, whether its entry is the one Bridge One's
+# deploy prints (permission_hooks_naming in lib-policy.sh). Without the exec of #740
 # /bin/sh stays as the hook's parent, and the hook, which ends itself when its
 # parent is gone, waits up to 590 seconds after a Claude Code that crashed.
 # Nothing else of the file is shown, and the async hooks are not looked for

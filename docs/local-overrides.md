@@ -22,7 +22,7 @@ VS Code は未使用のため管理しない(#16。将来採用する場合の�
     `model` と `effortLevel` の 2 つだけを選んで基準と比べる。ほかの key と値は表示しない(#539。[claude-settings](claude-settings.md))。
   - 管理外の `~/.claude/settings.json`(work)は、`enableBridgeOneHook=true` で `claude-settings` module が非 active な work の
     profile のとき、厳密な JSON の object として読み、PermissionRequest の command に Bridge One の起動用の script の path が
-    何回現れるかと、1 つなら、Bridge One の配備の script が表示する形かだけを見る。中身は表示しない(#512・#740。[policy-model](policy-model.md) の Bridge One の節)。
+    何回現れるかと、1 つなら、Bridge One の配備の script が表示する entry と同じかだけを見る。中身は表示しない(#512・#740。[policy-model](policy-model.md) の Bridge One の節)。
   - local の allow の file(`~/.config/dotfiles/claude-permissions-allow.local`)は、`claude-settings` module が active な
     profile のとき、rule の行(空行と `#` の行を除く)の数だけを数える。rule は表示しない(#538。下の「Claude Code の local の allow」)。
   - OpenCode の local 設定(`OPENCODE_CONFIG` が指す file と `~/.config/opencode/opencode.local.json`。

@@ -278,6 +278,7 @@ hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"comman
 # quotes (test-render.sh).
 check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
 check_state "the second body, quoted and with its errors dropped" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
+check_state "a home with a quote" registered hook_reg "'/x'\\\\''s y/scripts/personal-b-hook' 2>/dev/null"
 check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
 check_state "with exec, and its errors dropped" registered hook_reg "exec '/x y/scripts/personal-b-hook' 2>/dev/null"
 check_state "with exec, and all it prints dropped" registered hook_reg "exec '/x y/scripts/personal-b-hook' >/dev/null 2>&1"
@@ -350,6 +351,9 @@ check_state "a name in escapes" unread hook_reg "printf '/x/scripts/personal-a-h
 check_state "any other shell syntax" unread hook_reg "true && true"
 check_state "in the arguments, too" unread hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "/x/scripts/personal-?-hook"]}]}]}}'
+check_state "a name another language puts together from strings" unread hook_reg "ruby -e 'exec \\\"/x/scripts/personal-a-\\\" \\\"hook\\\"'"
+check_state "the same with the quotes the other way round" unread hook_reg "perl -e \\\"exec '/x/scripts/personal-a-'.'hook'\\\""
+check_state "a quote that is not closed" unread hook_reg "true 'x"
 check_state "a second line" unread hook_reg 'true\ntrue'
 check_state "dropped errors before the end" unread hook_reg "true 2>/dev/null x"
 check_state "another redirect" unread hook_reg "true >/tmp/log 2>&1"
@@ -365,6 +369,7 @@ check_state "a longer name is another file" none hook_reg "/x/scripts/personal-a
 check_state "also in quotes" none hook_reg '\"/x y/scripts/personal-a-hook-local\" --flag'
 check_state "but not judged with a variable in the text" mentioned hook_reg '$HOME/scripts/personal-a-hook-local'
 check_state "so is one with a suffix" none hook_reg "/x/scripts/personal-a-hook.bak"
+check_state "and an editor's copy" none hook_reg "/x/scripts/personal-a-hook~"
 check_state "a directory whose name ends the same is not judged" mentioned hook_reg "/x/my-scripts/personal-a-hook"
 check_state "a status message naming the body is no registration" none hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
@@ -416,28 +421,41 @@ ask_file() (
   printf '%s\n' "$1" > "$hooks_dir/settings.json"
   permission_hooks_naming "$hooks_dir/settings.json" "${2:-/x/bin/ask}" || printf 'failed\n'
 )
-# ask_hook FIELDS [LAUNCHER] — the same for one command hook with FIELDS.
-ask_hook() { ask_file "{\"hooks\": {\"PermissionRequest\": [{\"matcher\": \"*\", \"hooks\": [{\"type\": \"command\", $1}]}]}}" "${2:-}"; }
+# ask_hook COMMAND [LAUNCHER] — the same for the entry Bridge One prints, with
+# COMMAND, a JSON string.
+ask_hook() { ask_file "{\"hooks\": {\"PermissionRequest\": [{\"matcher\": \"*\", \"hooks\": [{\"type\": \"command\", \"command\": $1, \"timeout\": 600}]}]}}" "${2:-}"; }
+# ask_entry FILTER — the same with the entry changed by the jq FILTER.
+ask_entry() {
+  ask_file "$(jq -n '{matcher: "*", hooks: [{type: "command", command: "exec /x/bin/ask", timeout: 600}]}
+    | '"$1"' | {hooks: {PermissionRequest: [.]}}')"
+}
 ask_two='{"hooks": [{"type": "command", "command": "/x/bin/ask"}]}'
-check_state "as Bridge One prints it" "1 exec" ask_hook "\"command\": \"exec '/x/bin/ask' 2>/dev/null\", \"timeout\": 600"
-check_state "with its errors shown" "1 exec" ask_hook "\"command\": \"exec '/x/bin/ask'\""
-check_state "a bare path that needs no quotes" "1 exec" ask_hook '"command": "exec /x/bin/ask 2>/dev/null"'
-check_state "a home with a blank and a quote" "1 exec" ask_hook "\"command\": \"exec '/x y'\\\\''s/ask' 2>/dev/null\"" "/x y's/ask"
-check_state "async said to be off" "1 exec" ask_hook '"command": "exec /x/bin/ask", "async": false'
-check_state "without exec, as it was printed before" "1 shell" ask_hook "\"command\": \"'/x/bin/ask' 2>/dev/null\""
-check_state "without exec, and bare" "1 shell" ask_hook '"command": "/x/bin/ask"'
-check_state "a bare path with a blank is two words" "1 other" ask_hook '"command": "exec /x y/ask"' "/x y/ask"
-check_state "the path as what another command prints" "1 other" ask_hook "\"command\": \"exec echo '/x/bin/ask'\""
-check_state "exec alone on the line before" "1 other" ask_hook "\"command\": \"exec\\n'/x/bin/ask' 2>/dev/null\""
-check_state "a second line" "1 other" ask_hook "\"command\": \"exec '/x/bin/ask' 2>/dev/null\\ntrue\""
-check_state "in a script for a shell" "1 other" ask_hook "\"command\": \"/bin/sh -c 'exec /x/bin/ask'\""
-check_state "with its answer dropped" "1 other" ask_hook "\"command\": \"exec '/x/bin/ask' >/dev/null 2>&1\""
-check_state "a longer path" "1 other" ask_hook '"command": "exec /x/bin/ask-local"'
-check_state "with args, which run no shell" "1 other" ask_hook '"command": "/x/bin/ask", "args": []'
-check_state "an async hook decides nothing" "1 other" ask_hook '"command": "exec /x/bin/ask", "async": true'
-check_state "a hook of another type" "1 other" ask_file '{"hooks": {"PermissionRequest": [{"hooks": [{"type": "prompt", "command": "exec /x/bin/ask"}]}]}}'
+check_state "as Bridge One prints it" "1 exec" ask_hook "\"exec '/x/bin/ask' 2>/dev/null\""
+check_state "with its errors shown" "1 exec" ask_hook "\"exec '/x/bin/ask'\""
+check_state "a bare path that needs no quotes" "1 exec" ask_hook '"exec /x/bin/ask 2>/dev/null"'
+check_state "every character a bare path may hold" "1 exec" ask_hook '"exec /x_@%+=:,.-/ask"' "/x_@%+=:,.-/ask"
+check_state "a home with a blank and a quote" "1 exec" ask_hook "\"exec '/x y'\\\\''s/ask' 2>/dev/null\"" "/x y's/ask"
+check_state "the keys in another order" "1 exec" ask_entry '{hooks, matcher}'
+check_state "without exec, as it was printed before" "1 shell" ask_hook "\"'/x/bin/ask' 2>/dev/null\""
+check_state "without exec, and bare" "1 shell" ask_hook '"/x/bin/ask"'
+check_state "a bare path with a blank is two words" "1 other" ask_hook '"exec /x y/ask"' "/x y/ask"
+check_state "the path as what another command prints" "1 other" ask_hook "\"exec echo '/x/bin/ask'\""
+check_state "exec alone on the line before" "1 other" ask_hook "\"exec\\n'/x/bin/ask' 2>/dev/null\""
+check_state "a second line" "1 other" ask_hook "\"exec '/x/bin/ask' 2>/dev/null\\ntrue\""
+check_state "in a script for a shell" "1 other" ask_hook "\"/bin/sh -c 'exec /x/bin/ask'\""
+check_state "with its answer dropped" "1 other" ask_hook "\"exec '/x/bin/ask' >/dev/null 2>&1\""
+check_state "a longer path" "1 other" ask_hook '"exec /x/bin/ask-local"'
+check_state "with args, which run no shell" "1 other" ask_entry '.hooks[0].args = []'
+check_state "an async hook decides nothing" "1 other" ask_entry '.hooks[0].async = true'
+check_state "nor does one that wakes the session later" "1 other" ask_entry '.hooks[0].asyncRewake = true'
+check_state "a key doctor does not know" "1 other" ask_entry '.hooks[0].other = 1'
+check_state "a hook of another type" "1 other" ask_entry '.hooks[0].type = "prompt"'
+check_state "a time too short to answer" "1 other" ask_entry '.hooks[0].timeout = 5'
+check_state "for one tool only" "1 other" ask_entry '.matcher = "Bash"'
+check_state "with a condition on the entry" "1 other" ask_entry '.other = 1'
+check_state "next to another hook in its entry" "1 other" ask_entry '.hooks += [{type: "command", command: "true"}]'
 check_state "two hooks" "2 several" ask_file "{\"hooks\": {\"PermissionRequest\": [$ask_two, $ask_two]}}"
-check_state "another launcher" "0 none" ask_hook '"command": "exec /y/bin/ask"'
+check_state "another launcher" "0 none" ask_hook '"exec /y/bin/ask"'
 check_state "on another event" "0 none" ask_file "{\"hooks\": {\"Stop\": [$ask_two]}}"
 check_state "no hooks" "0 none" ask_file '{}'
 check_state "hooks of another shape" "0 none" ask_file '{"hooks": {"PermissionRequest": ["/x/bin/ask", {"hooks": {"command": 1}}]}}'

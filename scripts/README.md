@@ -240,10 +240,10 @@ section ごとの内容は次のとおり。
   capability が off のときは、live の `~/.claude/settings.json` に登録が残っていないかを見る。safe-gh と quality loop は `~/.codex/hooks.json` も見る。
   shell の書き方は読み解かない。template が書く形なら、残っているとする。`type` が `command` で `args` が無く、command が絶対 path そのままか一重引用符で囲んだもの(前は `exec ` だけ、後ろは ` 2>/dev/null` か ` >/dev/null 2>&1` だけ)のこと。
   `hooks` の下に、ほかの形で body の file 名があれば(引数付き、二重引用符、変数、`cd` の後、`sh -c` の中、コメント、別の項目など)、動くかは判定せず、開いて見る手順を action に出す。
-  残っていないとするのは、`hooks` の下の文字列がどれも path の文字、空白、引用符だけでできていて(末尾の ` 2>/dev/null` と ` >/dev/null 2>&1` は可)、body の file 名がどこにも無いときだけ。`my-` で始まる、`-local` や `.bak` で終わるなど、名前の続くものは別の file とする。ただし `env -S<名前>` のように option に付けて書いたものは、その body とみなす。
+  残っていないとするのは、`hooks` の下の文字列がどれも path の文字、空白、それを囲む引用符だけでできていて(引用符の中に別の引用符は無い。末尾の ` 2>/dev/null` と ` >/dev/null 2>&1` は可)、body の file 名がどこにも無いときだけ。`my-` で始まる、`-local`・`.bak`・`~` で終わるなど、名前の続くものは別の file とする。ただし `env -S<名前>` のように option に付けて書いたものは、その body とみなす。
   body の file 名が `-` を含まない普通の語なら(Bridge One の `touch`)、body の最初の directory 名(`bridge-one`)も `hooks` の下のどこかにあるときだけ、その body とみなす。順序や、同じ文字列かどうかは問わない(#779)。`hooks` の外で決めた PATH や作業 directory から見つかる `touch` は、設定の file からは分からない。
-  `*`、`$`、`&&` などを含む文字列は、実行時に名前を組み立てられる。そこに file 名が見つからないときは、ok の代わりに「判定していない」の item を出す。
-  対象から除くのは、許可の rule と、何も実行しない `statusMessage`・`matcher`・`type`。別の名前の script や link を通して動く body と、引数の中の別の言語の code が組み立てる名前(`perl -e 'exec "personal-safe-"."gh-hook"'` など)は、設定の file からは分からない。
+  `*`、`$`、`&&`、引用符の中の引用符などを含む文字列は、実行時に名前を組み立てられる。そこに file 名が見つからないときは、ok の代わりに「判定していない」の item を出す。
+  対象から除くのは、許可の rule と、何も実行しない `statusMessage`・`matcher`・`type`。別の名前の script や link を通して動く body と、ほかの言語の 1 行の script が引用符なしで組み立てる名前は、設定の file からは分からない。
   残るのは、apply 前の flip、profile の切替、手で書いた登録。file ごとに action にし、`--actions-only` にも出す。中身は出さない。
   その profile が file を管理していれば `chezmoi apply` を、管理していなければ hook の項目を手で消す手順を出す(#200 / #201)。手で書いた設定と見分けられないので、file ごと消す手順は出さない。
   JSON でない file では、本文に path があれば、JSON に直して doctor をやり直す action を出す。
@@ -251,7 +251,7 @@ section ごとの内容は次のとおり。
 - Claude MCP exposure(report-only): `gateUnusedClaudeMcp` の deny(claude.ai の Gmail / Google Calendar / Google Drive / Claude Docs / Notion の connector と、template に列挙した Notion の書込 tool)の wired 状態。live の file も、server の側で増えた tool も見ない(#341・#744)。
 - tool call record hook(report-only): `enableToolCallRecordHook` の登録(SessionStart と PreToolUse / PostToolUse / PostToolUseFailure / PermissionDenied / PermissionRequest に `personal-tool-call-record-hook`)の wired 状態。配備された body があるかも見る(#353)。
 - 日本語の答えの guard(report-only): `enableJaReplyGuardHook` の登録(Stop に `personal-ja-reply-guard`)の wired 状態と、配備された body の有無(#497)。
-- Bridge One の hook(report-only): `enableBridgeOneHook` の登録(PermissionRequest の承認の hook と、記録用の `touch`・`tool-end`)の wired 状態と、配備された起動用の script の有無を、承認と記録用の 2 行に分けて出す。無くても承認は端末に戻り、記録が届かないだけなので fail にしない。決定を返す hook を手で足さない旨の注記も出す(#508)。work(claude-settings を持たない)で on のときは dangling とせず、管理外の `~/.claude/settings.json` の PermissionRequest の command に起動用の script の path が何回現れるかと、1 つならその形を読み(0 は未登録の warn。1 で、Bridge One の配備の script が表示する形なら ok、`exec` だけが無い前の形なら書き直す warn(#740)、ほかの形なら動くか未確認の warn。2 以上は 1 つにする warn。読めない・厳密な JSON の object 1 つでない (jq で読む。jq が無い・失敗するときも)・不在を確かめられない (親の dir に入れない) ときは未確認の warn)、起動用の script の有無と、決定は Mac の中からだけという制限は Bridge One の側が守る旨を出す(#512)。
+- Bridge One の hook(report-only): `enableBridgeOneHook` の登録(PermissionRequest の承認の hook と、記録用の `touch`・`tool-end`)の wired 状態と、配備された起動用の script の有無を、承認と記録用の 2 行に分けて出す。無くても承認は端末に戻り、記録が届かないだけなので fail にしない。決定を返す hook を手で足さない旨の注記も出す(#508)。work(claude-settings を持たない)で on のときは dangling とせず、管理外の `~/.claude/settings.json` の PermissionRequest の command に起動用の script の path が何回現れるかと、1 つならその entry を読み(0 は未登録の warn。1 で、matcher から timeout まで Bridge One の配備の script が表示する entry と同じなら ok、`exec` だけが無い前の形なら書き直す warn(#740)、ほかの形なら動くか未確認の warn。path が裸でも、redirect が無くても、同じとみなす。2 以上は 1 つにする warn。読めない・厳密な JSON の object 1 つでない (jq で読む。jq が無い・失敗するときも)・不在を確かめられない (親の dir に入れない) ときは未確認の warn)、起動用の script の有無と、決定は Mac の中からだけという制限は Bridge One の側が守る旨を出す(#512)。
 - 運用 instruction の更新の知らせ(report-only): `enableInstructionUpdateNoticeHook` の登録(SessionStart と UserPromptSubmit に `personal-instruction-update-notice`)の wired 状態と、配備された body の有無。見るのは配備した運用 instruction だけという注記も出す(#547)。
 - Claude Code telemetry(report-only、#556): `enableClaudeTelemetry=true` では送り先の local file の有無を報告する。
   false では、管理外も含めて live の `~/.claude/settings.json` に `"CLAUDE_CODE_ENABLE_TELEMETRY"` が残っているかを
