@@ -640,8 +640,8 @@ CI が止めないもの(漏れたまま merge できるので、PR の前に 1 
 4. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
    判定の書き方は `scripts/README.md` の「doctor と preflight の行の意味」。
 5. `scripts/preflight.sh` の表。apply が置き換える file は、宣言した path を順に見るので、足さなくても警告される(#768)。
-   `.local` への移し先のように、その file だけの案内があれば `replace_note` に、managed-by の見出しを置けない file なら
-   `no_header_possible` に足す。
+   `.local` への移し先のように、その file だけの案内があれば `replace_note` に足す。managed-by の見出しを置けない
+   file なら、`scripts/lib-policy.sh` の `no_header_possible` に足す。
 6. `.chezmoidata/backup-paths.yaml`。人が手で書く home の file を使うときに、載せるかを
    [config-ownership](config-ownership.md) の「管理に乗せてはいけないファイル」の決まりで決める。
 7. 機能の docs、`README.md` の表と docs の一覧、[config-ownership](config-ownership.md) の表、`scripts/README.md` の節

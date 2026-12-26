@@ -258,6 +258,30 @@ if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
 else
   miss "a list of the managed paths that cannot be read must be reported as not checked (exit $pf_rc)"
 fi
+# What placed_by_this_repo and module_active_for_profile answer when a read
+# fails: no header, whatever came before the failure, and 2 (not told), never
+# 1 (not active); a match needs no other program.
+printf '# Managed by chezmoi from kosako/dotfiles (test).\n' > "$fixture_home/header-file"
+pf_told=""
+placed_by_this_repo "$fixture_home/header-file" || pf_told="$pf_told header"
+(head() { command head "$@"; return 1; }; placed_by_this_repo "$fixture_home/header-file") && pf_told="$pf_told head"
+# pf_active RC MODULE — module_active_for_profile, with the functions the
+# subshell around it has replaced, returns RC for personal.
+pf_active() {
+  local rc=0
+  module_active_for_profile personal "$2" || rc=$?
+  [[ "$rc" -eq "$1" ]]
+}
+(grep() { return 2; }; pf_active 0 git-profile && pf_active 1 no-such-module) || pf_told="$pf_told grep"
+(profile_modules() { printf 'git-profile\n'; return 1; }; pf_active 2 git-profile) || pf_told="$pf_told modules"
+(module_requires() { return 1; }; pf_active 2 git-profile) || pf_told="$pf_told requires"
+(capability_value() { return 1; }; pf_active 2 supply-chain-npm) || pf_told="$pf_told capability"
+rm -f "$fixture_home/header-file"
+if [[ -z "$pf_told" ]]; then
+  pass "a read that fails gives no header and no inactive module"
+else
+  miss "a read that fails must give neither a header nor an inactive module:$pf_told"
+fi
 # Nor is a module whose policy cannot be read one the profile does not use:
 # it is named, its file is not called left as it is, and no ok is said, with
 # or without another file to tell.
@@ -276,6 +300,23 @@ if [[ "$pf_rc" -eq 0 ]] \
   pass "a module whose policy cannot be read is not called inactive, and leaves no ok"
 else
   miss "a module whose policy cannot be read must be reported as not checked (exit $pf_rc)"
+fi
+# The sections on the global gitignore and the git hook gates say so too,
+# and do not call the module inactive or the gates off.
+sed 's/^section "files apply replaces"$/module_requires() { [[ "$1" != git-hook-gates ]] || return 1; }; &/; s/^git_ignore_rc=0$/module_requires() { return 1; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+sed 's/^hook_gates_module=0$/&; capability_value() { return 1; }/; s/^corepack_mode=.*/corepack_mode=""/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+pf_unread="[warn] whether apply arms the commit gates is not checked: what profile personal says about git-hook-gates could not be read"
+if [[ "$pf_rc" -eq 0 ]] \
+  && expect_report "$pf_out" "$pf_unread" \
+    "[warn] whether core.excludesFile leads git away from the managed $perm_home/.config/git/ignore is not checked: whether profile personal uses git-ignore could not be read" \
+    ! "dangling capability" "git hook gates disabled" "agent-tools deploy" \
+  && expect_report "$pf_late_out" "$pf_unread" ! "dangling capability" "git hook gates disabled" "agent-tools deploy"; then
+  pass "a policy that cannot be read is not checked in the sections on the gitignore and the git hook gates"
+else
+  miss "the sections on the gitignore and the git hook gates must say that the policy could not be read (exit $pf_rc)"
 fi
 rm -rf "$pf_late"
 # A file in a directory that cannot be entered is not "absent" (#767).

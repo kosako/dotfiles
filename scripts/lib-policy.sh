@@ -2316,10 +2316,12 @@ no_header_possible() {
 # templates of this repo write (#768): within its first 5 lines, as a comment
 # of its own or as the description of a dashboard, and with the name of this
 # repo whole. Text that quotes the header, or that names another repo, is no
-# header. A FILE that cannot be read has none.
+# header. A FILE that cannot be read to there has none.
 placed_by_this_repo() {
-  [[ -n "$(head -n 5 -- "$1" 2>/dev/null \
-    | LC_ALL=C grep -aE '^[[:space:]]*(#|<!--|"description": ")[[:space:]]*Managed by chezmoi from kosako/dotfiles( \(|\.[[:space:]]|\.$)' || true)" ]]
+  local header
+  header="$(set -o pipefail; head -n 5 -- "$1" 2>/dev/null \
+    | LC_ALL=C grep -aE '^[[:space:]]*(#|<!--|"description": ")[[:space:]]*Managed by chezmoi from kosako/dotfiles( \(|\.[[:space:]]|\.$)')" || return 1
+  [[ -n "$header" ]]
 }
 
 # managed_module_paths — "MODULE<tab>PATH" for every path of every module. It
@@ -2427,13 +2429,11 @@ module_requires_is_bool() {
 module_active_for_profile() {
   local profile="$1"
   local module="$2"
-  local capability value has modules requires
+  local capability value has modules requires nl=$'\n'
 
-  # Capture, then test against a here-string. A `yq | grep -q` pipe
-  # would make yq exit with SIGPIPE once grep -q closes it early, which
-  # trips callers running under `set -o pipefail` (e.g. doctor.sh).
+  # Compared here, with no grep: one that fails would look like "not listed".
   modules="$(profile_modules "$profile")" || return 2
-  grep -Fxq -- "$module" <<< "$modules" || return 1
+  [[ "$nl$modules$nl" == *"$nl$module$nl"* ]] || return 1
 
   # Process substitution hides a failed read and can make a module active.
   requires="$(module_requires "$module")" || return 2
@@ -2441,7 +2441,7 @@ module_active_for_profile() {
     [[ -z "$capability" ]] && continue
     has="$(capability_value "$profile" "$capability")" || return 2
     [[ "$has" == "$value" ]] || return 1
-  done <<< "$requires"
+  done <<< "$requires" || return 2
   return 0
 }
 

@@ -227,7 +227,11 @@ done
 # one makes it read none), so report the state (value not shown): the managed
 # ~/.gitconfig does not pin it (docs/git-ignore.md).
 global_ignore="$HOME/.config/git/ignore"
-if module_active_for_profile "$profile" git-ignore; then
+git_ignore_rc=0
+module_active_for_profile "$profile" git-ignore || git_ignore_rc=$?
+if [[ "$git_ignore_rc" -gt 1 ]]; then
+  warn "whether core.excludesFile leads git away from the managed $global_ignore is not checked: whether profile $profile uses git-ignore could not be read"
+elif [[ "$git_ignore_rc" -eq 0 ]]; then
   if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_path_setting core.excludesFile)"
     case "$excludes_setting" in
@@ -279,10 +283,16 @@ fi
 # git-hook-gates module, .chezmoiignore keeps the shims and hooks.gitconfig
 # out of apply, so that case is a dangling capability as in doctor (#329).
 section "git hook gates (apply impact)"
-if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]] \
-  && ! module_active_for_profile "$profile" git-hook-gates; then
+hook_gates_module=0
+hook_gates_on="$(capability_value "$profile" enableGitHookGates)" || hook_gates_module=2
+if [[ "$hook_gates_on" == "true" && "$hook_gates_module" -eq 0 ]]; then
+  module_active_for_profile "$profile" git-hook-gates || hook_gates_module=$?
+fi
+if [[ "$hook_gates_module" -gt 1 ]]; then
+  warn "whether apply arms the commit gates is not checked: what profile $profile says about git-hook-gates could not be read"
+elif [[ "$hook_gates_module" -eq 1 ]]; then
   warn "enableGitHookGates=true but the git-hook-gates module is inactive for this profile (apply manages no shims or hooksPath — dangling capability)"
-elif [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
+elif [[ "$hook_gates_on" == "true" ]]; then
   hook_gates_deploy_dir="$HOME/.claude/agent-tools/scripts"
   hook_gates_missing=0
   hook_gates_unrunnable=0
