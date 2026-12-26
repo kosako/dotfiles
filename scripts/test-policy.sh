@@ -971,6 +971,10 @@ run_fail_contains \
   "all profiles rejects invalid data every profile shares" \
   "package missing source: chezmoi" \
   "$fixture/scripts/validate-policy.sh" --all
+run_fail_contains \
+  "all profiles still validates each profile after invalid shared data" \
+  "validating profile: work" \
+  "$fixture/scripts/validate-policy.sh" --all
 
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" \

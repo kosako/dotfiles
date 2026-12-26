@@ -710,16 +710,18 @@ policy_memo_load_caps "$known_caps_list"
 # validate_shared_data HEADING — the checks of the data every profile shares,
 # for --all and for one profile alike: written once, so that a check whose
 # failure is dropped fails the cases of both (#819). HEADING is the command
-# that prints the line before each: section, or : for none.
+# that prints the line before each: section, or : for none. A line that
+# cannot be written ends the run, as set -e would outside the `||` this is
+# called with.
 validate_shared_data() {
   local heading="$1" status=0
-  "$heading" "validating modules"
+  "$heading" "validating modules" || exit
   validate_modules || status=1
-  "$heading" "validating capability registry"
+  "$heading" "validating capability registry" || exit
   validate_capability_registry || status=1
-  "$heading" "validating packages"
+  "$heading" "validating packages" || exit
   validate_packages || status=1
-  "$heading" "validating backup paths"
+  "$heading" "validating backup paths" || exit
   validate_backup_paths || status=1
   return "$status"
 }
