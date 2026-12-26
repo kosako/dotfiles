@@ -4655,6 +4655,11 @@ report_ci_autostart_job() {
   launchd_job_loaded "CI runner autostart" "$ci_autostart_label" "$ci_autostart_plist" || return 0
   if [[ "$launchd_job_state" == running ]]; then
     ok "CI runner autostart: job $ci_autostart_label is loaded and running"
+    # The job runs on battery too, waiting for power with the VM down (#786).
+    bounded_probe pmset -g ps
+    if [[ "$probe_rc" == 0 && "$probe_lines" == "Now drawing from 'Battery Power'"* ]]; then
+      item "CI runner autostart: this Mac is on battery, so the job takes no CI jobs: it stops serve and the VM within a few minutes and waits for power (docs/ci-runner-autostart.md)"
+    fi
     if [[ "$launchd_job_end" == unknown ]]; then
       warn "CI runner autostart: how the run of job $ci_autostart_label before this one ended is not checked: launchctl print shows neither an exit code nor a signal"
     fi
@@ -4694,7 +4699,7 @@ if module_active_for_profile "$profile" ci-runner-autostart; then
       ok "CI runner autostart: runner config $ci_autostart_config present (contents never read; it names the repos a person approved)"
       ;;
     absent)
-      item "CI runner autostart: runner config $ci_autostart_config absent — serve stops with a config error (exit 2) until a person writes it (agent-tools docs/ci-runner.md)"
+      item "CI runner autostart: runner config $ci_autostart_config absent — the wrapper starts neither the VM nor serve until a person writes it (agent-tools docs/ci-runner.md)"
       ;;
     *)
       warn "CI runner autostart: runner config $ci_autostart_config could not be checked or is not a regular file — serve accepts only a regular file of this user (agent-tools docs/ci-runner.md)"

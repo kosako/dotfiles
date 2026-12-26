@@ -2739,7 +2739,12 @@ case "\$*" in
 esac
 exit 97
 SH
-chmod +x "$ca_fakebin/launchctl"
+cat > "$ca_fakebin/pmset" <<SH
+#!/bin/sh
+[ "\$*" = "-g ps" ] || exit 97
+cat $(shell_single_quote "$ca_state/power")
+SH
+chmod +x "$ca_fakebin/launchctl" "$ca_fakebin/pmset"
 # ca_print STATE LAST — what launchctl print shows, with the last exit code.
 ca_print() {
   launchd_print "$ca_label" "$ca_plist" "$1" "last exit code = $2"
@@ -2757,6 +2762,7 @@ ca_healthy() {
   chmod 755 "${ca_config%/*}"
   ca_print running '(never exited)' > "$ca_state/print-out"
   printf '0' > "$ca_state/print-rc"
+  printf "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t80%%; charging\n" > "$ca_state/power"
   : > "$ca_state/calls"
 }
 ca_doctor() {
@@ -2771,6 +2777,7 @@ ca_wrapper_ok="[ok] CI runner autostart: managed wrapper $ca_wrapper present and
 ca_runner_ok="[ok] CI runner autostart: runner body $ca_runner present"
 ca_config_ok="[ok] CI runner autostart: runner config $ca_config present (contents never read; it names the repos a person approved)"
 ca_running="[ok] CI runner autostart: job $ca_label is loaded and running"
+ca_on_battery="[info] - CI runner autostart: this Mac is on battery, so the job takes no CI jobs: it stops serve and the VM within a few minutes and waits for power (docs/ci-runner-autostart.md)"
 ca_print_call="launchctl print $ca_domain/$ca_label"
 ca_calls_are() {
   [[ "$(cat "$ca_state/calls")" == "$(printf '%s\n' "$@" | sed '/^$/d')" ]]
@@ -2781,7 +2788,7 @@ ca_healthy
 ca_expect "healthy -> ok for both files, the runner, its config and the running job" -- \
   "$ca_plist_ok" "$ca_wrapper_ok" "$ca_runner_ok" "$ca_config_ok" "$ca_running" \
   "$(launchd_definition_line "CI runner autostart")" \
-  ! "CI runner autostart job not checked" "not loaded" "loaded but" "CI runner autostart: how the run"
+  ! "CI runner autostart job not checked" "not loaded" "loaded but" "CI runner autostart: how the run" "$ca_on_battery"
 if ca_calls_are "$ca_print_call"; then
   ok "test passed: CI runner autostart check runs only the one launchctl print"
 else
@@ -2789,6 +2796,10 @@ else
   fail "test failed: CI runner autostart check must run exactly launchctl print $ca_domain/$ca_label"
   status=1
 fi
+# CA-1b) on battery the job runs too, but waits for power (#786).
+ca_healthy
+printf "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%%; discharging\n" > "$ca_state/power"
+ca_expect "running on battery -> ok, and that it waits for power" -- "$ca_running" "$ca_on_battery"
 # CA-2) not loaded (exit 113) -> item naming the bootstrap.
 ca_healthy
 : > "$ca_state/print-out"
@@ -2849,7 +2860,7 @@ ca_expect "runner missing -> warn" -- \
 ca_healthy
 rm -f "$ca_config"
 ca_expect "config absent -> item" -- \
-  "[info] - CI runner autostart: runner config $ca_config absent — serve stops with a config error (exit 2) until a person writes it (agent-tools docs/ci-runner.md)" \
+  "[info] - CI runner autostart: runner config $ca_config absent — the wrapper starts neither the VM nor serve until a person writes it (agent-tools docs/ci-runner.md)" \
   ! "$ca_config_ok"
 ca_healthy
 rm -f "$ca_config"

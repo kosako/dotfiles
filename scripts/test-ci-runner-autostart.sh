@@ -15,7 +15,9 @@ set -euo pipefail
 # ~/Library 0700 and the other agents in ~/Library/LaunchAgents untouched,
 # and (6) the wrapper starts serve only after the VM's file, the runner, the
 # start, the mount table, the default route, the guard's table and the VM's
-# DNS check out, with the same answers doctor's CI runner VM section reads (test-lib.sh).
+# DNS check out, with the same answers doctor's CI runner VM section reads (test-lib.sh),
+# and (7) a Mac on battery runs neither the VM nor serve, while a Mac
+# without a battery runs serve alone, as before (#786).
 # Renders into throwaway destinations; never touches the real home, never
 # talks to launchd or Colima (colima and the runner are fakes).
 
@@ -384,6 +386,7 @@ case "\$*" in
     [ -e "\$d/start-hang" ] && { trap '' TERM; while :; do sleep 1; done; }
     exit "\$(cat "\$d/start-rc")"
     ;;
+  "stop --profile ci") exit "\$(cat "\$d/stop-rc")" ;;
   "ssh --profile ci -- mount") n=mount ;;
   "ssh --profile ci -- ip -4 route show default") n=route ;;
   "ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard") n=nft ;;
@@ -410,13 +413,45 @@ chmod +x "$w_bin/colima"
 printf '#!/bin/sh\nsleep 30\n' > "$w_bin/linger"
 printf '#!/bin/sh\ntrap "" TERM\n: > "$1"\nwhile :; do sleep 1; done\n' > "$w_bin/stubborn"
 chmod +x "$w_bin/linger" "$w_bin/stubborn"
+# With serve-hold there, serve runs until its TERM (the shell takes it
+# within 0.2s) and records it, as the real one ends in order.
 cat > "$w_runner" <<SH
 #!/bin/sh
-printf '%s\n' "\$*" > $(shell_single_quote "$w_state/runner-argv")
+d=$(shell_single_quote "$w_state")
+printf '%s\n' "\$\$" > "\$d/runner-pid"
+printf '%s\n' "\$*" > "\$d/runner-argv"
+[ -e "\$d/serve-hold" ] || exit 0
+trap 'echo TERM >> "\$d/serve-end"; exit 0' TERM
+while [ -e "\$d/serve-hold" ]; do sleep 0.2; done
 SH
 chmod +x "$w_runner"
+mkdir -p "$w_home/.config/agent-tools"
+printf '{}\n' > "$w_home/.config/agent-tools/ci-runner.json"
+# What pmset -g ps prints: a desktop, a laptop on power, one on battery.
+w_power_none="Now drawing from 'AC Power'"
+w_power_ac="$w_power_none"$'\n'" -InternalBattery-0 (id=1234567)	80%; charging; 1:02 remaining present: true"
+w_power_battery="Now drawing from 'Battery Power'"$'\n'" -InternalBattery-0 (id=1234567)	80%; discharging; 5:02 remaining present: true"
+cat > "$w_bin/pmset" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$w_state")
+[ "\$*" = "-g ps" ] || exit 97
+echo x >> "\$d/power-reads"
+[ -e "\$d/power" ] || exit 1
+cat "\$d/power"
+SH
+cat > "$w_bin/caffeinate" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" > $(shell_single_quote "$w_state/caffeinate-argv")
+SH
+chmod +x "$w_bin/pmset" "$w_bin/caffeinate"
+# w_power TEXT — what pmset answers from now on (put in place at once).
+w_power() {
+  printf '%s\n' "$1" > "$w_state/power.new"
+  mv "$w_state/power.new" "$w_state/power"
+}
 w_nft_from_script="$(yq -r '.provision[0].script' "$w_home/.colima/ci/colima.yaml" | sed -n '/^table inet dotfiles_ci_guard {$/,/^}$/p')"
 w_start_call='colima start --profile ci --save-config=false'
+w_stop_call='colima stop --profile ci'
 w_mount_call='colima ssh --profile ci -- mount'
 w_route_call='colima ssh --profile ci -- ip -4 route show default'
 w_nft_call='colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard'
@@ -425,6 +460,8 @@ w_dns_call="colima ssh --profile ci -- sh -c $ci_vm_dns_script"
 # w_healthy — a guarded VM, the same answers as doctor's CV-1 (test-lib.sh).
 w_healthy() {
   printf '0' > "$w_state/start-rc"
+  printf '0' > "$w_state/stop-rc"
+  w_power "$w_power_none"
   printf '%s\n' "$ci_vm_mount_healthy" > "$w_state/mount-out"
   printf '0' > "$w_state/mount-rc"
   printf '%s\n' "$ci_vm_route_healthy" > "$w_state/route-out"
@@ -434,7 +471,8 @@ w_healthy() {
   printf '%s\n' "$ci_vm_dns_healthy" > "$w_state/dns-out"
   printf '0' > "$w_state/dns-rc"
   : > "$w_state/calls"
-  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger" "$w_state/mount-stubborn"
+  rm -f "$w_state/runner-argv" "$w_log" "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger" "$w_state/mount-stubborn" \
+    "$w_state/runner-pid" "$w_state/serve-hold" "$w_state/serve-end" "$w_state/caffeinate-argv" "$w_state/power-reads"
 }
 # w_run — the applied wrapper with the fake colima first on PATH.
 w_run() {
@@ -508,6 +546,7 @@ w_rc=0
 w_run || w_rc=$?
 if [[ "$w_rc" -eq 0 && "$(cat "$w_state/runner-argv" 2>/dev/null)" == "serve" ]] \
   && w_calls_are "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call" \
+  && [[ ! -e "$w_state/caffeinate-argv" && "$(grep -c . "$w_state/power-reads")" -eq 1 ]] \
   && grep -Fq "starting personal-ci-runner serve" "$w_log"; then
   ok "test passed: wrapper on a guarded VM -> colima start, the four reads, then exec personal-ci-runner serve"
 else
@@ -538,6 +577,12 @@ w_healthy
 mv "$w_runner" "$w_state/runner.aside"
 w_refuses "without the runner" "not starting: the runner"
 mv "$w_state/runner.aside" "$w_runner"
+# 6d2) No runner config -> nothing started: the VM of a Mac that serves no
+#      repo stays down (#786).
+w_healthy
+mv "$w_home/.config/agent-tools/ci-runner.json" "$w_state/config.aside"
+w_refuses "without the runner's config" "not starting: the runner's config"
+mv "$w_state/config.aside" "$w_home/.config/agent-tools/ci-runner.json"
 # 6e) colima start fails -> no read, no serve.
 w_healthy
 printf '1' > "$w_state/start-rc"
@@ -813,6 +858,172 @@ else
   status=1
 fi
 rm -f "$w_state/mount-hang" "$w_state/start-hang" "$w_state/mount-linger" "$w_state/mount-stubborn"
+
+section "ci-runner-autostart: power (#786)"
+
+# w_until SECONDS COMMAND... — wait until COMMAND succeeds; 1 when it never did.
+w_until() {
+  local limit="$1" from=$SECONDS
+  shift
+  until "$@"; do
+    (( SECONDS - from < limit )) || return 1
+    sleep 0.1
+  done
+}
+w_logged() { grep -Fq "ci-runner-autostart: $1" "$w_log" 2>/dev/null; }
+w_read_more_than() { [[ "$(grep -c . "$w_state/power-reads" 2>/dev/null)" -gt "$1" ]]; }
+w_gone() { ! kill -0 "$1" 2>/dev/null; }
+# 7a) A whole round of a laptop: on battery the VM goes down and nothing
+#     starts, on power it serves with the watcher and caffeinate beside it,
+#     and 30s after the plug is pulled serve gets one TERM. This run uses the
+#     wrapper's own numbers; the cases below use shorter ones. The limits
+#     are wide: on a loaded machine each step takes many times longer.
+w_healthy
+w_power "$w_power_battery"
+: > "$w_state/serve-hold"
+w_why=""
+w_start_bg
+w_until 90 w_read_more_than 1 || w_why+=" no second read while waiting;"
+w_calls_are "$w_stop_call" || w_why+=" on battery the calls are not one colima stop;"
+w_power "$w_power_ac"
+w_until 120 test -s "$w_state/runner-argv" || w_why+=" serve did not start on power;"
+w_calls_are "$w_stop_call" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_nft_call" "$w_dns_call" || w_why+=" wrong calls on power;"
+[[ "$(cat "$w_state/runner-pid" 2>/dev/null)" == "$w_pid" ]] || w_why+=" serve is not the process launchd started;"
+w_until 30 test -s "$w_state/caffeinate-argv" || true
+[[ "$(cat "$w_state/caffeinate-argv" 2>/dev/null)" == "-s -w $w_pid" ]] || w_why+=" caffeinate was not started for serve;"
+w_watcher="$(pgrep -P "$w_pid" perl || true)"
+[[ "$w_watcher" =~ ^[0-9]+$ ]] || w_why+=" not one watcher beside serve ($w_watcher);"
+w_power "$w_power_battery"
+w_started=$SECONDS
+w_watch 180
+w_took=$((SECONDS - w_started))
+[[ "$w_rc" == 0 && "$(cat "$w_state/serve-end" 2>/dev/null)" == TERM ]] || w_why+=" serve did not end with one TERM (rc $w_rc);"
+[[ "$w_took" -ge 29 ]] || w_why+=" serve ended after ${w_took}s;"
+w_logged "on battery: stopping VM ci and waiting for power" && w_logged "on power again" \
+  && w_logged "on battery: stopping serve and any job it runs" || w_why+=" a log line is missing;"
+[[ ! "$w_watcher" =~ ^[0-9]+$ ]] || w_until 30 w_gone "$w_watcher" || w_why+=" the watcher outlived serve;"
+if [[ -z "$w_why" ]]; then
+  ok "test passed: a laptop waits on battery with the VM down, serves on power, and stops ${w_took}s after the plug is pulled"
+else
+  printf 'why:%s\ncalls:\n%s\nlog:\n%s\n' "$w_why" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: a laptop must run the VM and serve on power only"
+  status=1
+fi
+# 7b) TERM (bootout) while it waits for power -> 143, nothing left, the VM
+#     not started.
+w_healthy
+w_power "$w_power_battery"
+w_start_bg
+w_child=""
+w_waits_for_power() { w_child="$(pgrep -P "$w_pid" sleep)"; }
+w_until 60 w_waits_for_power || true
+kill -TERM "$w_pid" 2>/dev/null || true
+# Less than the 15s the sleep takes: the trap must not wait for it.
+w_watch 12
+if [[ "$w_rc" == 143 && ! -e "$w_state/runner-argv" && "$w_child" =~ ^[0-9]+$ ]] && w_gone "$w_child" && w_calls_are "$w_stop_call"; then
+  ok "test passed: TERM while it waits for power -> 143, nothing left, the VM not started"
+else
+  printf 'rc=%s child=%s\ncalls:\n%s\n' "$w_rc" "$w_child" "$(cat "$w_state/calls")" >&2
+  fail "test failed: a TERM must end the wait for power with 143 and leave nothing"
+  status=1
+fi
+# 7c) The VM cannot be stopped -> exit 1 (launchd tries again), no serve.
+w_healthy
+w_power "$w_power_battery"
+printf '1' > "$w_state/stop-rc"
+w_start_bg
+w_watch 60
+if [[ "$w_rc" == 1 && ! -e "$w_state/runner-argv" ]] && w_calls_are "$w_stop_call" \
+  && w_logged "colima stop --profile ci failed (exit 1), so the VM may still run on battery"; then
+  ok "test passed: wrapper on battery when the VM does not stop -> exit 1, serve not started"
+else
+  printf 'rc=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: a VM that does not stop on battery must end the wrapper with 1, not leave it waiting"
+  status=1
+fi
+# 7d) Power that cannot be read at the start -> it serves (a desktop's CI
+#     must not stop over a failed read), with the watcher beside it, and
+#     the watcher ends when serve ends on its own.
+w_healthy
+rm -f "$w_state/power"
+w_start_bg
+w_serve=$w_pid
+w_watch 60
+w_no_watcher() { pgrep_absent " $w_serve 10 4\$"; }
+w_left=0
+if ! w_until 30 w_no_watcher; then
+  w_left=1
+  pkill -KILL -f " $w_serve 10 4\$" || true
+fi
+w_until 30 test -s "$w_state/caffeinate-argv" || true
+if [[ "$w_rc" == 0 && "$(cat "$w_state/runner-argv" 2>/dev/null)" == serve && -s "$w_state/caffeinate-argv" && "$w_left" -eq 0 ]]; then
+  ok "test passed: power that cannot be read -> serve runs, with the watcher and caffeinate, and the watcher ends with it"
+else
+  printf 'rc=%s watcher left=%s\nlog:\n%s\n' "$w_rc" "$w_left" "$(cat "$w_log" 2>/dev/null)" >&2
+  fail "test failed: power that cannot be read must not keep serve from running, nor leave a watcher behind"
+  status=1
+fi
+# 7e) The watcher itself, taken from the applied wrapper, over answers in a
+#     row, 0.3s apart, with 3 in a row to stop. w_watcher_run ANSWERS — one
+#     letter per read (b battery, a on power, x a read that fails, f one that
+#     says battery and fails; the last one repeats); prints "TERM <reads>"
+#     when it stopped the process it stands beside, "none" when that ran on
+#     over 12 reads. "outlived" is added when the watcher is still there
+#     after that process ended (it is stopped then, never left behind).
+w_harness="$personal_root/watch-harness.sh"
+{
+  sed -n "/^watch_pl='/,/^'\$/p" "$wrapper"
+  printf '%s\n' '/usr/bin/perl -e "$watch_pl" "$$" 0.3 3 </dev/null >/dev/null &' 'echo "$!" > "$2"' 'exec "$1"'
+} > "$w_harness"
+mkdir -p "$personal_root/seqbin"
+cat > "$personal_root/seqbin/pmset" <<SH
+#!/bin/sh
+d=$(shell_single_quote "$w_state")
+echo x >> "\$d/seq-reads"
+n=\$(grep -c x "\$d/seq-reads")
+s=\$(cat "\$d/seq")
+[ "\$n" -le "\${#s}" ] || n=\${#s}
+case "\$(printf '%s' "\$s" | cut -c"\$n")" in
+  b) printf "Now drawing from 'Battery Power'\n -InternalBattery-0\n" ;;
+  a) printf "Now drawing from 'AC Power'\n -InternalBattery-0 was on 'Battery Power'\n" ;;
+  f) printf "Now drawing from 'Battery Power'\n"; exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$personal_root/seqbin/pmset"
+w_watcher_run() {
+  local pid watcher=""
+  w_seq_read_12() { [[ -e "$w_state/serve-end" ]] || [[ "$(grep -c x "$w_state/seq-reads" 2>/dev/null)" -ge 12 ]]; }
+  w_seq_watcher() { watcher="$(cat "$w_state/seq-watcher" 2>/dev/null)"; [[ -n "$watcher" ]]; }
+  printf '%s' "$1" > "$w_state/seq"
+  rm -f "$w_state/seq-reads" "$w_state/serve-end" "$w_state/seq-watcher"
+  : > "$w_state/serve-hold"
+  PATH="$personal_root/seqbin:/usr/bin:/bin" /bin/bash "$w_harness" "$w_runner" "$w_state/seq-watcher" >/dev/null 2>&1 </dev/null &
+  pid=$!
+  w_until 30 w_seq_watcher || printf 'no watcher '
+  w_until 60 w_seq_read_12 || printf 'too few reads '
+  if [[ -e "$w_state/serve-end" ]]; then
+    printf 'TERM %s' "$(grep -c x "$w_state/seq-reads")"
+  else
+    printf 'none'
+  fi
+  rm -f "$w_state/serve-hold"
+  wait "$pid" 2>/dev/null || true
+  if [[ -n "$watcher" ]] && ! w_until 10 w_gone "$watcher"; then
+    kill -KILL "$watcher" 2>/dev/null || true
+    printf ' outlived'
+  fi
+}
+w_healthy
+for w_case in "bbb=TERM 3" "aabbb=TERM 5" "bbabbb=TERM 6" "bbxbbb=TERM 6" "bbfbbb=TERM 6" "a=none" "x=none" "f=none" "bba=none"; do
+  w_got="$(w_watcher_run "${w_case%%=*}")"
+  if [[ "$w_got" == "${w_case#*=}" ]]; then
+    ok "test passed: the watcher over the reads ${w_case%%=*} -> $w_got"
+  else
+    fail "test failed: the watcher over the reads ${w_case%%=*}: want ${w_case#*=}, got $w_got"
+    status=1
+  fi
+done
 # 6p) Whatever way the wrapper ended above (serve, a refusal, the deadline,
 #     a signal), it left no directory for the VM's answers behind.
 if [[ -z "$(ls -A "$w_tmp")" ]]; then
