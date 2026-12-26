@@ -8,6 +8,10 @@
 # TERM reaches serve itself. Whatever it cannot confirm stops it before serve (exit 1; launchd
 # starts it again after the plist's ThrottleInterval).
 #
+# A Mac on battery takes no jobs (#786): the wrapper stops the VM and waits
+# for power, and beside serve a watcher ends serve once the Mac has been on
+# battery for 30s; launchd then starts the wrapper again, which waits.
+#
 # Colima starts the VM even when the guard's provision script fails, and
 # nobody reads the start output here. So the guard is read back from the VM
 # with the same reads and the same expected table as doctor's "CI runner VM"
@@ -19,6 +23,7 @@ set -u
 profile=ci
 config="$HOME/.colima/$profile/colima.yaml"
 runner="$HOME/.claude/agent-tools/scripts/personal-ci-runner"
+runner_config="$HOME/.config/agent-tools/ci-runner.json"
 table=dotfiles_ci_guard
 log="$HOME/Library/Logs/dotfiles-ci-runner.log"
 
@@ -136,6 +141,68 @@ bounded_pl='
     exit $code;
 '
 
+# watch_pl (perl: PID SECONDS TIMES) — end PID, the serve this process is a
+# child of, with one TERM once TIMES reads in a row, SECONDS apart, say
+# "Battery Power". Any other answer, and a read that fails or takes 10s,
+# starts the count again: only a clear answer stops a job. It ends within a
+# second of serve, whatever ended it, also in the middle of a read: a process
+# whose parent is gone has another getppid, so it never signals a pid that
+# was taken again. A read is over when pmset has ended, not when its output
+# has (Codex review, PR #788), and a TERM to this process (the wrapper's trap,
+# before serve is there) takes the read with it.
+watch_pl='
+    use POSIX ();
+    my ($serve, $every, $times) = @ARGV;
+    my ($seen, $child) = (0, 0);
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
+    $SIG{TERM} = $SIG{INT} = $SIG{HUP} = sub {
+      kill("KILL", $child) if $child;
+      POSIX::_exit(143);
+    };
+    while (getppid() == $serve) {
+      my ($answer, $read) = ("");
+      if (pipe($read, my $write)) {
+        POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
+        $child = fork();
+        if (defined $child && $child == 0) {
+          $SIG{TERM} = $SIG{INT} = $SIG{HUP} = "DEFAULT";
+          POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $held);
+          open(STDOUT, ">&", $write) && exec { "pmset" } "pmset", "-g", "ps";
+          POSIX::_exit(127);
+        }
+        $child = 0 unless defined $child;
+        POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $held);
+        close($write);
+      }
+      for (my $tick = 0; $child && $tick < 100 && getppid() == $serve; $tick += 1) {
+        if (waitpid($child, POSIX::WNOHANG()) == $child) {
+          $child = 0;
+          my $ready = "";
+          vec($ready, fileno($read), 1) = 1;
+          sysread($read, $answer, 4096) if $? == 0 && select($ready, undef, undef, 0) > 0;
+          last;
+        }
+        select(undef, undef, undef, 0.1);
+      }
+      if ($child) {
+        kill("KILL", $child);
+        waitpid($child, 0) if getppid() == $serve;
+        $child = 0;
+      }
+      $seen = $answer =~ /\ANow drawing from \x27Battery Power\x27/ ? $seen + 1 : 0;
+      if ($seen >= $times) {
+        last if getppid() != $serve;
+        my $now = POSIX::strftime("%Y-%m-%dT%H:%M:%S%z", localtime);
+        syswrite(STDOUT, "$now ci-runner-autostart: on battery: stopping serve and any job it runs\n");
+        kill("TERM", $serve);
+        last;
+      }
+      for (my $left = $every; $left > 0 && getppid() == $serve; $left -= 1) {
+        select(undef, undef, undef, $left < 1 ? $left : 1);
+      }
+    }
+'
+
 # A signal from launchd (bootout, logout) reaches this script only: the
 # commands run in groups of their own. bounded_pl runs in the background and
 # is waited for, so the trap runs at once (a trap waits for a foreground
@@ -193,6 +260,48 @@ read_vm() {
   answer="$(cat "$tmp/out")"
 }
 
+# read_power — what the Mac runs on, into $power: battery, ac (it has a
+# battery, and is plugged in), none (no battery: a desktop) or unknown.
+read_power() {
+  power=unknown
+  : > "$tmp/out"
+  run 10 "$tmp/out" pmset -g ps || return 0
+  case "$(cat "$tmp/out")" in
+    "Now drawing from 'Battery Power'"*) power=battery ;;
+    "Now drawing from 'AC Power'"*InternalBattery*) power=ac ;;
+    "Now drawing from 'AC Power'"*) power=none ;;
+  esac
+}
+
+if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart.XXXXXX")"; then
+  tmp=""
+  say "not starting: no temporary directory for the VM's answers"
+  exit 1
+fi
+
+# On battery nothing runs: the VM goes down, and this waits for power. It
+# comes before any refusal, or a VM left running would stay up on battery.
+# Once the Mac is known to be on battery, a read that fails is no power
+# either.
+read_power
+if [[ "$power" == battery ]]; then
+  say "on battery: stopping VM $profile and waiting for power"
+  rc=0
+  run 300 - colima stop --profile "$profile" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    say "colima stop --profile $profile failed (exit $rc), so the VM may still run on battery"
+    exit 1
+  fi
+  while [[ "$power" != ac && "$power" != none ]]; do
+    sleep 15 &
+    wait "$!"
+    read_power
+  done
+  say "on power again"
+fi
+
+# The files the start needs, looked at right before it: the wait above has no
+# limit, and a file can go away meanwhile (Codex review, PR #788).
 if [[ ! -f "$config" ]]; then
   say "not starting: the managed VM file $config is missing (colima start --profile $profile without it makes a VM on Colima's defaults, which share \$HOME writable); run chezmoi apply"
   exit 1
@@ -201,10 +310,8 @@ if [[ ! -x "$runner" ]]; then
   say "not starting: the runner $runner is missing or not executable (agent-tools sync deploys it)"
   exit 1
 fi
-
-if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart.XXXXXX")"; then
-  tmp=""
-  say "not starting: no temporary directory for the VM's answers"
+if [[ ! -f "$runner_config" ]]; then
+  say "not starting: the runner's config $runner_config is missing (a person writes it with the repos this Mac serves; agent-tools docs/ci-runner.md)"
   exit 1
 fi
 
@@ -307,7 +414,26 @@ case "$(grep . <<< "$answer")" in
     ;;
 esac
 
+# The plug may have been pulled while the VM started: no serve then, or it
+# would take a job. launchd starts this again, which stops the VM and waits.
+if [[ "$power" != none ]]; then
+  read_power
+  if [[ "$power" == battery ]]; then
+    say "not starting serve: on battery since the VM was started"
+    exit 0
+  fi
+fi
+
 say "VM $profile is up with no host share, its guard and working DNS; starting personal-ci-runner serve"
+# On a Mac with a battery (or when that could not be read) two children go
+# beside serve: the watcher, and caffeinate, which keeps the Mac awake on
+# power only (-s) and ends with serve (-w). exec keeps this pid, so both are
+# serve's children; serve waits only for the children it started. A desktop
+# runs serve alone.
+if [[ "$power" != none ]]; then
+  /usr/bin/perl -e "$watch_pl" "$$" 10 4 </dev/null &
+  caffeinate -s -w "$$" </dev/null &
+fi
 # exec skips the EXIT trap: clean up first, and let serve take the signals.
 cleanup
 trap - EXIT TERM INT HUP
