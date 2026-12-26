@@ -181,8 +181,8 @@ login の常駐の登録の有無は、別の節「CI runner autostart」が見�
 
 - 塞ぐのは host の gateway だけ(2026-11-29 に決めた)。host の全 interface で待ち受ける service には、host の LAN の address
   と Tailscale の address の両方で、container から届く(2026-12-23 に、`--cap-drop ALL` の container から port 1 つで測った。
-  gateway 宛は同じ port で落ちた)。同じ経路なので、LAN と tailnet のほかの機器にも届くとみなす(相手には接続していない)。
-  届く先を internet だけにするなら、private の address の範囲も塞ぐ(別に決める)。
+  gateway 宛は同じ port で落ちた)。VM の IPv4 の規則は gateway のほかの宛先を落とさないので、LAN と tailnet のほかの機器にも
+  届きうるとみなす(測っていない)。届く先を internet だけにするなら、private の address の範囲も塞ぐ(別に決める)。
 - 規則は VM の中にある。VM の中で root になれる process は外せる。job は container の中で、capability を持たずに動く
   (runner が `--cap-drop ALL` と `no-new-privileges` で起動する)ので、container の中からは VM の規則を変えられない。
 - DNS の script が IP を書くのは起動のときだけ。動いている間に DHCP の IP が変わると、次の起動まで名前を引けない(起きたことは無い)。
