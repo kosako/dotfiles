@@ -2011,10 +2011,43 @@ fi
 # relapses) with no signal. Report-only: chezmoi status is read-only and a
 # pending-intake drift is expected operation (docs/claude-settings.md), so
 # drift is a warn, never an exit-code change.
+# report_apply_source — the directory a chezmoi apply writes from and what is
+# checked out there (#764): from another branch than main, an apply writes
+# work that is not merged. Uncommitted changes are not counted: to count them
+# git can start other programs (a filter, an fsmonitor), and what they change
+# in this home is in the drift. git runs under `env -i`, so an exported
+# GIT_DIR does not lead it to another repository. Non-zero when the state
+# lock left it unread.
+report_apply_source() {
+  local dir branch commit git_there
+  if ! chezmoi_ask source-path; then
+    [[ "$chezmoi_rc" != locked ]] || return 1
+    warn "apply source not checked: chezmoi source-path failed"
+    return 0
+  fi
+  dir="$chezmoi_out"
+  if [[ -n "$dir" && "$(path_state "$dir")" == absent ]]; then
+    item "chezmoi has no source directory for this home yet"
+    return 0
+  fi
+  git_there=(env -i PATH="$PATH" HOME="$HOME" git -C "$dir")
+  if [[ -z "$dir" ]] || ! commit="$("${git_there[@]}" rev-parse --short --verify HEAD 2>/dev/null)"; then
+    warn "apply source not checked: no commit could be read in ${dir:+"$(display_safe "$dir") "}(not a git repository this user can read, or one without a commit)"
+    return 0
+  fi
+  branch="$("${git_there[@]}" symbolic-ref --short -q HEAD 2>/dev/null)" || branch=""
+  if [[ "$branch" == main ]]; then
+    ok "chezmoi apply writes from $(display_safe "$dir") (main at $commit)"
+  else
+    action "chezmoi apply writes from $(display_safe "$dir") ($(display_safe "${branch:-no branch}") at $commit), not from main — an apply writes what is checked out there, merged or not" \
+      "\$ git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try what is there"
+  fi
+}
+
 section "managed drift (report-only)"
 if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found; skipping drift check"
-elif ! chezmoi_ask status; then
+elif ! report_apply_source || ! chezmoi_ask status; then
   # Without a chezmoi config file this home is simply not initialized (test
   # fixtures, pre-bootstrap). With one, the failure is a config / template
   # error (a profile typo, a broken template) that also breaks apply, so it

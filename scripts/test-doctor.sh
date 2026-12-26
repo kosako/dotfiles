@@ -10805,6 +10805,7 @@ fi
 case "$1" in
   --version) echo "chezmoi version v0.0-fake" ;;
   data) printf '%s\n' "$FAKE_DATA"; exit "${FAKE_DATA_RC:-0}" ;;
+  source-path) printf '%s\n' "$FAKE_SOURCE"; exit "${FAKE_SOURCE_RC:-0}" ;;
   status)
     [ -z "$FAKE_STATUS_ERR" ] || { printf '%s\n' "$FAKE_STATUS_ERR" >&2; exit 1; }
     [ -z "$FAKE_STATUS" ] || printf '%s\n' "$FAKE_STATUS" ;;
@@ -10922,6 +10923,8 @@ as_path=""
 as_expect "AS-e: a lock is an action of its own, never a config error" personal FAKE_LOCK=status -- \
   "[ok] profile personal is this Mac's (chezmoi config)" "[warn] $as_locked" "        answer or stop that chezmoi, then run doctor again" \
   "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:"
+as_expect "AS-e: the same when the lock is met first for the source directory" personal FAKE_LOCK=source-path -- \
+  "[warn] $as_locked" "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:" "apply source not checked"
 as_ended "AS-e: chezmoi data that meets the lock is the lock's action alone" work FAKE_LOCK=data -- "[info] 1. $as_locked"
 as_lock_line="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
 for as_err in "chezmoi: template: x: $as_lock_line" "$as_lock_line"$'\nand more' "chezmoi: template: x"$'\n'"$as_lock_line now"; do
@@ -10938,7 +10941,52 @@ fi
 rm -rf "$as_home/.config/chezmoi"
 doctor_expect "AS-f: a home without chezmoi and its config is judged" env -i PATH="$as_nocz:/usr/bin:/bin" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
   "$SCRIPT_DIR/doctor.sh" work -- "[warn] chezmoi not found" "$as_step_rm" ! "is not judged for profile" "the report ends here"
-rm -rf "$as_home" "$as_fakebin" "$as_nocz"
+#     AS-g) the directory an apply writes from, a repository made without the
+#           host's config and hooks: main is ok, another branch or none is an
+#           action, whatever repository an exported GIT_DIR names. One that
+#           could not be read is a warning, never an ok.
+as_src="$fixture_home/as src"
+as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" -c user.name=t -c user.email=t@example.invalid "$@"; }
+mkdir -p "$as_src/below"
+as_git init -q --template= -b main
+as_expect "AS-g: a source without a commit is not checked" personal FAKE_SOURCE="$as_src" -- \
+  "[warn] apply source not checked: no commit could be read in $as_src (not a git repository this user can read, or one without a commit)" \
+  ! "chezmoi apply writes from"
+as_git commit -q --allow-empty -m init
+as_commit="$(as_git rev-parse --short HEAD)"
+as_expect "AS-g: main is ok, from a directory below the top too" personal FAKE_SOURCE="$as_src/below" -- \
+  "[ok] chezmoi apply writes from $as_src/below (main at $as_commit)" ! "not from main" "apply source not checked"
+as_git switch -q -c main-2
+for as_at in main-2 "no branch"; do
+  [[ "$as_at" == main-2 ]] || as_git switch -q --detach
+  as_expect "AS-g: $as_at is an action" personal FAKE_SOURCE="$as_src" -- \
+    "[warn] chezmoi apply writes from $as_src ($as_at at $as_commit), not from main — an apply writes what is checked out there, merged or not" \
+    "        \$ git -C $(shell_quote_safe "$as_src") status   # go back to main before any chezmoi apply, unless you mean to try what is there" \
+    "[ok] no drift: managed files match the source state" ! "[ok] chezmoi apply writes from"
+done
+as_git switch -q main
+as_other="$fixture_home/as-other"
+mkdir -p "$as_other"
+env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_other" init -q --template= -b other
+as_expect "AS-g: an exported GIT_DIR does not name the source" personal FAKE_SOURCE="$as_src" GIT_DIR="$as_other/.git" GIT_WORK_TREE="$as_other" -- \
+  "[ok] chezmoi apply writes from $as_src (main at $as_commit)" ! "not from main" "apply source not checked"
+as_expect "AS-g: a source-path that fails is not checked, never ok" personal FAKE_SOURCE="$as_src" FAKE_SOURCE_RC=1 -- \
+  "[warn] apply source not checked: chezmoi source-path failed" "[ok] no drift: managed files match the source state" \
+  ! "chezmoi apply writes from" "holds its state lock"
+cd "$as_src" # an empty path means the current directory to git
+as_expect "AS-g: a source-path without an answer is not checked, and is not the current directory" personal FAKE_SOURCE= -- \
+  "~[warn] apply source not checked: no commit could be read in (not a git repository" ! "chezmoi apply writes from"
+cd "$OLDPWD"
+as_expect "AS-g: a source that is not there yet is not a warning" personal FAKE_SOURCE="$as_home/none" -- \
+  "[info] - chezmoi has no source directory for this home yet" ! "apply source not checked" "chezmoi apply writes from"
+if [[ "$(id -u)" != "0" ]]; then
+  mkdir -p "$as_home/shut/src"
+  chmod 600 "$as_home/shut"
+  as_expect "AS-g: one behind a directory that cannot be searched is not one that is not there" personal FAKE_SOURCE="$as_home/shut/src" -- \
+    "~[warn] apply source not checked: no commit could be read in $as_home/shut/src" ! "no source directory for this home yet"
+  chmod 700 "$as_home/shut"
+fi
+rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src" "$as_other"
 
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
