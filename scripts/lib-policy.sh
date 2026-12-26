@@ -374,6 +374,32 @@ action_first() {
   ACTION_STEPS+=(${steps[@]+"${steps[@]}"})
 }
 
+# action_slot — keep the next place in the list for one action whose facts are
+# read last of all, right before the list is printed.
+# action_in_slot [REASON STEP...] — put the action there; the place goes away
+# when there is none.
+action_slot() {
+  ACTION_REASONS+=("")
+  ACTION_STEPS+=("")
+}
+
+action_in_slot() {
+  local -a reasons steps
+  local i
+  reasons=(${ACTION_REASONS[@]+"${ACTION_REASONS[@]}"})
+  steps=(${ACTION_STEPS[@]+"${ACTION_STEPS[@]}"})
+  ACTION_REASONS=()
+  ACTION_STEPS=()
+  for ((i = 0; i < ${#reasons[@]}; i++)); do
+    if [[ -n "${reasons[$i]}" ]]; then
+      ACTION_REASONS+=("${reasons[$i]}")
+      ACTION_STEPS+=("${steps[$i]}")
+    elif [[ $# -gt 0 ]]; then
+      action "$@"
+    fi
+  done
+}
+
 # report_actions — print the numbered summary of everything `action`
 # recorded (always printed, even under POLICY_REPORT_QUIET), then how many
 # warnings it leaves out: "none" is only said when there are none of those
@@ -2195,6 +2221,25 @@ module_paths() {
   m="$module" yq '.modules[strenv(m)].paths[]?' "$MODULES_FILE"
 }
 
+# managed_module_paths — "MODULE<tab>PATH" for every path of every module. It
+# fails when one of the lists cannot be read to its end; what it printed by
+# then is no answer (#767). Nor is a list without a path: yq gives that, and
+# exits 0, for a file that is empty.
+managed_module_paths() {
+  local modules module paths managed_path listed=0
+  modules="$(known_modules)" || return 1
+  while IFS= read -r module; do
+    [[ -n "$module" ]] || continue
+    paths="$(module_paths "$module")" || return 1
+    while IFS= read -r managed_path; do
+      [[ -n "$managed_path" ]] || continue
+      printf '%s\t%s\n' "$module" "$managed_path"
+      listed=1
+    done <<< "$paths"
+  done <<< "$modules"
+  [[ "$listed" -eq 1 ]]
+}
+
 # module_paths_shape MODULE — yaml_string_list of MODULE's paths.
 module_paths_shape() {
   policy_memo_mod_index "$1" && return 0
@@ -3127,6 +3172,60 @@ git_default_excludes_file() {
   [[ -n "$xdg" ]] || xdg="$HOME/.config"
   while [[ "$xdg" == */ ]]; do xdg="${xdg%/}"; done
   printf '%s/git/ignore\n' "$xdg"
+}
+
+# path_state PATH — what is at PATH, the file a link there points to included,
+# in a word (#767):
+#   file      a regular file
+#   directory
+#   other     something else: a pipe, a socket, a device
+#   absent    nothing, for certain
+#   unknown   neither is seen, and it cannot be told to be missing
+# Only `absent` may be called missing. Opening it tells the reason [[ -e ]]
+# hides, as cd does in absence_confirmed: ENOENT and ENOTDIR mean missing,
+# EACCES, ELOOP and the rest that it could not be told. Each answer is of
+# something seen: "there, and not a regular file" would call one that came
+# after the first look `other` (Codex review on PR #778). A pipe is told
+# before the open, which would wait for a writer; only one that comes in
+# between the two could still make it wait.
+path_state() {
+  local err
+  if [[ -f "$1" ]]; then
+    printf 'file\n'
+  elif [[ -d "$1" ]]; then
+    printf 'directory\n'
+  elif [[ -p "$1" || -S "$1" || -b "$1" || -c "$1" ]]; then
+    printf 'other\n'
+  elif err="$( (LC_ALL=C; : < "$1") 2>&1)"; then
+    printf 'unknown\n' # it came in between
+  else
+    case "$err" in
+      *": No such file or directory" | *": Not a directory") printf 'absent\n' ;;
+      *) printf 'unknown\n' ;;
+    esac
+  fi
+}
+
+# npmrc_credentials FILE — whether FILE, an npmrc, names a credential now
+# (#767): `yes N` on N lines, `no` also when there is no such file, `unknown`
+# when it could not be told. By the name of the key alone, in a comment too;
+# no value is read or printed.
+npmrc_credentials() {
+  local lines rc=0
+  case "$(path_state "$1")" in
+    file) ;;
+    unknown) printf 'unknown\n'; return 0 ;;
+    *) printf 'no\n'; return 0 ;;
+  esac
+  # grep exits 1 for a count of 0 and above that when it could not read.
+  lines="$(grep -cE '_(auth|password)' "$1" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 0 && "$lines" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'yes %s\n' "$lines"
+  elif [[ "$rc" -eq 1 ]]; then
+    printf 'no\n'
+  else
+    printf 'unknown\n'
+  fi
 }
 
 # git_excludes_file_setting — classify core.excludesFile the way git resolves

@@ -66,6 +66,125 @@ else
   ok "test passed: every step that applies one target comes from chezmoi_apply_step"
 fi
 
+section "unit: a place in the list of actions that is filled last (#767)"
+# slot_list [REASON STEP...] — the list with an action before the place, one
+# after it, one that goes first, and this one in it.
+slot_list() {
+  ACTION_REASONS=()
+  ACTION_STEPS=()
+  {
+    action before b1
+    action_slot
+    action after a1 a2
+    action_first first f1
+    action_in_slot "$@"
+  } 2>/dev/null
+  report_actions | sed -e 1d -e 's/^\[info\] //' -e 's/^        /  /' | tr '\n' '/'
+}
+check_state "filled" "1. first/  f1/2. before/  b1/3. in it/  s1/  s2/4. after/  a1/  a2/" slot_list "in it" s1 s2
+check_state "left empty, it is gone" "1. first/  f1/2. before/  b1/3. after/  a1/  a2/" slot_list
+
+section "unit: what is at a path, and what cannot be told (#767)"
+at_dir="$step_dir/at"
+mkdir -p "$at_dir/dir" "$at_dir/shut"
+: > "$at_dir/file"
+: > "$at_dir/shut/file"
+ln -s file "$at_dir/link"
+ln -s none "$at_dir/dangling"
+ln -s loop "$at_dir/loop"
+ln -s shut/file "$at_dir/link-shut"
+check_state "a file" file path_state "$at_dir/file"
+check_state "a link to one" file path_state "$at_dir/link"
+check_state "a directory" directory path_state "$at_dir/dir"
+check_state "a device" other path_state /dev/null
+mkfifo "$at_dir/pipe"
+check_state "a pipe, which it does not open" other path_state "$at_dir/pipe"
+# state_late PATH — path_state when its first look did not see a file there.
+state_late() {
+  local first='[[ -f "$1" ]]' body
+  body="$(declare -f path_state)"
+  [[ "$body" == *"$first"* ]] || { echo "no first look"; return 0; }
+  eval "${body%%"$first"*}false${body#*"$first"}"
+  path_state "$1"
+}
+check_state "a file that came after the first look" unknown state_late "$at_dir/file"
+check_state "nothing there at any look" absent state_late "$at_dir/none"
+check_state "nothing at a path" absent path_state "$at_dir/none"
+check_state "nor in a directory that is not there" absent path_state "$at_dir/none/x"
+check_state "nothing at the end of a link" absent path_state "$at_dir/dangling"
+check_state "a file where a directory should be" absent path_state "$at_dir/file/x"
+check_state "a link to itself cannot be told" unknown path_state "$at_dir/loop"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 000 "$at_dir/shut"
+  check_state "a file in a directory that cannot be entered" unknown path_state "$at_dir/shut/file"
+  check_state "one that is not there cannot be told either" unknown path_state "$at_dir/shut/none"
+  check_state "a link into such a directory" unknown path_state "$at_dir/link-shut"
+  chmod 700 "$at_dir/shut"
+fi
+chmod 000 "$at_dir/file"
+check_state "a file that cannot be read is there" file path_state "$at_dir/file"
+
+section "unit: whether an npmrc names a credential (#767)"
+rc_file="$at_dir/npmrc"
+printf 'ignore-scripts=true\n' > "$rc_file"
+check_state "an npmrc without one" no npmrc_credentials "$rc_file"
+: > "$rc_file"
+check_state "an empty one" no npmrc_credentials "$rc_file"
+printf 'a=b\n//r/:_authToken=x\n# _auth\n_password = y\n' > "$rc_file"
+check_state "every line that names one, in a comment too" "yes 3" npmrc_credentials "$rc_file"
+check_state "no npmrc names none" no npmrc_credentials "$at_dir/none"
+check_state "nor does a directory" no npmrc_credentials "$at_dir/dir"
+check_state "a link to itself may" unknown npmrc_credentials "$at_dir/loop"
+# rc_grep RC TEXT — the answer with a grep that prints TEXT and exits RC.
+rc_grep() {
+  local grep_rc="$1" grep_says="$2"
+  # shellcheck disable=SC2329
+  grep() { printf '%s' "$grep_says"; return "$grep_rc"; }
+  npmrc_credentials "$rc_file"
+  unset -f grep
+}
+check_state "a count that failed is no count" unknown rc_grep 2 3
+check_state "nor is one that ended with 1" no rc_grep 1 3
+check_state "nor a 0 that ended with 0" unknown rc_grep 0 0
+check_state "nor no text" unknown rc_grep 0 ""
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  chmod 000 "$rc_file"
+  check_state "one that cannot be read may name one" unknown npmrc_credentials "$rc_file"
+  chmod 600 "$rc_file"
+fi
+
+section "unit: the paths of every module, or none of them (#767)"
+# paths_seen MODULES_RC PATHS_RC — managed_module_paths with two modules, in
+# one line; the list of modules and that of the second one end with these.
+paths_seen() {
+  local modules_rc="$1" paths_rc="$2" listed
+  if listed="$(
+    known_modules() { printf 'one\ntwo\n'; return "$modules_rc"; }
+    module_paths() {
+      [[ "$1" != one ]] || { printf 'a\nb c\n'; return 0; }
+      printf 'd\n'
+      return "$paths_rc"
+    }
+    managed_module_paths
+  )"; then
+    printf '%s\n' "${listed//$'\n'/;}"
+  else
+    echo failed
+  fi
+}
+check_state "both lists are read" $'one\ta;one\tb c;two\td' paths_seen 0 0
+check_state "the list of modules fails after it printed them" failed paths_seen 1 0
+check_state "the paths of one module fail after they were printed" failed paths_seen 0 1
+# paths_of TEXT — managed_module_paths with a module file that holds TEXT.
+paths_of() {
+  local MODULES_FILE="$at_dir/modules.yaml"
+  printf '%s\n' "$1" > "$MODULES_FILE"
+  if managed_module_paths; then echo read; else echo failed; fi
+}
+check_state "a file without a module lists nothing to look for" failed paths_of ""
+check_state "nor does one whose modules have no path" failed paths_of "modules: {no-such-module: {}}"
+check_state "a path is listed" $'no-such-module\ta b\nread' paths_of "modules: {no-such-module: {paths: [a b]}}"
+
 section "unit: agent-tools targets that are not deployed (#761)"
 check_state "nothing missing" none agent_tools_missing_state 0 0 0
 check_state "nothing missing does not depend on the register" none agent_tools_missing_state 0 null 2

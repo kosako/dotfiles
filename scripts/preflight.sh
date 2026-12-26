@@ -46,14 +46,21 @@ else
   warn "Xcode Command Line Tools: not configured"
 fi
 
+# report_existing FILE [EXISTS_NOTE [ABSENT_NOTE]] — whether there is a file,
+# or a link, that apply would replace; "absent" only when that is certain.
+report_existing() {
+  local state=link
+  [[ -L "$1" ]] || state="$(path_state "$1")"
+  case "$state" in
+    absent) ok "absent: $1${3:-}" ;;
+    unknown) warn "whether $1 exists cannot be told" ;;
+    *) warn "exists: $1${2:-}" ;;
+  esac
+}
+
 section "existing home files"
-for file in "$HOME/.gitconfig" "$HOME/.npmrc"; do
-  if [[ -e "$file" ]]; then
-    warn "exists: $file"
-  else
-    ok "absent: $file"
-  fi
-done
+report_existing "$HOME/.gitconfig"
+report_existing "$HOME/.npmrc"
 
 section "shell config (apply impact)"
 # When shell-extra is active for this profile, apply replaces ~/.zshenv,
@@ -258,29 +265,34 @@ section "config directory permission"
 # docs/directory-convention.md).
 config_dir="$HOME/.config"
 if [[ -L "$config_dir" ]]; then
-  warn "$config_dir is a symlink; apply may replace or follow it (verify with chezmoi diff)"
-elif [[ -d "$config_dir" ]]; then
-  config_mode="$(file_mode "$config_dir" 2>/dev/null || echo unknown)"
-  if [[ "$config_mode" == "700" ]]; then
-    ok "$config_dir mode already 0700"
-  else
-    warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
-  fi
+  warn "$config_dir is a symlink; apply may replace or follow it (verify with: chezmoi diff $(shell_quote_safe "$config_dir"))"
 else
-  item "$config_dir absent; apply will create it at 0700"
+  case "$(path_state "$config_dir")" in
+    absent) item "$config_dir absent; apply will create it at 0700" ;;
+    unknown) warn "whether $config_dir exists cannot be told" ;;
+    directory)
+      # A stat that fails gave no mode, whatever it printed.
+      config_mode="$(file_mode "$config_dir" 2>/dev/null)" || config_mode=""
+      if [[ ! "$config_mode" =~ ^[0-7]+$ ]]; then
+        warn "the mode of $config_dir could not be read; apply manages it at 0700 (private_dot_config)"
+      elif [[ "$config_mode" == "700" ]]; then
+        ok "$config_dir mode already 0700"
+      else
+        warn "$config_dir mode is $config_mode; apply manages it at 0700 (private_dot_config)"
+      fi ;;
+    *) warn "$config_dir is not a directory, and apply needs one there: move it away first" ;;
+  esac
 fi
 
 section "existing Git config"
-if [[ -e "$HOME/.config/git/config" ]]; then
-  warn "exists: $HOME/.config/git/config"
-else
-  ok "absent: $HOME/.config/git/config"
-fi
+report_existing "$HOME/.config/git/config"
 for context in personal work client sandbox agent; do
   identity_file="$HOME/.config/git/$context.gitconfig"
-  if [[ -e "$identity_file" ]]; then
-    item "identity file already present: $identity_file"
-  fi
+  case "$(path_state "$identity_file")" in
+    absent) ;;
+    unknown) warn "whether the identity file $identity_file exists cannot be told" ;;
+    *) item "identity file already present: $identity_file" ;;
+  esac
 done
 # git-ignore apply impact (#248): with the module active, apply replaces
 # ~/.config/git/ignore — git's default global excludes file — with the
@@ -293,11 +305,9 @@ done
 # the managed ~/.gitconfig does not pin it (docs/git-ignore.md).
 global_ignore="$HOME/.config/git/ignore"
 if module_active_for_profile "$profile" git-ignore; then
-  if [[ -e "$global_ignore" ]]; then
-    warn "exists: $global_ignore — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)"
-  else
-    ok "absent: $global_ignore (apply creates the managed global gitignore)"
-  fi
+  report_existing "$global_ignore" \
+    " — apply (git-ignore) replaces it; git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first, then diff (see docs/git-ignore.md)" \
+    " (apply creates the managed global gitignore)"
   if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_excludes_file_setting)"
     case "$excludes_setting" in
@@ -317,8 +327,12 @@ if module_active_for_profile "$profile" git-ignore; then
         ;;
     esac
   fi
-elif [[ -e "$global_ignore" ]]; then
-  item "exists: $global_ignore — not managed for profile $profile (left as-is)"
+else
+  case "$(path_state "$global_ignore")" in
+    absent) ;;
+    unknown) warn "whether $global_ignore exists cannot be told (not managed for profile $profile)" ;;
+    *) item "exists: $global_ignore — not managed for profile $profile (left as-is)" ;;
+  esac
 fi
 if command -v git >/dev/null 2>&1; then
   if git config --global --get user.name >/dev/null 2>&1; then

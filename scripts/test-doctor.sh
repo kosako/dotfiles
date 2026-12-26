@@ -6861,8 +6861,8 @@ chmod +x "$hg_fakecz/chezmoi"
 hg_listed=1 PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
   "[info] 1. ${hg_wired_incomplete#"[warn] "}" "${hg_redeploy_steps}personal-git-identity-gate" "$hg_disarms_step" \
   "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)" \
-  "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff)" \
-  "[warn] drift: MM .npmrc (inspect with: chezmoi diff)" \
+  "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-push"))" \
+  "[warn] drift: MM .npmrc (a diff shows any credential the file names: look in the file first)" \
   ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply" \
   "enableGitHookGates=false"
 #        --actions-only ends with the same list and the same count.
@@ -6877,8 +6877,8 @@ fi
 # HG-2c) with the deploy complete the same status is plain drift, file by file.
 hg_setup 1 "${hg_all[@]}"
 PATH="$hg_fakecz:$PATH" hg_expect "wired + complete deploy + the same chezmoi status -> each file its own drift action" -- \
-  "[warn] drift:  D .config/git-hook-gates/hooks.gitconfig (inspect with: chezmoi diff)" \
-  "[warn] drift: MD .config/git-hook-gates/hooks/pre-commit (inspect with: chezmoi diff)" \
+  "[warn] drift:  D .config/git-hook-gates/hooks.gitconfig (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks.gitconfig"))" \
+  "[warn] drift: MD .config/git-hook-gates/hooks/pre-commit (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-commit"))" \
   ! "files of the git hook gates, which the next chezmoi apply removes" "agent-tools deploy is incomplete"
 rm -rf "$hg_fakecz"
 # HG-3) wired + all four present but one gate not executable -> the same.
@@ -7002,6 +7002,18 @@ else
     "$(hg_unrunnable_unwired personal-git-hook-dispatcher)" "[warn] $hg_fix_reason" "$hg_fix_ls" "$hg_fix_lsl" "$hg_fix_how" "$hg_fix_apply" \
     ! "$hg_complete" "$hg_both_incomplete" "after agent-tools has deployed the dispatcher"
   hg_fix_first_ok "not wired + an unreadable dispatcher (0100)"
+  # A credential in ~/.npmrc is dealt with after that, and still before every
+  # chezmoi step (Codex review on PR #778).
+  printf '_authToken=secret-placeholder-value\n' > "$hg_home/.npmrc"
+  hg_order="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1 \
+    | awk -v fix="$hg_fix_how" '$0 == fix { print "fix" } /^        edit .*npmrc: revoke/ { print "npmrc" } /^        [$] .*chezmoi / && !n++ { print "chezmoi" }' | tr '\n' ' ')" || true
+  rm -f "$hg_home/.npmrc"
+  if [[ "$hg_order" == "fix npmrc chezmoi " ]]; then
+    ok "test passed: the repair of the gates, then a credential in ~/.npmrc, then the first chezmoi step"
+  else
+    fail "test failed: want the repair of the gates, then a credential in ~/.npmrc, then the first chezmoi step (got: $hg_order)"
+    status=1
+  fi
 fi
 if hg_other="$(other_owner_exec_file)"; then
   hg_fix_lines personal-ai-trailer-gate
@@ -7532,7 +7544,7 @@ cat > "$na_fakebin/chezmoi" <<'SH'
 case "$1" in
   --version) echo "chezmoi version v0.0.0-fake" ;;
   data) echo '{"profile":"personal"}' ;;
-  status) printf '%s\n' " M .gitconfig" "MM .npmrc" ;;
+  status) printf '%s\n' " M .gitconfig" "MM .zshrc" ;;
   *) exit 0 ;;
 esac
 SH
@@ -7604,7 +7616,7 @@ if na_only="$(HOME="$na_home" PATH="$na_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" p
   #            status (" M x") must yield "~/x", not "~/M x" (the path
   #            starts after the fixed two status columns + space).
   if grep -F -q -- "        \$ chezmoi diff $na_home/.gitconfig   #" <<< "$na_only" \
-    && grep -F -q -- "        \$ chezmoi diff $na_home/.npmrc   #" <<< "$na_only" \
+    && grep -F -q -- "        \$ chezmoi diff $na_home/.zshrc   #" <<< "$na_only" \
     && ! grep -F -q -- "/M .gitconfig" <<< "$na_only"; then
     ok "test passed: drift steps point at the path after the two status columns (' M x' -> ~/x)"
   else
@@ -9764,9 +9776,9 @@ rm -rf "$cp_bin" "$cp_sysbin"
 # DRIFT-A) A credential in ~/.npmrc is warned by the number of lines that
 # name one (a comment or a value too: the managed file names none), its value
 # never appears in the output, and doctor stays exit 0 (#148); the managed-by
-# header on its line 1 is ok'd. npm logout is named for a registry's own
-# token line only, the rest is taken out by hand first: npm runs no command
-# with an unscoped one there (Codex review on PR #769). The status check
+# header on its line 1 is ok'd. npm logout comes after the credentials to be
+# taken out by hand: npm runs no command with an unscoped one there (Codex
+# review on PR #769). The status check
 # itself must skip — as not-initialized when chezmoi exists (fixture homes
 # carry no chezmoi state), as not-found where it does not (the CI validate
 # job has no chezmoi).
@@ -9780,7 +9792,27 @@ mkdir -p "$dr_home"
 dr_npmrc="$(shell_quote_safe "$dr_home/.npmrc")"
 dr_by_hand="        edit $dr_npmrc: revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line"
 dr_logout="        for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line"
-dr_apply="        \$ chezmoi apply $dr_npmrc"
+# What shows, replaces or deletes the file is in words, after a look in it,
+# and never a command to paste: dr_marked CMD... prints what CMD does, and
+# marks every command that names the file, but the look at its mode.
+dr_marked() {
+  "$@" 2>&1 | sed '/^ *[$] .*npmrc/{/^ *[$] ls -ld /!s/^/to paste:/;}'
+  return "${PIPESTATUS[0]}"
+}
+dr_see="        open $dr_npmrc in an editor and look for _auth, _authToken and _password, in comments too"
+dr_apply="        when the file names none, run chezmoi apply on this file alone, which puts the managed one back"
+dr_drift="[warn] drift: MM .npmrc (a diff shows any credential the file names: look in the file first)"
+dr_diff_see="$dr_see: revoke each one where it was issued, then delete its line"
+dr_diff="        when the file names none, run chezmoi diff on this file alone, then chezmoi apply on it"
+dr_rm_see="$dr_see: revoke each one that is no longer used, where it was issued, since nothing says what to revoke once the file is gone"
+dr_rm="        then delete the file if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)"
+dr_pasted=("to paste:" "chezmoi diff $dr_npmrc" "chezmoi apply $dr_npmrc" "rm -i $dr_npmrc" "chezmoi diff)" "chezmoi diff   #")
+dr_named="npmrc has 1 line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)"
+# Second in these runs: the repair of the commit gates is always first, and
+# names no chezmoi command.
+dr_ahead="[info] 2. whether npmrc names a credential could not be told, and chezmoi apply would take away one that is still to be revoked"
+dr_look="        \$ ls -ld $dr_npmrc   # this user needs read permission on it, and search permission on the directories above it; then run doctor again before any chezmoi apply"
+dr_nohead="[warn] whether $dr_home/.npmrc carries the managed-by header could not be told"
 # dr_plant LINE... — a managed ~/.npmrc with these lines after its own.
 dr_plant() {
   printf '%s\n' "# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce)." "ignore-scripts=true" "$@" > "$dr_home/.npmrc"
@@ -9789,11 +9821,11 @@ dr_plant "  //registry.npmjs.org/:_authToken = secret-placeholder-value" "_authT
   "_auth = secret-placeholder-value" "//example.invalid/:_password=secret-placeholder-value" \
   "# //example.invalid/:_authToken=secret-placeholder-value" "note=a //b/:_authToken=secret-placeholder-value"
 dr_rc=0
-dr_out="$(HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || dr_rc=$?
+dr_out="$(dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal)" || dr_rc=$?
 if [[ "$dr_rc" -eq 0 ]] \
   && expect_report "$dr_out" \
     "[warn] npmrc has 6 line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \
-    "[ok] npmrc managed-by header present" "~$drift_skip" ! "secret-placeholder-value" "npmrc names no credential" \
+    "[ok] npmrc managed-by header present" "~$drift_skip" ! "secret-placeholder-value" "npmrc names no credential" "${dr_pasted[@]}" \
   && steps_consecutive "$dr_out" "$dr_by_hand" "$dr_logout" && steps_consecutive "$dr_out" "$dr_logout" "$dr_apply"; then
   ok "test passed: npmrc credential lines warned by count, values never echoed, the ones npm logout cannot take first; header ok; uninitialized home skips the status check"
 else
@@ -9803,10 +9835,11 @@ else
 fi
 
 #     With a chezmoi that reports ~/.npmrc as drifted, the credentials' action
-#     still comes before every chezmoi step of the list, and no step diffs
-#     the file: the diff would show them, and an apply first would take away
-#     what revoking them needs (Codex review on PR #769). Each kind of line
-#     alone gets its own steps only.
+#     still comes before every chezmoi step of the list, and the diff of the
+#     file is no command to paste: it would show them, and an apply first
+#     would take away what revoking them needs (Codex review on PR #769).
+#     Another drifted file's diff names that file, since a bare chezmoi diff
+#     shows them all.
 dr_fakecz="$fixture_home/dr-fakecz"
 mkdir -p "$dr_fakecz"
 cat > "$dr_fakecz/chezmoi" <<'SH'
@@ -9818,31 +9851,158 @@ case "$1" in
 esac
 SH
 chmod +x "$dr_fakecz/chezmoi"
-# dr_drifted LABEL STEP ABSENT_STEP — one run on the planted file.
-dr_drifted() {
-  local out rc=0 first
-  out="$(HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || rc=$?
-  first="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$out" | grep -F '        $ chezmoi ' | head -n 1 || true)"
-  if [[ "$rc" -eq 0 && "$first" == "$dr_apply" ]] \
-    && steps_consecutive "$out" "$2" "$dr_apply" \
-    && expect_report "$out" \
-      "[warn] drift: MM .npmrc — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps" \
-      "[warn] drift:  M .zshrc (inspect with: chezmoi diff)" \
-      ! "$3" "\$ npm logout" "chezmoi diff $dr_npmrc" "drift: MM .npmrc (inspect" "no drift: managed files" "secret-placeholder-value" \
-    && unlisted_count_ok "$out" 1; then
-    ok "test passed: a drifted npmrc with $1 -> its steps come before every chezmoi step, and no diff of the file"
+# dr_listed LABEL DOCTOR — one run of DOCTOR with that chezmoi.
+# In the list, the steps for the credential come before every chezmoi step.
+dr_listed() {
+  local label="$1" doctor="$2" out rc=0 order
+  shift 2
+  out="$(dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$doctor" personal)" || rc=$?
+  order="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$out" \
+    | awk -v apply="$dr_apply" '$0 == apply { print "npmrc" } /^ +[$] .*chezmoi / && !n++ { print "chezmoi" }' | tr '\n' ' ')"
+  if [[ "$rc" -eq 0 && "$order" == "npmrc chezmoi " ]] \
+    && steps_consecutive "$out" "[info] 2. $dr_named" "$dr_by_hand" && steps_consecutive "$out" "$dr_by_hand" "$dr_logout" \
+    && steps_consecutive "$out" "$dr_logout" "$dr_apply" && steps_consecutive "$out" "$dr_diff_see" "$dr_diff" \
+    && expect_report "$out" "$dr_drift" \
+      "[warn] drift:  M .zshrc (inspect with: chezmoi diff $(shell_quote_safe "$dr_home/.zshrc"))" \
+      ! "\$ npm logout" "${dr_pasted[@]}" "npmrc names no" "no drift: managed files" "secret-placeholder-value" \
+    && unlisted_count_ok "$out" 0; then
+    ok "test passed: $label"
   else
     printf '%s\n' "${out:-<no output>}" >&2
-    fail "test failed: a drifted npmrc with $1 -> want its steps before every chezmoi step and no diff of the file (exit $rc, first chezmoi step: ${first:-none})"
+    fail "test failed: $label -> want the steps for the credential second, before every chezmoi step, and no command that shows the file (exit $rc, order: ${order:-none})"
     status=1
   fi
 }
 dr_plant "//registry.npmjs.org/:_authToken=secret-placeholder-value"
-dr_drifted "a registry's token" "$dr_logout" "$dr_by_hand"
-dr_plant "; //registry.npmjs.org/:_authToken=secret-placeholder-value"
-dr_drifted "a token in a comment" "$dr_by_hand" "$dr_logout"
+dr_listed "a drifted npmrc with a credential -> its steps come before every chezmoi step, and its diff is in words" "$SCRIPT_DIR/doctor.sh"
+#     The file is read once, after every other section: what it holds by then
+#     decides, whatever it held before (Codex review on PR #778). Here it
+#     changes in the last section before that reading.
+dr_repo="$fixture_home/.dotfiles-npm-late"
+copy_repo_fixture "$dr_repo"
+sed 's|^section "project roots"$|cp "$HOME/late-npmrc" "$HOME/.npmrc"; &|' "$SCRIPT_DIR/doctor.sh" > "$dr_repo/scripts/doctor-late.sh"
+chmod +x "$dr_repo/scripts/doctor-late.sh"
+dr_plant "_password=secret-placeholder-value"
+mv "$dr_home/.npmrc" "$dr_home/late-npmrc"
+dr_plant
+dr_listed "a credential that came while doctor ran -> the same steps, in the same place" "$dr_repo/scripts/doctor-late.sh"
+mv "$dr_home/.npmrc" "$dr_home/with-npmrc"
+dr_plant
+mv "$dr_home/.npmrc" "$dr_home/late-npmrc"
+mv "$dr_home/with-npmrc" "$dr_home/.npmrc"
+doctor_expect "one that went while doctor ran -> no action for it, and the diff is still in words" \
+  dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$dr_repo/scripts/doctor-late.sh" personal -- \
+  "[ok] npmrc names no credential (_auth, _authToken, _password)" "$dr_drift" "$dr_diff_see" "$dr_diff" ! "that name a credential" "$dr_by_hand" "secret-placeholder-value" "${dr_pasted[@]}"
+rm -f "$dr_home/late-npmrc"
+#     Where the mode does not manage the file, it is a leftover to delete,
+#     and once it is gone nothing says what to revoke: the deletion is in
+#     words too, after a look. Any other leftover has a command for it. And a
+#     module list that cannot be read to its end leaves the scan undone,
+#     whatever it gave.
+set_capability_all "$dr_repo" npmHardeningMode report
 dr_plant "_authToken=secret-placeholder-value"
-dr_drifted "a token without a registry" "$dr_by_hand" "$dr_logout"
+doctor_expect "a leftover npmrc under npmHardeningMode=report -> the deletion is in words, after a look for a credential" \
+  dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$dr_repo/scripts/doctor.sh" personal -- \
+  "[warn] managed-by header but not managed for profile personal: $dr_home/.npmrc (orphan from another profile?)" "$dr_rm_see" "$dr_rm" "$dr_drift" "$dr_diff_see" "$dr_diff" \
+  ! "${dr_pasted[@]}" "that name a credential" "npmrc names no" "secret-placeholder-value"
+dr_other="$dr_home/.config/herdr/config.toml"
+mkdir -p "${dr_other%/*}"
+printf '# Managed by chezmoi\n' > "$dr_other"
+dr_rc=0
+dr_out="$(dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work)" || dr_rc=$?
+if [[ "$dr_rc" -eq 0 ]] && steps_consecutive "$dr_out" "$dr_rm_see" "$dr_rm" \
+  && expect_report "$dr_out" \
+    "        \$ rm -i $(shell_quote_safe "$dr_other")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)" \
+    ! "${dr_pasted[@]}" "secret-placeholder-value"; then
+  ok "test passed: a leftover npmrc on work -> the look for a credential comes right before its deletion; another leftover beside it has a command"
+else
+  printf '%s\n' "$dr_out" >&2
+  fail "test failed: a leftover npmrc on work -> want the look for a credential right before its deletion, and a command for the other leftover (exit $dr_rc)"
+  status=1
+fi
+rm -rf "${dr_other%/*}"
+sed 's/^section "managed-path orphans"$/managed_module_paths() { printf "supply-chain-npm\\t.npmrc\\n"; return 1; }; &/' \
+  "$dr_repo/scripts/doctor.sh" > "$dr_repo/scripts/doctor-nolist.sh"
+chmod +x "$dr_repo/scripts/doctor-nolist.sh"
+doctor_expect "a module list that fails leaves the orphan scan undone" \
+  env HOME="$dr_home" XDG_CONFIG_HOME='' "$dr_repo/scripts/doctor-nolist.sh" personal -- \
+  "[warn] the paths of the modules could not be read (.chezmoidata/modules.yaml), so leftovers of another profile are not looked for" \
+  ! "no managed-path orphans" "managed-by header but not managed"
+rm -rf "$dr_repo"
+#     The first line of the file is not kept in a variable, which bash -x
+#     would show: it may be the credential (Codex review on PR #778).
+printf '_authToken=secret-placeholder-value\n' > "$dr_home/.npmrc"
+doctor_expect "a trace of doctor shows no credential" env HOME="$dr_home" XDG_CONFIG_HOME='' "$BASH" -x "$SCRIPT_DIR/doctor.sh" personal -- \
+  "[warn] npmrc lacks the managed-by header (overwritten by a tool? once it names no credential, chezmoi apply restores it)" ! "secret-placeholder-value"
+dr_plant "_authToken=secret-placeholder-value"
+
+# DRIFT-A2) Unreadable (#767), it is neither clean nor headerless; and for
+# work, which does not manage it, the orphan scan says it could not look
+# instead of "no managed-path orphans". Skipped as root (root reads mode 000).
+if [[ "$(id -u)" != "0" ]]; then
+  chmod 000 "$dr_home/.npmrc"
+  doctor_expect "an unreadable ~/.npmrc is not checked, never clean" dr_marked env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_fakecz:$PATH" "$SCRIPT_DIR/doctor.sh" personal -- \
+    "$dr_nohead" "$dr_ahead" "$dr_look" "$dr_drift" "$dr_diff_see" "$dr_diff" \
+    ! "${dr_pasted[@]}" "npmrc names no" "npmrc lacks" "Permission denied" "no managed-path orphans"
+  doctor_expect "an unreadable ~/.npmrc leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] could not read $dr_home/.npmrc, so whether it carries the managed-by header is not checked" \
+    ! "no managed-path orphans"
+  chmod 600 "$dr_home/.npmrc"
+fi
+# Readable, but one of the two reads of it gives no answer: a grep that
+# failed, whatever it printed, or that ended with 0 and printed no count.
+# The other read keeps its line. That the file may name a credential comes
+# right after the repair of the gates, ahead of the whole chezmoi apply that
+# another action names (Codex review on PR #778).
+dr_bin="$fixture_home/dr-bin"
+mkdir -p "$dr_bin"
+printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) [ ! -p /dev/stdin ] || cat > /dev/null; printf "%%s" "$DR_SAYS"; exit "$DR_RC" ;; esac\nexec /usr/bin/grep "$@"\n' > "$dr_bin/grep"
+printf '#!/bin/sh\ncase "$*" in *"$DR_FAIL"*) echo "# Managed by chezmoi"; exit 1 ;; esac\nexec /usr/bin/head "$@"\n' > "$dr_bin/head"
+chmod +x "$dr_bin/grep" "$dr_bin/head"
+# dr_broken LABEL VAR=VALUE... -- EXPECT... — one run with those two and a
+# chezmoi that reports the file as drifted.
+dr_broken() {
+  local label="$1" vars=()
+  shift
+  while [[ "$1" != -- ]]; do vars+=("$1"); shift; done
+  doctor_expect "$label" env HOME="$dr_home" XDG_CONFIG_HOME='' PATH="$dr_bin:$dr_fakecz:$PATH" "${vars[@]}" "$SCRIPT_DIR/doctor.sh" personal "$@"
+}
+for dr_says in "2 0" "2 9" "0 " "0 text" "0 0"; do
+  dr_broken "a ~/.npmrc whose count gives no answer (exit ${dr_says%% *}, printed '${dr_says#* }') may name a credential" \
+    DR_FAIL='_(auth|password)' DR_RC="${dr_says%% *}" DR_SAYS="${dr_says#* }" -- \
+    "$dr_ahead" "$dr_look" "        \$ chezmoi apply" "[ok] npmrc managed-by header present" \
+    ! "npmrc names no" "npmrc lacks" "that name a credential"
+done
+dr_broken "a count that ended with 1 is none, whatever it printed" DR_FAIL='_(auth|password)' DR_RC=1 DR_SAYS=9 -- \
+  "[ok] npmrc names no credential (_auth, _authToken, _password)" ! "that name a credential" "could not be told"
+dr_broken "a ~/.npmrc whose first line cannot be read keeps its credential steps" DR_FAIL="-n 1 $dr_home/.npmrc" -- \
+  "$dr_nohead" "[warn] $dr_named" "$dr_by_hand" ! "npmrc names no" "npmrc lacks" "npmrc managed-by header present"
+dr_broken "nor is one that grep fails on a line without the header" DR_FAIL="-q Managed by chezmoi" DR_RC=2 DR_SAYS= -- \
+  "$dr_nohead" ! "npmrc lacks" "npmrc managed-by header present" "no managed-path orphans"
+rm -rf "$dr_bin"
+if [[ "$(id -u)" != "0" ]]; then
+  mkdir -p "$dr_home/.config/herdr"
+  chmod 000 "$dr_home/.config/herdr"
+  doctor_expect "a directory that cannot be entered leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] whether $dr_home/.config/herdr/config.toml exists cannot be told, so it is not checked for the managed-by header" \
+    ! "no managed-path orphans" "could not read $dr_home/.npmrc"
+  chmod 700 "$dr_home/.config/herdr"
+  rmdir "$dr_home/.config/herdr"
+  # A link into a directory that cannot be entered (Codex review on PR #776).
+  mkdir "$dr_home/shut"
+  mv "$dr_home/.npmrc" "$dr_home/shut/npmrc"
+  ln -s shut/npmrc "$dr_home/.npmrc"
+  chmod 000 "$dr_home/shut"
+  doctor_expect "a ~/.npmrc linked into a directory that cannot be entered is not checked" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" personal -- \
+    "$dr_nohead" "$dr_ahead" ! "npmrc names no" "npmrc lacks"
+  doctor_expect "a ~/.npmrc linked into a directory that cannot be entered leaves the orphan scan unfinished on work" env HOME="$dr_home" XDG_CONFIG_HOME='' "$SCRIPT_DIR/doctor.sh" work -- \
+    "[warn] whether $dr_home/.npmrc exists cannot be told, so it is not checked for the managed-by header" \
+    ! "no managed-path orphans"
+  chmod 700 "$dr_home/shut"
+  rm -f "$dr_home/.npmrc"
+  mv "$dr_home/shut/npmrc" "$dr_home/.npmrc"
+  rmdir "$dr_home/shut"
+fi
 rm -rf "$dr_fakecz"
 
 # DRIFT-B) A managed .npmrc missing the managed-by header is warned: the
@@ -10030,7 +10190,7 @@ as_ended() {
   fi
 }
 as_locked="another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal"
-as_step_rm="~        \$ rm -i $(shell_quote_safe "$as_home/.npmrc")"
+as_step_rm="        then delete the file if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)"
 as_unread() { printf "[info] 1. this Mac's own profile could not be read (%s), so this home is not judged for profile work" "$1"; }
 as_expect "AS-a: this Mac's profile is an ok line" personal -- "[ok] profile personal is this Mac's (chezmoi config)" \
   "[ok] no drift: managed files match the source state" ! "is not judged for profile" "the report ends here" "holds its state lock"
@@ -10079,6 +10239,24 @@ if [[ "$(id -u)" != "0" ]]; then
   as_ended "AS-d: a config directory that cannot be searched is not one without a config" work -- "$as_nocz_first"
   chmod 700 "$as_home/.config/chezmoi"
 fi
+#           A link is a config, wherever it leads.
+mv "$as_home/.config/chezmoi/chezmoi.toml" "$as_home/chezmoi.toml"
+ln -s none "$as_home/.config/chezmoi/chezmoi.toml"
+as_ended "AS-d: a config that is a link to nothing is there" work -- "$as_nocz_first"
+rm -f "$as_home/.config/chezmoi/chezmoi.toml"
+mv "$as_home/chezmoi.toml" "$as_home/.config/chezmoi/chezmoi.toml"
+#           A name too long to open is not one that is missing, although its
+#           directory can be entered (Codex review on PR #778).
+as_long="$(cd "$as_home" && pwd -P)/long"
+as_long_max="$(getconf PATH_MAX /)"
+while ((${#as_long} < as_long_max - 16)); do # with /chezmoi, 8 below the limit
+  as_long_part=$((as_long_max - 17 - ${#as_long}))
+  ((as_long_part <= 200)) || as_long_part=$((as_long_part < 210 ? 100 : 200))
+  as_long+="/$(printf '%*s' "$as_long_part" '' | tr ' ' x)"
+done
+mkdir -p "$as_long/chezmoi"
+as_ended "AS-d: a config whose name is too long to open is not one that is missing" work "XDG_CONFIG_HOME=$as_long" -- "$as_nocz_first"
+rm -rf "$as_home/long"
 as_path=""
 #     AS-e) the lock, in a home with a config: status fails on it and data
 #           answers, as chezmoi does. One action, no config error. An error
@@ -10093,6 +10271,13 @@ for as_err in "chezmoi: template: x: $as_lock_line" "$as_lock_line"$'\nand more'
   as_expect "AS-e: an error that quotes the lock's line is not the lock (${as_err//$'\n'/ | })" personal "FAKE_STATUS_ERR=$as_err" -- \
     "~[warn] chezmoi status failed although this home has a chezmoi config" ! "state lock" "no drift:"
 done
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 600 "$as_home/.config/chezmoi"
+  as_expect "AS-e: a config that cannot be told to be there is not said to be" personal "FAKE_STATUS_ERR=chezmoi: template: x" -- \
+    "~[warn] chezmoi status failed, and whether this home has a chezmoi config cannot be told — a config or template error" \
+    ! "although this home has a chezmoi config" "chezmoi not initialized for this home"
+  chmod 700 "$as_home/.config/chezmoi"
+fi
 rm -rf "$as_home/.config/chezmoi"
 doctor_expect "AS-f: a home without chezmoi and its config is judged" env -i PATH="$as_nocz:/usr/bin:/bin" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
   "$SCRIPT_DIR/doctor.sh" work -- "[warn] chezmoi not found" "$as_step_rm" ! "is not judged for profile" "the report ends here"

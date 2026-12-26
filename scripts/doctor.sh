@@ -112,15 +112,22 @@ chezmoi_ask() {
   [[ "$chezmoi_rc" == 0 ]]
 }
 
-# chezmoi_config_absent — whether this home is sure to have no chezmoi config
-# file: one that a directory this user cannot search may hide is not absent.
-chezmoi_config_absent() {
-  local dir="$HOME/.config/chezmoi" ext
+# chezmoi_config_state — whether this home has a chezmoi config file, in a
+# word: present, absent, or unknown when one cannot be told to be missing.
+chezmoi_config_state() {
+  local dir="$HOME/.config/chezmoi" ext state=absent
   [[ "${XDG_CONFIG_HOME:-}" == /* ]] && dir="$XDG_CONFIG_HOME/chezmoi"
   for ext in toml yaml yml json jsonc; do
-    [[ ! -e "$dir/chezmoi.$ext" && ! -L "$dir/chezmoi.$ext" ]] || return 1
-    absence_confirmed "$dir/chezmoi.$ext" || return 1
+    if [[ ! -L "$dir/chezmoi.$ext" ]]; then # a link is one, wherever it leads
+      case "$(path_state "$dir/chezmoi.$ext")" in
+        absent) continue ;;
+        unknown) state=unknown; continue ;;
+      esac
+    fi
+    printf 'present\n'
+    return 0
   done
+  printf '%s\n' "$state"
 }
 
 # report_runtime_profile — whether PROFILE is this Mac's own. Non-zero when it
@@ -136,7 +143,7 @@ profile_unread() {
 report_runtime_profile() {
   local runtime
   if ! command -v chezmoi >/dev/null 2>&1; then
-    chezmoi_config_absent \
+    [[ "$(chezmoi_config_state)" == absent ]] \
       || profile_unread "chezmoi not found, and this home may have a chezmoi config" "put chezmoi on PATH, then run doctor again"
   elif ! chezmoi_ask data --format=json; then
     # A lock has its own action (chezmoi_ask).
@@ -235,35 +242,18 @@ fi
 
 # A credential in ~/.npmrc comes before them too: revoking it needs the line,
 # and an apply that writes the file takes the line away (Codex review on PR
-# #769). ~/.npmrc must never carry one (docs/supply-chain-npm.md), and the
-# managed file names none, not even in a comment: any mention counts, by the
-# name of the key only — values are never read or printed. Gated on enforce,
-# as the header check in the managed drift section is.
+# #769). Only its place in the list is taken here: the file is read once, last
+# of all (the npmrc section at the end). No other section says anything that
+# depends on whether it names one, for that can change while doctor runs, and
+# until the steps are run. For the same reason no step that shows, replaces or
+# deletes the file is a command to paste: it is in words, after a look in the
+# file. A command that looks first is no better, since the aliases and options
+# of the shell it is pasted into change what it does (#767, Codex reviews on
+# PR #778).
 npm_mode="$(capability_value "$profile" npmHardeningMode)"
-npmrc_secret_lines=0
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  npmrc_secret_lines="$(grep -cE '_(auth|password)' "$HOME/.npmrc" 2>/dev/null || true)"
-  npmrc_secret_lines="${npmrc_secret_lines:-0}"
-fi
-if [[ "$npmrc_secret_lines" -gt 0 ]]; then
-  section "npmrc credentials (before any chezmoi apply)"
-  # npm logout revokes a token with its registry in front and nothing else,
-  # and with an unscoped credential in the file npm runs no command at all
-  # (ERR_INVALID_AUTH; npm 11.20.0).
-  npmrc_logout_lines="$(grep -cE "^[[:space:]]*[\"']?//[^=]*:_authToken[\"']?[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null || true)"
-  npmrc_steps=()
-  if [[ "$npmrc_secret_lines" -gt "${npmrc_logout_lines:-0}" ]]; then
-    npmrc_steps+=("edit $(shell_quote_safe "$HOME/.npmrc"): revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line")
-  fi
-  if [[ "${npmrc_logout_lines:-0}" -gt 0 ]]; then
-    # Not a command to paste: without --registry npm logs out of the default
-    # one, whose token may be none of these, and a registry is not shown.
-    npmrc_steps+=("for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line")
-  fi
-  npmrc_steps+=("$(chezmoi_apply_step "$HOME/.npmrc")")
-  action "npmrc has $npmrc_secret_lines line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)" \
-    "${npmrc_steps[@]}"
-fi
+npmrc_path="$(shell_quote_safe "$HOME/.npmrc")"
+npmrc_look="open $npmrc_path in an editor and look for _auth, _authToken and _password, in comments too"
+action_slot
 
 section "Git"
 if command -v git >/dev/null 2>&1; then
@@ -1783,26 +1773,47 @@ section "managed-path orphans"
 # bootout (Codex review on PR #731). They still count as orphans. A launchd
 # module without such a section fails the LP case of test-doctor.sh (#765).
 orphan_count=0
-while IFS= read -r module; do
-  [[ -z "$module" ]] && continue
-  while IFS= read -r managed_path; do
-    [[ -z "$managed_path" ]] && continue
-    target="$HOME/$managed_path"
-    [[ -f "$target" ]] || continue
-    grep -q "Managed by chezmoi" "$target" 2>/dev/null || continue
-    if module_active_for_profile "$profile" "$module"; then
-      item "managed and active: $target"
-    elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
-      orphan_count=$((orphan_count + 1))
-      item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
-    else
-      orphan_count=$((orphan_count + 1))
-      action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" \
-        "\$ rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)"
+orphan_unread=0
+if ! orphan_paths="$(managed_module_paths)"; then
+  orphan_paths=""
+  orphan_unread=1
+  warn "the paths of the modules could not be read (.chezmoidata/modules.yaml), so leftovers of another profile are not looked for"
+fi
+while IFS=$'\t' read -r module managed_path; do
+  [[ -z "$managed_path" ]] && continue
+  target="$HOME/$managed_path"
+  case "$(path_state "$target")" in
+    file) ;;
+    unknown)
+      orphan_unread=$((orphan_unread + 1))
+      warn "whether $target exists cannot be told, so it is not checked for the managed-by header"
+      continue ;;
+    *) continue ;;
+  esac
+  orphan_rc=0
+  grep -q "Managed by chezmoi" "$target" 2>/dev/null || orphan_rc=$?
+  if [[ "$orphan_rc" -gt 1 ]]; then
+    orphan_unread=$((orphan_unread + 1))
+    warn "could not read $target, so whether it carries the managed-by header is not checked"
+    continue
+  fi
+  [[ "$orphan_rc" -eq 0 ]] || continue
+  if module_active_for_profile "$profile" "$module"; then
+    item "managed and active: $target"
+  elif [[ "$managed_path" == Library/LaunchAgents/* ]]; then
+    orphan_count=$((orphan_count + 1))
+    item "managed-by header but not managed for profile $profile: $target (a launchd plist: its own section's action names launchctl bootout, then rm -i)"
+  else
+    orphan_count=$((orphan_count + 1))
+    orphan_steps=("\$ rm -i $(shell_quote_safe "$target")   # if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)")
+    if [[ "$managed_path" == .npmrc ]]; then # see npmrc_look above
+      orphan_steps=("$npmrc_look: revoke each one that is no longer used, where it was issued, since nothing says what to revoke once the file is gone"
+        "then delete the file if it is a leftover from another profile; keep it if this profile should manage it (then fix the module list)")
     fi
-  done < <(module_paths "$module")
-done < <(known_modules)
-if [[ "$orphan_count" -eq 0 ]]; then
+    action "managed-by header but not managed for profile $profile: $target (orphan from another profile?)" "${orphan_steps[@]}"
+  fi
+done <<< "$orphan_paths"
+if [[ "$orphan_count" -eq 0 && "$orphan_unread" -eq 0 ]]; then
   ok "no managed-path orphans"
 fi
 
@@ -1821,8 +1832,10 @@ elif ! chezmoi_ask status; then
   # error (a profile typo, a broken template) that also breaks apply, so it
   # must not read as a neutral skip (#309). The error text is not echoed:
   # the command step shows it.
-  chezmoi_config_found=1
-  if chezmoi_config_absent; then chezmoi_config_found=0; fi
+  chezmoi_config="$(chezmoi_config_state)"
+  chezmoi_failed="chezmoi status failed although this home has a chezmoi config"
+  [[ "$chezmoi_config" != unknown ]] \
+    || chezmoi_failed="chezmoi status failed, and whether this home has a chezmoi config cannot be told"
   # chezmoi also writes each modify script (~/.claude/settings.json) to its
   # scriptTempDir, TMPDIR by default (/tmp when unset or empty, as Go's
   # os.TempDir), before running it: where TMPDIR is not a writable
@@ -1831,12 +1844,12 @@ elif ! chezmoi_ask status; then
   chezmoi_tmp_dir="${TMPDIR:-/tmp}"
   if [[ "$chezmoi_rc" == locked ]]; then
     item "drift not checked: another chezmoi holds the state lock"
-  elif [[ "$chezmoi_config_found" -eq 1 ]] \
+  elif [[ "$chezmoi_config" != absent ]] \
     && ! [[ -d "$chezmoi_tmp_dir" && -w "$chezmoi_tmp_dir" && -x "$chezmoi_tmp_dir" ]]; then
-    action "chezmoi status failed although this home has a chezmoi config, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
+    action "$chezmoi_failed, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
       "\$ chezmoi status   # if the error names a file under TMPDIR, point TMPDIR (or scriptTempDir) at a writable directory; otherwise fix the config or the template"
-  elif [[ "$chezmoi_config_found" -eq 1 ]]; then
-    action "chezmoi status failed although this home has a chezmoi config — a config or template error (e.g. an unknown profile) also breaks chezmoi apply; drift is not checked until it is fixed" \
+  elif [[ "$chezmoi_config" != absent ]]; then
+    action "$chezmoi_failed — a config or template error (e.g. an unknown profile) also breaks chezmoi apply; drift is not checked until it is fixed" \
       "\$ chezmoi status   # read the error, then fix the config or the template"
   else
     item "chezmoi not initialized for this home; skipping drift check"
@@ -1855,16 +1868,21 @@ else
       drift_gates=$((drift_gates + 1))
       continue
     fi
-    # The diff of a ~/.npmrc with a credential shows the credential.
-    if [[ "$npmrc_secret_lines" -gt 0 && "$line" == ??" .npmrc" ]]; then
-      warn_listed "drift: $line — do not run chezmoi diff on it, which would show the credential; the npmrc action has the steps"
+    # The diff of a ~/.npmrc with a credential shows it (see npmrc_look above).
+    if [[ "$line" == ??" .npmrc" ]]; then
+      action "drift: $line (a diff shows any credential the file names: look in the file first)" \
+        "$npmrc_look: revoke each one where it was issued, then delete its line" \
+        "when the file names none, run chezmoi diff on this file alone, then chezmoi apply on it"
       continue
     fi
     # `chezmoi status` lines are two status columns, a space, then the path
     # (" M x" / "MM x"), so the path starts at offset 3 — a split on the
     # first space would keep the second column (Codex review, PR #228).
-    action "drift: $line (inspect with: chezmoi diff)" \
-      "\$ chezmoi diff $(shell_quote_safe "$HOME/${line:3}")   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
+    # Never a bare chezmoi diff, which shows every drifted file, a ~/.npmrc
+    # with a credential among them.
+    drift_diff="chezmoi diff $(shell_quote_safe "$HOME/${line:3}")"
+    action "drift: $line (inspect with: $drift_diff)" \
+      "\$ $drift_diff   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
     warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
@@ -1875,18 +1893,6 @@ else
     item "a drift can be intended (new keys pending intake, #93); reconcile or take in, do not ignore"
   fi
 fi
-# Gated on enforce: profiles that do not manage ~/.npmrc (report/off) would
-# get false header alarms; leftovers there are the orphan section's job.
-if [[ "$npm_mode" == "enforce" && -f "$HOME/.npmrc" ]]; then
-  # Credential lines are an action near the top, before every chezmoi apply.
-  [[ "$npmrc_secret_lines" -gt 0 ]] || ok "npmrc names no credential (_auth, _authToken, _password)"
-  if head -n 1 "$HOME/.npmrc" | grep -Fq "Managed by chezmoi"; then
-    ok "npmrc managed-by header present"
-  else
-    warn "npmrc lacks the managed-by header (overwritten by a tool? chezmoi apply restores it)"
-  fi
-fi
-
 # Probe commands shared by the AI-harness accumulation watchers (#139,
 # #334): commands of the outward-action / escalation families in the Approval
 # Required list of docs/ai-policy.md, plus the raw-write escape hatches (gh
@@ -5172,6 +5178,44 @@ fi
 
 section "project roots"
 report_standard_project_roots
+
+# ~/.npmrc must never carry a credential (docs/supply-chain-npm.md), and the
+# managed file names none, not even in a comment: any mention counts, by the
+# name of the key only — values are never read or printed. Gated on enforce:
+# profiles that do not manage the file (report/off) would get false alarms;
+# leftovers there are the orphan section's job. The last section, so that
+# nothing but the list comes after this one reading (see action_slot above).
+npmrc_action=()
+npmrc_state="$(path_state "$HOME/.npmrc")"
+if [[ "$npm_mode" == "enforce" && ( "$npmrc_state" == file || "$npmrc_state" == unknown ) ]]; then
+  section "npmrc"
+  # Not through a variable: bash -x would show a credential on that line.
+  npmrc_header="0 0"
+  head -n 1 "$HOME/.npmrc" 2>/dev/null | grep -q "Managed by chezmoi" 2>/dev/null || npmrc_header="${PIPESTATUS[*]}"
+  case "$npmrc_header" in
+    "0 0") ok "npmrc managed-by header present" ;;
+    "0 1") warn "npmrc lacks the managed-by header (overwritten by a tool? once it names no credential, chezmoi apply restores it)" ;;
+    *) warn "whether $HOME/.npmrc carries the managed-by header could not be told" ;;
+  esac
+  npmrc_answer="$(npmrc_credentials "$HOME/.npmrc")"
+  case "$npmrc_answer" in
+    no) ok "npmrc names no credential (_auth, _authToken, _password)" ;;
+    yes\ *)
+      # npm logout revokes a token with its registry in front and nothing
+      # else, and with an unscoped credential in the file npm runs no command
+      # at all (ERR_INVALID_AUTH; npm 11.20.0): so it comes second. It is not
+      # a command to paste: without --registry npm logs out of the default
+      # one, whose token may be none of these, and a registry is not shown.
+      npmrc_action=("npmrc has ${npmrc_answer#yes } line(s) that name a credential (_auth, _authToken or _password; not shown) — credentials do not belong there (docs/supply-chain-npm.md)"
+        "edit $npmrc_path: revoke each credential that is not a //registry/:_authToken= line of its own (no registry in front, in a comment, _auth, _password), where it was issued, and delete its line"
+        "for each //registry/:_authToken= line, run npm logout with --registry=https://registry/ (the one of that line): it revokes the token and deletes the line"
+        "when the file names none, run chezmoi apply on this file alone, which puts the managed one back") ;;
+    *)
+      npmrc_action=("whether npmrc names a credential could not be told, and chezmoi apply would take away one that is still to be revoked"
+        "\$ ls -ld $npmrc_path   # this user needs read permission on it, and search permission on the directories above it; then run doctor again before any chezmoi apply") ;;
+  esac
+fi
+action_in_slot ${npmrc_action[@]+"${npmrc_action[@]}"}
 
 # Close with the numbered list of everything reported through `action`
 # (#227): what to run, and why, without re-reading the report. Printed even
