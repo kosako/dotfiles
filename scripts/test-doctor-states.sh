@@ -114,6 +114,11 @@ check_state "nor in a directory that is not there" absent path_state "$at_dir/no
 check_state "nothing at the end of a link" absent path_state "$at_dir/dangling"
 check_state "a file where a directory should be" absent path_state "$at_dir/file/x"
 check_state "a link to itself cannot be told" unknown path_state "$at_dir/loop"
+# path_seen PATH — target_unknown's answer in a word.
+path_seen() { if target_unknown "$1"; then echo unknown; else echo told; fi; }
+check_state "only that is unknown" unknown path_seen "$at_dir/loop"
+check_state "a file is told" told path_seen "$at_dir/file"
+check_state "and so is a missing one" told path_seen "$at_dir/none"
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   chmod 000 "$at_dir/shut"
   check_state "a file in a directory that cannot be entered" unknown path_state "$at_dir/shut/file"
@@ -232,6 +237,120 @@ check_state "nor is a blank line" none version_seen $'\n '
 check_state "nor is one number" none version_seen 1
 check_state "nor is a message" none version_seen "no version is set for shim: corepack"
 check_state "also one that starts with a version" none version_seen "0.34.0 is not installed"
+
+section "unit: git's configuration, as git reads it (#767)"
+git_home="$step_dir/git"
+# git_says [VAR=value...] FUNCTION [ARG...] — its answer in $git_home, with
+# these variables alone.
+git_says() (
+  unset XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
+  export HOME="$git_home" GIT_CONFIG_NOSYSTEM=1
+  while [[ "$1" == *=* ]]; do
+    export "${1?}"
+    shift
+  done
+  "$@"
+)
+git_new() {
+  rm -rf "$git_home"
+  mkdir -p "$git_home/.config/git" "$git_home/shut"
+}
+git_new
+main="$git_home/.gitconfig"
+second="$git_home/.config/git/config"
+check_state "no file at all" ok git_says git_config_state
+check_state "and no key" unset git_says git_path_setting core.hooksPath
+printf '[alias]\n\tst = status\n' > "$main"
+printf '[core]\n\thooksPath = ~/hooks\n' > "$second"
+check_state "two files" ok git_says git_config_state
+check_state "a key in the second file, its ~ expanded" "path $git_home/hooks" git_says git_path_setting core.hooksPath
+check_state "GIT_CONFIG_GLOBAL set to nothing reads neither" unset git_says GIT_CONFIG_GLOBAL= git_path_setting core.hooksPath
+check_state "XDG_CONFIG_HOME moves the second" unset git_says XDG_CONFIG_HOME="$git_home/xdg" git_path_setting core.hooksPath
+printf '[core]\n\thooksPath = /main\n' > "$main"
+check_state "the first file wins over the second" "path /main" git_says git_path_setting core.hooksPath
+printf '[core]\n\thooksPath = /system\n\texcludesFile = /system\n' > "$git_home/system"
+check_state "a global value wins over a system one" "path /main" git_says GIT_CONFIG_NOSYSTEM= GIT_CONFIG_SYSTEM="$git_home/system" git_path_setting core.hooksPath
+check_state "a system value counts" "path /system" git_says GIT_CONFIG_NOSYSTEM= GIT_CONFIG_SYSTEM="$git_home/system" git_path_setting core.excludesFile
+printf '[core]\n\thooksPath =\n' > "$main"
+check_state "a key set to nothing is not an unset one" empty git_says git_path_setting core.hooksPath
+printf '[core]\n\thooksPath\n' > "$main"
+check_state "a key without a value" error git_says git_path_setting core.hooksPath
+printf '[core]\n\thooksPath = ~no-such-user-767/hooks\n' > "$main"
+check_state "a ~user that is not there" error git_says git_path_setting core.hooksPath
+check_state "leaves the rest readable" ok git_says git_config_state
+printf '[core\n' > "$main"
+check_state "a syntax error" error git_says git_config_state
+check_state "takes every key with it, also one the other file sets" error git_says git_path_setting core.excludesFile
+check_state "no git on PATH" none git_says PATH="$git_home" git_config_state
+check_state "no git on PATH is not an unset key" error git_says PATH="$git_home" git_path_setting core.hooksPath
+mkdir "$git_home/bin"
+printf '#!/bin/sh\necho no developer tools >&2\nexit 1\n' > "$git_home/bin/git"
+chmod +x "$git_home/bin/git"
+check_state "a git that does not run" norun git_says PATH="$git_home/bin" git_config_state
+check_state "answers no key" error git_says PATH="$git_home/bin" git_path_setting core.hooksPath
+#   One that ends with 0 and prints no version is not git.
+for git_body in 'exit 0' 'echo no developer tools' 'echo git version' 'echo git version 2.54.0; exit 1'; do
+  printf '#!/bin/sh\n%s\n' "$git_body" > "$git_home/bin/git"
+  check_state "nor does one that gives no version ($git_body)" norun git_says PATH="$git_home/bin" git_config_state
+done
+# With -C / git would read another file than it does where it runs.
+check_state "a relative GIT_CONFIG_GLOBAL" "relative GIT_CONFIG_GLOBAL" git_says GIT_CONFIG_GLOBAL=system git_config_state
+check_state "a relative XDG_CONFIG_HOME" "relative XDG_CONFIG_HOME" git_says XDG_CONFIG_HOME=.config git_config_state
+check_state "a relative GIT_CONFIG_SYSTEM" "relative GIT_CONFIG_SYSTEM" git_says GIT_CONFIG_SYSTEM=system git_config_state
+check_state "a relative place answers no key" error git_says XDG_CONFIG_HOME=.config git_path_setting core.hooksPath
+rm -f "$main"
+ln -s "$git_home/none" "$main"
+check_state "a link to nothing is no file" ok git_says git_config_state
+check_state "nor is one where a directory should be" ok git_says XDG_CONFIG_HOME="$git_home/system" git_config_state
+# setting_is SETTING PATH — git_path_setting_is' answer in a word.
+setting_is() { if git_path_setting_is "$1" "$2"; then echo same; else echo other; fi; }
+ln -s "$git_home/system" "$git_home/alias"
+check_state "a setting spelled as the path" same setting_is "path /none/x" /none/x
+check_state "a setting that names the same file" same setting_is "path $git_home/alias" "$git_home/system"
+check_state "a setting that names another" other setting_is "path $git_home/system" "$git_home/none"
+check_state "an unset key names nothing" other setting_is unset "$git_home/system"
+# git takes a relative one from each repository, not from where doctor runs.
+cd "$git_home"
+check_state "a relative setting names no one file" other setting_is "path system" "$git_home/system"
+cd "$OLDPWD"
+if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
+  # A global file git may not read is skipped without a word and with exit 0.
+  git_new
+  printf '[core]\n\thooksPath = /shut\n' > "$main"
+  chmod 000 "$main"
+  check_state "a file git may not read" "shut $main" git_says git_config_state
+  check_state "leaves every key unknown" error git_says git_path_setting core.hooksPath
+  check_state "GIT_CONFIG_GLOBAL set to nothing leaves it out" ok git_says GIT_CONFIG_GLOBAL= git_config_state
+  printf '[core]\n\thooksPath = /other\n' > "$git_home/other"
+  check_state "and so does another file" "path /other" git_says GIT_CONFIG_GLOBAL="$git_home/other" git_path_setting core.hooksPath
+  check_state "that git may not read" "shut $main" git_says GIT_CONFIG_GLOBAL="$main" git_config_state
+  rm -f "$main"
+  printf '[core]\n\thooksPath = /shut\n' > "$second"
+  chmod 000 "$second"
+  check_state "the second file" "shut $second" git_says git_config_state
+  chmod 000 "$git_home/.config/git"
+  check_state "the directory of the second" "shut $second" git_says git_config_state
+  chmod 700 "$git_home/.config/git"
+  rm -f "$second"
+  mkdir -p "$git_home/xdg/git"
+  : > "$git_home/xdg/git/config"
+  chmod 000 "$git_home/xdg/git/config"
+  check_state "the second in XDG_CONFIG_HOME" "shut $git_home/xdg/git/config" git_says XDG_CONFIG_HOME="$git_home/xdg" git_config_state
+  : > "$git_home/shut/f"
+  ln -s shut/f "$main"
+  chmod 000 "$git_home/shut"
+  check_state "a link into a directory that cannot be entered" "shut $main" git_says git_config_state
+  # gate_script PATH — git_hook_gate_script_armable's exit status.
+  gate_script() { local rc=0; git_hook_gate_script_armable "$1" || rc=$?; echo "$rc"; }
+  check_state "nor does it leave a gate script unarmed for certain" 2 gate_script "$main"
+  check_state "as one that is not there is" 1 gate_script "$git_home/none"
+  rm -f "$main"
+  # A system or an included file it may not read stops git with an error.
+  check_state "a system file git may not read" error git_says GIT_CONFIG_NOSYSTEM= GIT_CONFIG_SYSTEM="$git_home/xdg/git/config" git_config_state
+  printf '[include]\n\tpath = shut/f\n' > "$main"
+  check_state "an included file git may not read" error git_says git_config_state
+  chmod 700 "$git_home/shut"
+fi
 
 section "unit: whether settings.json turns every hook off (#766)"
 hooks_dir="$step_dir/hooks" # step_dir is removed at the end

@@ -579,26 +579,41 @@ fi
 
 section "observer read form (doctor / preflight)"
 
-# 7) doctor and preflight read core.hooksPath with --includes. The managed
-#    value lives in the INCLUDED hooks.gitconfig, and `git config --global
-#    --get` skips includes by default when a scope file is given, so without
-#    the flag a correctly wired machine misreports as unwired (found in the
-#    #196 live smoke: wiring worked, the observers said "not set"). Static
-#    pin on purpose — the observers' own read form IS the contract here.
+# 7) doctor and preflight read core.hooksPath as git does, with the includes.
+#    The managed value lives in the INCLUDED hooks.gitconfig, and a
+#    `git config --get` that names a scope skips the includes by default, so
+#    a correctly wired machine then misreports as unwired (found in the #196
+#    live smoke: wiring worked, the observers said "not set"). The read is
+#    git_config_outside_repo's (#767), through git_path_setting: pinned here
+#    are that both observers use it, that it follows an include, and that no
+#    read of their own is left.
 for observer in doctor preflight; do
-  if grep -Fq 'git config --global --includes --get core.hooksPath' "$SCRIPT_DIR/$observer.sh"; then
-    ok "test passed: $observer reads core.hooksPath with --includes"
+  if grep -Fq 'git_path_setting core.hooksPath' "$SCRIPT_DIR/$observer.sh" \
+    && ! grep -Eq '^[^#]*\$\(git(_config_outside_repo| config) [^)]*core\.hooksPath' "$SCRIPT_DIR/$observer.sh"; then
+    ok "test passed: $observer reads core.hooksPath through git_path_setting"
   else
-    fail "test failed: $observer reads core.hooksPath without --includes (misreports a wired machine as unwired)"
+    fail "test failed: $observer must read core.hooksPath through git_path_setting (another read misses the include and misreports a wired machine as unwired)"
     status=1
   fi
 done
-if grep -Eq 'git config --global --get core\.hooksPath' "$SCRIPT_DIR/doctor.sh" "$SCRIPT_DIR/preflight.sh"; then
-  fail "test failed: an includes-less core.hooksPath read remains in doctor/preflight"
-  status=1
+hp_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-hooks-path.XXXXXX")"
+printf '[include]\n\tpath = included.gitconfig\n' > "$hp_home/.gitconfig"
+printf '[core]\n\thooksPath = /included/hooks\n' > "$hp_home/included.gitconfig"
+if [[ "$(HOME="$hp_home" GIT_CONFIG_GLOBAL="$hp_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 git_config_outside_repo --get core.hooksPath)" == /included/hooks ]]; then
+  ok "test passed: git_config_outside_repo follows an include"
 else
-  ok "test passed: no includes-less core.hooksPath read remains"
+  fail "test failed: git_config_outside_repo must follow an include"
+  status=1
 fi
+# GIT_CONFIG makes `git config`, and no other git command, read another file.
+printf '[core]\n\thooksPath = /only/git-config/hooks\n' > "$hp_home/other.gitconfig"
+if [[ "$(HOME="$hp_home" GIT_CONFIG_GLOBAL="$hp_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG="$hp_home/other.gitconfig" git_config_outside_repo --get core.hooksPath)" == /included/hooks ]]; then
+  ok "test passed: git_config_outside_repo reads what git reads, not the file GIT_CONFIG names"
+else
+  fail "test failed: git_config_outside_repo must not read the file GIT_CONFIG names"
+  status=1
+fi
+rm -rf "$hp_home"
 
 # 7b) preflight judges "apply arms" on the arming probe's own condition
 #     (git_hook_gate_script_armable: a regular file with the owner-execute

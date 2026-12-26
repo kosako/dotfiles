@@ -673,7 +673,7 @@ for pf_hg_answer in fail junk; do
   pf_rc=0
   pf_out="$(env -i PATH="$pf_hg_fakestat:$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] \
-    && grep -Fxq "[warn] its owner-execute bit could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+    && grep -Fxq "[warn] its owner-execute bit could not be read (a directory on the way that cannot be entered, or a GNU stat ahead of the system one on PATH?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
     && grep -Fxq "[warn] whether apply arms the commit gates is not checked: the owner-execute bit of a deploy script could not be read (chezmoi reads it itself, so the render does not depend on this stat)" <<< "$pf_out" \
     && grep -Fxq "[ok] deployed: $pf_hg_deploy/personal-git-hook-dispatcher" <<< "$pf_out" \
     && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
@@ -694,7 +694,7 @@ else
   pf_rc=0
   pf_out="$(env -i PATH="$pf_hg_fakestat:$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] \
-    && grep -Fxq "[warn] its owner-execute bit could not be read (stat failed or printed no mode; a GNU stat ahead of the system one on PATH?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
+    && grep -Fxq "[warn] its owner-execute bit could not be read (a directory on the way that cannot be entered, or a GNU stat ahead of the system one on PATH?): $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
     && grep -Fxq "[warn] the current user cannot read and execute it either: $pf_hg_deploy/personal-git-identity-gate" <<< "$pf_out" \
     && grep -Fxq "[warn] whether apply arms the commit gates is not checked (the owner-execute bit of a deploy script could not be read), and the current user cannot read and execute a deploy script: if apply arms them, every git commit fails closed; make the four scripts readable and executable by this user before apply (agent-tools sync as this user, or fix their owner and mode)" <<< "$pf_out" \
     && ! grep -Fq "apply will NOT arm" <<< "$pf_out" \
@@ -799,6 +799,104 @@ else
   printf '%s\n' "$pf_out" >&2
   miss "values: a preflight warning must not show the value it is about"
 fi
+
+#     The same keys set only in ~/.config/git/config, next to a ~/.gitconfig
+#     without them: git reads both files, `git config --global --get` the
+#     first alone (#767).
+mv "$pf_cv_home/.gitconfig" "$pf_cv_home/.config/git-config.tmp"
+mkdir -p "$pf_cv_home/.config/git"
+mv "$pf_cv_home/.config/git-config.tmp" "$pf_cv_home/.config/git/config"
+printf '[alias]\n\tst = status\n' > "$pf_cv_home/.gitconfig"
+pf_rc=0
+pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && grep -Fxq "[warn] global user.name is set (value not shown)" <<< "$pf_out" \
+  && grep -Fxq "[warn] global user.email is set (value not shown)" <<< "$pf_out" \
+  && grep -Fq "[warn] global core.hooksPath is set to something else (value not shown)" <<< "$pf_out" \
+  && grep -Fq "[warn] core.excludesFile is set (value not shown; global or system config)" <<< "$pf_out"; then
+  pass "values: keys set only in ~/.config/git/config, next to a ~/.gitconfig, are reported"
+else
+  printf '%s\n' "$pf_out" >&2
+  miss "values: keys set only in ~/.config/git/config must be reported"
+fi
+#     A syntax error in either file fails every question, so nothing is
+#     "not set", and git's own message, which names the file, is not shown.
+printf '[core\n' > "$pf_cv_home/.gitconfig"
+pf_rc=0
+pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] \
+  && grep -Fxq "[warn] whether global user.name, user.email and core.hooksPath are set is not checked: git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail — env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes --list > /dev/null names the file" <<< "$pf_out" \
+  && ! grep -Eq "global user\.(name|email) (is|not) set|bad config" <<< "$pf_out"; then
+  pass "values: a configuration git cannot read is not checked, never not set"
+else
+  printf '%s\n' "$pf_out" >&2
+  miss "values: a configuration git cannot read must be reported as not checked"
+fi
+#     A file git may not read, which git skips without a word: nothing is
+#     "not set" either. A core.hooksPath without a value is not "not set".
+if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
+  chmod 000 "$pf_cv_home/.gitconfig"
+  pf_rc=0
+  pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+    "[warn] whether global user.name, user.email and core.hooksPath are set is not checked: git may not read $pf_cv_home/.gitconfig and goes on without it, with no message, so what it sets is not in effect" \
+    "[warn] whether core.excludesFile is set is not checked: git cannot read it, or its global or system configuration — fix that before apply (see docs/git-ignore.md)" \
+    ! "global user.name not set" "global user.name is set" "global user.email not set" "global user.email is set" "global core.hooksPath already" "global core.hooksPath is set"; then
+    pass "values: a configuration file git may not read is not checked, never not set"
+  else
+    miss "values: a configuration file git may not read must be reported as not checked"
+  fi
+  chmod 600 "$pf_cv_home/.gitconfig"
+fi
+printf '[core]\n\thooksPath\n' > "$pf_cv_home/.gitconfig"
+pf_rc=0
+pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+  "[warn] whether global core.hooksPath is set is not checked: git cannot read its value (none, or a ~user that is not there)"; then
+  pass "values: a core.hooksPath without a value is not checked"
+else
+  miss "values: a core.hooksPath without a value must be reported as not checked"
+fi
+#     Nor is a key "not set" when git fails that one question (128) after it
+#     read the listing, when the git on PATH does not run, or when a variable
+#     names a place that depends on the directory git runs in (Codex review
+#     on PR #776).
+rm -f "$pf_cv_home/.gitconfig" "$pf_cv_home/.config/git/config"
+pf_cv_bin="$fixture_home/canary-bin"
+mkdir -p "$pf_cv_bin"
+printf '#!/bin/sh\ncase " $* " in *"${PF_GIT_FAIL-<none>}"*) exit "$PF_GIT_RC" ;; esac\nexec %s "$@"\n' \
+  "$(shell_single_quote "$(command -v git)")" > "$pf_cv_bin/git"
+chmod +x "$pf_cv_bin/git"
+# pf_cv_case LABEL VAR=value... -- EXPECT... [! ABSENT...]
+pf_cv_case() {
+  local label="$1" vars=()
+  shift
+  while [[ "$1" != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  shift
+  pf_rc=0
+  pf_out="$(env -i PATH="$pf_cv_bin:$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "${vars[@]}" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "$@"; then
+    pass "values: $label"
+  else
+    miss "values: $label (exit $pf_rc)"
+  fi
+}
+pf_cv_unread="[warn] whether global user.name, user.email and core.hooksPath are set is not checked:"
+pf_cv_case "with nothing set, the keys are not set" PF_GIT_RC=0 -- \
+  "[ok] global user.name not set" "[ok] global user.email not set" "[ok] absent: $pf_cv_home/.config/git/config" ! "not checked"
+pf_cv_case "a key git fails to read is not checked, never not set" PF_GIT_FAIL=" --get " PF_GIT_RC=128 -- \
+  "[warn] whether global user.name is set is not checked: git cannot read it" \
+  "[warn] whether global user.email is set is not checked: git cannot read it" \
+  "[warn] whether global core.hooksPath is set is not checked: git cannot read its value (none, or a ~user that is not there)" \
+  "~[warn] whether core.excludesFile is set is not checked: " ! "user.name not set" "user.email not set"
+pf_cv_case "a git that does not run answers nothing" PF_GIT_FAIL= PF_GIT_RC=1 -- \
+  "$pf_cv_unread git is on PATH but does not run" ! "user.name not set" "user.email not set"
+pf_cv_case "a relative XDG_CONFIG_HOME is not checked" PF_GIT_RC=0 XDG_CONFIG_HOME=.config -- \
+  "$pf_cv_unread XDG_CONFIG_HOME is a relative path, so which file git reads depends on the directory it runs in" \
+  ! "user.name not set" "user.email not set"
+rm -rf "$pf_cv_bin"
 
 # 6. The only non-zero path: a failing policy validation aborts (a broken
 #    profiles.yaml in a repo copy — the mutation is fail-closed because the
