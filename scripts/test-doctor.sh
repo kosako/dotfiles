@@ -9730,7 +9730,8 @@ fi
 # under report mode (ok with the install hint, no warn), while Node 24, a node
 # whose version cannot be read, and enable mode (the pnpm / yarn shims need
 # corepack) still warn. Hermetic PATH: the host stubs, yq and git, a fake node
-# that answers --version only, and the system dirs without node or corepack.
+# that answers --version only, and the system dirs without node, corepack or
+# its pnpm / yarn shims.
 cp_bin="$fixture_home/cp-bin"
 cp_sysbin="$fixture_home/cp-sysbin"
 mkdir -p "$cp_bin" "$cp_sysbin"
@@ -9741,7 +9742,7 @@ for host_tool in op herdr codex opencode brew npm gh; do
 done
 ln -s /bin/* "$cp_sysbin/"
 ln -sf /usr/bin/* "$cp_sysbin/"
-rm -f "$cp_sysbin/corepack" "$cp_sysbin/node"
+rm -f "$cp_sysbin/corepack" "$cp_sysbin/node" "$cp_sysbin/pnpm" "$cp_sysbin/yarn"
 cp_path="$cp_bin:$cp_sysbin"
 # cp_node VERSION_LINE — the fake node's answer to --version (exit 0).
 cp_node() {

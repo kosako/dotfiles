@@ -59,7 +59,10 @@ fi
 if [ "${INVENTORY_TEST_STATE:-present}" = fail ]; then
   # A partially printed inventory with a failure is still unknown.
   if [ "$manager" = npm ]; then
-    printf '{"dependencies":{"partial-entry":{}}}\n'
+    case "$1" in
+      root) printf '%s/npm-root\n' "$INVENTORY_TEST_ROOT" ;;
+      *) printf '{"dependencies":{"partial-entry":{}}}\n' ;;
+    esac
     printf 'FIXTURE_NPM_PRIVATE_DIAGNOSTIC\n' >&2
     exit 42
   fi
