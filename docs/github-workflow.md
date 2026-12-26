@@ -35,6 +35,7 @@ main
 6. PR を draft で作る。
 7. PR に検証結果と残リスクを書く(見出しは下記「PR に書くこと」)。
 8. review を受けて直す。`APPROVE` が出たら draft を外す(`gh pr ready`)。CI はここで初めて走る(下記「draft と CI」)。
+   agent の制限に関わる file に触れる PR は、外す前に下記「agent の制限を緩める PR」の手順 4〜5 を見る。
 9. CI が通ったら merge する。agent の制限を緩める PR は、下記のとおり人が merge する。
 10. 必要なら Notion worklog / handoff notes を更新する。
 
@@ -47,7 +48,9 @@ CI は draft の PR では走らない(#783)。macOS の runner は account 全�
 - draft を外した後に push すると、その commit でも CI が走る。review をやり直すほど直すときは、先に draft に戻す
   (`gh pr ready --undo`)。
 - draft を外した後の CI が落ちたら、直した差分の review を取り直す。
-- draft の間の実行は、`validate (draft, not run)` のような別の名前の check になり、必須の check には数えない。
+- draft の間は、job が走らずに `skipped` の check だけが残る。名前は workflow に書いた式のままで、必須の check とは一致しない。
+- 前の CI を取り消すのは、新しい commit を push したときだけ。手で取り消した run の check は、その commit に `cancelled` のまま残り、
+  merge 前の検査が通らない。`gh run rerun <run の ID>` で同じ run をやり直す。
 
 推奨 branch 名(`<種別>/<Issue 番号>-<要約>`。種別は `feat` / `fix` / `docs` / `chore` / `refactor` など):
 
@@ -119,9 +122,9 @@ AI agent に何を許し何を止めるかの設定は、agent 自身も書け�
 2. PR の「agent の制限への影響」に、緩める・締める・中立のどれかと理由を書く。緩める変更が 1 つでも混ざれば「緩める」とする。
 3. review の依頼に、`agent の制限: 緩める`(または `締める`・`中立`)の 1 行を理由つきで返すことを入れる。結果のコメントに
    その行を載せる。
-4. PR の本文と review の両方が「締める」か「中立」のときだけ、agent が draft を外し、ほかの PR と同じ条件で merge してよい。
-5. どちらかが「緩める」のとき、行が無いとき、見分けられないときは、`APPROVE` の後に label `merge-hold` を付けてから、CI を
-   走らせるために draft を外す。CI が通ったら、何が新しくできるようになるかを 1〜2 文で伝え、人に merge を頼む。agent は、
+4. PR の本文と review の両方が「締める」か「中立」のときだけ、`APPROVE` の後はほかの PR と同じに扱い、agent が merge してよい。
+5. どちらかが「緩める」のとき、行が無いとき、見分けられないときは、`APPROVE` の後に、先に label `merge-hold` を付け、それから
+   CI を走らせるために draft を外す。CI が通ったら、何が新しくできるようになるかを 1〜2 文で伝え、人に merge を頼む。agent は、
    label を付けられなければ draft を外さず、付けた label を自分で外さない。
 6. 差分が変わったら、PR の本文と review の両方の判定を取り直す。draft を外した後なら、draft に戻してから取り直す
    (`gh pr ready --undo`)。途中から対象の file に触れたときも同じ。

@@ -20,10 +20,13 @@ permissions:
 # runner the new one waits for. A push to main gets a group of its own run
 # (head_ref is empty there), so no merge commit's run is cancelled, nor
 # replaced while pending, which GitHub does to a pending run in the same
-# group by default.
+# group by default. Only a new commit cancels: a PR put back to draft and
+# marked ready again, or reopened, is still at the same commit, and the
+# cancelled checks would stay on it next to the new ones, where
+# personal-merge-preflight counts them (#783). That run waits for the first.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 # Retries keep version pins and checksum verification, so different content is rejected.
 env:
@@ -50,8 +53,10 @@ jobs:
   # Every job has this `if`. A skipped job still leaves a check, on the very
   # commit that is merged later, and GitHub takes a skipped check for a pass
   # while personal-merge-preflight wants every check of a required name to be
-  # a success: so in a draft PR the name is another one. The bash32 job needs
-  # none: skipped, it has no group, so it reports no `bash32 (<group>)`.
+  # a success. So the names are expressions: GitHub shows a skipped job's as
+  # it is written here, and evaluated it would be another one as well. The
+  # bash32 job needs none: skipped, it has no group, so it reports no
+  # `bash32 (<group>)`.
   validate:
     name: ${{ github.event.pull_request.draft && 'validate (draft, not run)' || 'validate' }}
     if: ${{ !github.event.pull_request.draft }}

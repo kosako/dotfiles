@@ -375,9 +375,7 @@ yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline
 same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
 
 # No job runs in a draft PR, and marking it ready starts them all (#783): a
-# job without the `if` takes a runner on every push to a draft, and without
-# ready_for_review the checks never run on the commit that was reviewed. The
-# default types, which naming any type replaces, must be listed with it.
+# job without the `if` takes a runner on every push to a draft.
 # shellcheck disable=SC2016 # the literal condition, not an expansion
 draft_jobs="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
   | { grep -vxE '[a-z0-9-]+ \$\{\{ !github\.event\.pull_request\.draft \}\}' || true; } | sed 's/ .*//' | tr '\n' ' ')"
@@ -387,13 +385,32 @@ else
   fail "CI wiring: jobs without exactly 'if: \${{ !github.event.pull_request.draft }}': ${draft_jobs% }"
   wiring_failed=1
 fi
-pr_types="$(yq -r '.on.pull_request.types // [] | sort | join(" ")' "$workflow")"
-if [[ "$pr_types" == "opened ready_for_review reopened synchronize" ]]; then
-  ok "CI wiring: marking a draft PR ready starts the jobs, like opening, reopening and pushing"
-else
-  fail "CI wiring: the pull_request types are '$pr_types', want opened, ready_for_review, reopened and synchronize"
-  wiring_failed=1
-fi
+
+# trigger_is KEY JSON WHAT — the top-level KEY of the workflow is exactly
+# JSON. Whole, since what is added matters as much as what is dropped: a
+# branches or paths filter leaves a PR without its required checks.
+trigger_is() {
+  local got
+  got="$(K="$1" yq -o json -I 0 '.[strenv(K)]' "$workflow")"
+  if [[ "$got" == "$2" ]]; then
+    ok "CI wiring: $3"
+  else
+    fail "CI wiring: $1 of the workflow is $got, want $2 ($3)"
+    wiring_failed=1
+  fi
+}
+# Naming any type replaces the default three, so they are listed with
+# ready_for_review, without which nothing runs on the commit that was reviewed.
+trigger_is on \
+  '{"pull_request":{"types":["opened","reopened","synchronize","ready_for_review"]},"push":{"branches":["main"]}}' \
+  "every PR starts the jobs when opened, reopened, pushed to or marked ready, and so does a push to main"
+# A run cancelled at the commit that is merged leaves cancelled checks there,
+# and personal-merge-preflight wants every check of a required name to be a
+# success: only a push (synchronize), which brings another commit, cancels.
+# shellcheck disable=SC2016 # the literal expressions, not expansions
+trigger_is concurrency \
+  '{"group":"${{ github.workflow }}-${{ github.head_ref || github.run_id }}","cancel-in-progress":"${{ github.event.action == '"'synchronize'"' }}"}' \
+  "only a new commit cancels the run still going in a PR"
 
 # A bash32 step gated on one group (`if: matrix.group == '<group>'`) runs in
 # no group once that group is renamed, and the compares above only tell the
