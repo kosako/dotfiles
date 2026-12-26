@@ -21,7 +21,7 @@ task 固有の検証があればここに足す。
 
 ## agent の制限への影響
 
-- 対象の file: 触れない / 触れる(draft で出す)
+- 対象の file: 触れない / 触れる
 - 判定と理由: 緩める(人が merge する)/ 締める / 中立
 
 対象の file と判定の基準は、`docs/github-workflow.md` の「agent の制限を緩める PR」にある。

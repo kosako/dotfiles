@@ -349,9 +349,21 @@ fi
 # The checks this workflow reports are the required checks of
 # .github/repo-baseline.json (#487, #694): a job or bash32 group renamed or
 # dropped leaves a required check that never reports, which every later
-# merge then waits on, and a new one must be required as well.
+# merge then waits on, and a new one must be required as well. A job other
+# than bash32 is named after its key, and in a draft PR, where it is skipped,
+# differently (#783): a skipped check of the required name would count as a
+# pass on GitHub and as a failure in personal-merge-preflight. Any other name
+# is listed as it is written, so the compare fails on it.
 {
-  yq -r '.jobs | to_entries | .[] | select(.key != "bash32") | (.value.name // .key)' "$workflow"
+  # shellcheck disable=SC2016 # the literal job name template, not an expansion
+  yq -r '.jobs | to_entries | .[] | select(.key != "bash32") | .key + " " + (.value.name // .key)' "$workflow" \
+    | while read -r job name; do
+        if [[ "$name" == '${{ github.event.pull_request.draft && '"'$job (draft, not run)' || '$job'"' }}' ]]; then
+          printf '%s\n' "$job"
+        else
+          printf '%s named %s\n' "$job" "$name"
+        fi
+      done
   # shellcheck disable=SC2016 # the literal job name template, not an expansion
   if [[ "$(yq -r '.jobs.bash32.name' "$workflow")" == 'bash32 (${{ matrix.group }})' ]]; then
     yq -r '.jobs.bash32.strategy.matrix.include[].group | "bash32 (" + . + ")"' "$workflow"
@@ -361,6 +373,46 @@ fi
 } | LC_ALL=C sort > "$wiring/checks"
 yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline.json" | LC_ALL=C sort > "$wiring/required"
 same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
+
+# No job runs in a draft PR, and marking it ready starts them all (#783): a
+# job without the `if` takes a runner on every push to a draft.
+# shellcheck disable=SC2016 # the literal condition, not an expansion
+draft_jobs="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
+  | { grep -vxE '[a-z0-9-]+ \$\{\{ !github\.event\.pull_request\.draft \}\}' || true; } | sed 's/ .*//' | tr '\n' ' ')"
+if [[ -z "$draft_jobs" ]]; then
+  ok "CI wiring: no job runs in a draft PR"
+else
+  fail "CI wiring: jobs without exactly 'if: \${{ !github.event.pull_request.draft }}': ${draft_jobs% }"
+  wiring_failed=1
+fi
+
+# trigger_is KEY JSON WHAT — the top-level KEY of the workflow is exactly
+# JSON. Whole, since what is added matters as much as what is dropped: a
+# branches or paths filter leaves a PR without its required checks.
+trigger_is() {
+  local got
+  got="$(K="$1" yq -o json -I 0 '.[strenv(K)]' "$workflow")"
+  if [[ "$got" == "$2" ]]; then
+    ok "CI wiring: $3"
+  else
+    fail "CI wiring: $1 of the workflow is $got, want $2 ($3)"
+    wiring_failed=1
+  fi
+}
+# Naming any type replaces the default three, so they are listed with
+# ready_for_review, without which nothing runs on the commit that was reviewed.
+trigger_is on \
+  '{"pull_request":{"types":["opened","reopened","synchronize","ready_for_review"]},"push":{"branches":["main"]}}' \
+  "every PR starts the jobs when opened, reopened, pushed to or marked ready, and so does a push to main"
+# A run cancelled at the commit that is merged leaves cancelled checks there,
+# and personal-merge-preflight wants every check of a required name to be a
+# success: only a push (synchronize), which brings another commit, cancels,
+# and a run that is run again stays out of the PR's group. The two kinds of
+# group have their own prefix: a branch can be named like a run's ID.
+# shellcheck disable=SC2016 # the literal expressions, not expansions
+trigger_is concurrency \
+  '{"group":"${{ github.workflow }}-${{ github.run_attempt == 1 && github.event.pull_request && format('"'"'pr-{0}'"'"', github.event.pull_request.number) || format('"'"'run-{0}'"'"', github.run_id) }}","cancel-in-progress":"${{ github.event.action == '"'synchronize'"' }}"}' \
+  "only a new commit cancels the run still going in a PR, and a rerun is on its own"
 
 # A bash32 step gated on one group (`if: matrix.group == '<group>'`) runs in
 # no group once that group is renamed, and the compares above only tell the

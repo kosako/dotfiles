@@ -41,6 +41,7 @@
 - GitHub Issues は実装単位の scope、done criteria、validation plan に使う。
 - GitHub Pull Requests は変更内容、検証結果、残リスク、merge 記録に使う。
 - `main` への直接 commit は例外扱いにする。
+- PR は draft で出し、review の `APPROVE` の後に draft を外す。CI は draft の間は走らず、外したときに走る(#783)。
 - script、policy、capability、profile、install、secret、network、AI agent 境界に関わる変更は PR 必須。
 - AI agent の制限を**緩める** PR は、agent が merge せず、人が merge する(#738)。Claude Code・Codex・OpenCode の権限、守りの hook、commit の gate、profile の capability などに触れる PR は draft で出し、`docs/github-workflow.md` の「agent の制限を緩める PR」に従う。緩めるかどうかを見分けられないときは、緩めるものとして扱う。
 - main 直 commit の例外を使った場合は、Notion worklog または follow-up Issue に理由を残す。
