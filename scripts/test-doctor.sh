@@ -4058,11 +4058,12 @@ doctor_expect "HK-b: disableAllHooks is an action, another CLAUDE_CONFIG_DIR a w
   "~[warn] enableGitHubIsolatedReader=true; PreToolUse hook registered in managed settings.json but the body is absent, or not a file this user can read and execute ($hk_bodies/personal-safe-gh-hook; " \
   "~[warn] enableQualityLoopHooks=true; managed ~/.claude/settings.json registers the quality-loop hooks but a body is absent, or not a file this user can read and execute: personal-fast-edit-check (in " \
   ! "$hk_switch_on" "no project-level Claude allow rule covers"
+# Paths of no home here: a quote in TMPDIR would leave the commands not plain.
 printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "%s"}, {"type": "command", "command": "%s"}, {"type": "command", "command": "%s"}, {"type": "command", "command": "%s"}]}]}}\n' \
-  "$(shell_word "$hk_bodies/personal-tool-call-record-hook")" \
-  "$(shell_word "$hk_bodies/personal-ja-reply-guard")" \
-  "$(shell_word "$hk_bodies/personal-instruction-update-notice")" \
-  "$(shell_word "$hk_home/.local/share/bridge-one/hook/current/bin/permission-request")" > "$hk_live"
+  /x/agent-tools/scripts/personal-tool-call-record-hook \
+  /x/agent-tools/scripts/personal-ja-reply-guard \
+  /x/agent-tools/scripts/personal-instruction-update-notice \
+  /x/bridge-one/hook/current/bin/permission-request > "$hk_live"
 hk_dir=""
 hk_left="registration lingers in $hk_live (applied by another profile, or written by hand; this profile does not manage the file, so apply will not remove it) — remove the hooks by hand"
 doctor_expect "HK-c: work with the four hooks still registered -> an action for each, never not active" hk_doctor work -- \
@@ -4210,7 +4211,7 @@ fi
 br_both_home="$fixture_home/bridge-both"
 br_both_live="$br_both_home/.claude/settings.json"
 mkdir -p "$br_both_home/.claude"
-printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "%s"}]}]}}\n' "$(shell_word "$br_both_home/.local/share/bridge-one/hook/current/bin/permission-request")" > "$br_both_live"
+printf '{"disableAllHooks": true, "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "/x/bridge-one/hook/current/bin/permission-request"}]}]}}\n' > "$br_both_live"
 br_both_out="$(HOME="$br_both_home" "$br_off_root/scripts/doctor.sh" personal --actions-only 2>&1)" || br_both_out=""
 br_both_first="$(grep -Fn "enableBridgeOneHook=false but a Bridge One hook registration lingers in $br_both_live (this profile manages the file)" <<< "$br_both_out" | cut -d: -f1)"
 br_both_then="$(grep -Fn "disableAllHooks is set in $br_both_live, so no hook registered there runs" <<< "$br_both_out" | cut -d: -f1)"
@@ -5276,8 +5277,8 @@ doctor_expect "a hook command that only names a hook body is to be looked at" \
 printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/x/agent-tools/scripts/personal-changed-*"}]}]}}\n' > "$fixture_home/.claude/settings.json"
 doctor_expect "a hook command doctor does not read is no proof that no hook is left" \
   env HOME="$fixture_home" "$ql_root/scripts/doctor.sh" personal -- \
-  "[info] - enableQualityLoopHooks=false and no hook in $fixture_home/.claude/settings.json names the quality-loop hook's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read" \
-  "[info] - enableGitHubIsolatedReader=false and no hook in $fixture_home/.claude/settings.json names the safe-gh hook's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read" \
+  "[info] - enableQualityLoopHooks=false and no hook in $fixture_home/.claude/settings.json names the quality-loop hook's script, but whether one runs it is not checked: some hold shell syntax, other text or a field doctor does not read" \
+  "[info] - enableGitHubIsolatedReader=false and no hook in $fixture_home/.claude/settings.json names the safe-gh hook's script, but whether one runs it is not checked: some hold shell syntax, other text or a field doctor does not read" \
   ! "quality-loop hook registration lingers in $fixture_home/.claude" "quality loop hooks not wired" "enableGitHubIsolatedReader not active (false)"
 #     QL-f3c) valid JSON and no jq that runs: nothing is wrong with the file,
 #            so there is no step for it (Codex review, PR #775).

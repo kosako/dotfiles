@@ -274,6 +274,8 @@ hook_left() (
   hook_registration_state "$hooks_dir/settings.json" scripts/personal-a-hook scripts/personal-b-hook
 )
 hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}"; }
+# hook_entry FILTER — the same with a plain command hook changed by the jq FILTER.
+hook_entry() { hook_left "$(jq -n '{type: "command", command: "true"} | '"$1"' | {hooks: {Stop: [{hooks: [.]}]}}')"; }
 # The form the templates render, for a home as it is and for one that needs
 # quotes (test-render.sh).
 check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
@@ -342,7 +344,9 @@ check_state "in a matcher that is no string" mentioned hook_left \
   '{"hooks": {"Stop": [{"matcher": {"command": "/x/scripts/personal-a-hook"}}]}}'
 check_state "next to a text that is not read" mentioned hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "a && b"}, {"command": "personal-a-hook"}]}]}}'
-# Where none holds the name, "none" is only for texts that are read in full.
+# Where none holds the name, "none" is only for a file doctor knows in full:
+# plain commands in hooks with no field but those the templates write and a
+# status message.
 check_state "a pattern for the name" unread hook_reg "/x/scripts/personal-a-*"
 check_state "a pattern for one character of it" unread hook_reg "/x/scripts/personal-a-hoo?"
 check_state "a name put together from a variable" unread hook_reg 'A=personal-a; /x/scripts/$A-hook'
@@ -358,14 +362,29 @@ check_state "the same in arguments, which no shell reads" unread hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "perl", "args": ["-e", "exec \"/x/scripts/personal-a\".\"-hook\""]}]}]}}'
 check_state "also with single quotes" unread hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "perl", "args": ["-e", "exec '"'/x/scripts/personal-a'.'-hook'"'"]}]}]}}'
-check_state "a quote in a command with arguments" unread hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "/x/it'"'"'s/run'"'"'", "args": []}]}]}}'
-check_state "a quote in a field doctor does not know" unread hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "true", "env": {"X": "\"a\""}}]}]}}'
-check_state "a redirect in the arguments" unread hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "true 2>/dev/null"]}]}]}}'
-check_state "arguments without a quote" none hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "/x/notify", "args": ["-t", "done now"]}]}]}}'
+check_state "in an env whose name is that of a command" unread hook_entry \
+  '.command = "ruby" | .args = ["-e", "eval ENV.fetch ARGV.first", "command"] | .env = {command: "exec \"/x/scripts/personal-a\" \"-hook\""}'
+check_state "a body named in an env called type" mentioned hook_entry '.env = {type: "/x/scripts/personal-a-hook"}'
+check_state "a body that names a field" mentioned hook_entry '.env = {"/x/scripts/personal-a-hook": "x"}'
+check_state "every field the templates write, and a status message" none hook_entry '.timeout = 5 | .async = true | .statusMessage = "personal-a-hook"'
+check_state "arguments, even with nothing in them" unread hook_entry '.args = []'
+check_state "any other field" unread hook_entry '.shell = "bash"'
+check_state "a hook of another type" unread hook_entry '.type = "prompt"'
+check_state "a hook of no type" unread hook_entry 'del(.type)'
+check_state "a hook without a command" unread hook_entry 'del(.command)'
+check_state "a timeout that is no number" unread hook_entry '.timeout = "5"'
+check_state "an async that is no boolean" unread hook_entry '.async = "x"'
+check_state "a status message that is no string" unread hook_entry '.statusMessage = ["x"]'
+check_state "a hook that is no object" unread hook_left '{"hooks": {"Stop": [{"hooks": [1]}]}}'
+check_state "a group with another field" unread hook_left '{"hooks": {"Stop": [{"hooks": [], "if": 1}]}}'
+check_state "a group whose matcher is no string" unread hook_left '{"hooks": {"Stop": [{"matcher": 1, "hooks": []}]}}'
+check_state "a group without a list of hooks" unread hook_left '{"hooks": {"Stop": [{"matcher": "*"}]}}'
+check_state "a group that is no object" unread hook_left '{"hooks": {"Stop": [1]}}'
+check_state "an event that holds no list" unread hook_left '{"hooks": {"Stop": {}}}'
+check_state "an event whose name is no word" unread hook_left '{"hooks": {"a b": []}}'
+check_state "a body named as an event" mentioned hook_left '{"hooks": {"/x/scripts/personal-a-hook": []}}'
+check_state "hooks that are no object" unread hook_left '{"hooks": false}'
+check_state "events and groups with no hook in them" none hook_left '{"hooks": {"Stop": [], "SubagentStop": [{"hooks": []}]}}'
 check_state "a quote that is not closed" unread hook_reg "true 'x"
 check_state "a second line" unread hook_reg 'true\ntrue'
 check_state "dropped errors before the end" unread hook_reg "true 2>/dev/null x"
@@ -386,7 +405,7 @@ check_state "and an editor's copy" none hook_reg "/x/scripts/personal-a-hook~"
 check_state "a directory of that name is another file" none hook_reg "/x/personal-a-hook/notify"
 check_state "a directory whose name ends the same is not judged" mentioned hook_reg "/x/my-scripts/personal-a-hook"
 check_state "a status message naming the body is no registration" none hook_left \
-  '{"hooks": {"Stop": [{"hooks": [{"command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
+  '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true", "statusMessage": "/x/scripts/personal-a-hook"}]}]}}'
 check_state "nor is a permission rule" none hook_left \
   '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}, "hooks": {}}'
 check_state "no hooks at all" none hook_left '{}'

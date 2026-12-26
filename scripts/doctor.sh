@@ -3137,7 +3137,7 @@ report_lingering_hook() {
         ;;
       unread)
         found=1
-        item "$capability=false and no hook in $live names the $label's script, but whether one runs it is not checked: some hold shell syntax or other text doctor does not read"
+        item "$capability=false and no hook in $live names the $label's script, but whether one runs it is not checked: some hold shell syntax, other text or a field doctor does not read"
         continue
         ;;
       no-json)

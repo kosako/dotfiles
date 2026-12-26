@@ -1179,15 +1179,17 @@ deployed_executable() {
 
 # hook_registration_state FILE BODY... — whether FILE, a Claude Code
 # settings.json or a Codex hooks.json, registers a hook that runs one of the
-# BODYs, each the end of a body's path (#766). It does not read shell. A text
-# of path characters, blanks and quoted strings of them, with at most one of
-# the two redirects the templates write (` 2>/dev/null`, ` >/dev/null 2>&1`)
-# at the end, is plain: a command there runs what it names. Any other can put
-# a name together as it runs (personal-*, $A$B, a quote inside quotes as in
-# ruby -e 'exec "a" "b"'), so a name not found in it says nothing. Quotes are
-# the shell's in a "command" without "args" only: no shell reads any other
-# text, so there a quote is code of whatever does, and the text is not plain.
-# Status messages, matchers and types run nothing and are left out.
+# BODYs, each the end of a body's path (#766). It does not read shell, and it
+# says that none is left only of a file it knows in full. Known are, under
+# "hooks", events of groups with no field but matcher and hooks, of command
+# hooks with no field but type, command, timeout, async and statusMessage, all
+# with a plain command: path characters, blanks and quoted strings of them,
+# with at most one of the two redirects the templates write (` 2>/dev/null`,
+# ` >/dev/null 2>&1`) at the end. The shell runs what such a command names.
+# Any other text or field (args, env) can put a name together as it runs
+# (personal-*, $A$B, a quote inside quotes as in ruby -e 'exec "a" "b"'), so a
+# name not found there says nothing. The status message, matcher and type of a
+# known hook run nothing and are left out.
 #   registered  a command hook without "args" whose command is a BODY's
 #               absolute path, bare or in single quotes (a quote in it as
 #               '\''), with at most `exec ` before it and one of the two
@@ -1202,12 +1204,12 @@ deployed_executable() {
 #               file name without a `-` is a common word (Bridge One's touch,
 #               #779): it counts when the BODY's first directory is named
 #               too, in any text there and in any order (env -P DIR touch)
-#   unread      none holds one, but a text is not plain: not judged
-#   none        every text there is plain, and none holds one. What a program
-#               under another name does (a wrapper, a link) is not seen, nor
-#               a common word found by a PATH or a working directory that
-#               nothing there names, nor a name another language puts together
-#               without quotes
+#   unread      none holds one, but not all there is known: not judged
+#   none        all there is known, and none holds one. What a program under
+#               another name does (a wrapper, a link) is not seen, nor what a
+#               hook gets from outside "hooks" (an env, a PATH, a working
+#               directory, another file), nor a name another language puts
+#               together without quotes
 #   no-json     the file is not one strict JSON object, and its text holds a
 #               BODY: it may register it
 #   no-jq       there is no jq that runs, so the file is not judged
@@ -1229,11 +1231,23 @@ hook_registration_state() {
           ("(?:" + ($ARGS.positional | map(pattern) | join("|")) + ")") as $body
           | "(?: 2>/dev/null| >/dev/null 2>&1)?\\z" as $quiet
           | "[A-Za-z0-9 \\t/._~-]" as $char
-        | [{hooks} | walk(if type == "object" then del((.statusMessage, .matcher, .type) | strings) else . end)
-            | . as $all | paths(strings) as $at | getpath($at)
-            | {text: ., plain: (if $at[-1] == "command" and ($all | getpath($at[:-1]) | has("args") | not)
-                then test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)
-                else test("\\A" + $char + "*\\z") end)}] as $texts
+        | def fields($known): type == "object" and keys - $known == [];
+          def is($name): type | . == $name or . == "null";
+          def unknown: {text: "", plain: false}, (.. | strings, (objects | keys[]) | {text: ., plain: false});
+          def of_hook:
+            if fields(["async", "command", "statusMessage", "timeout", "type"])
+              and .type == "command" and (.command | type == "string")
+              and (.async | is("boolean")) and (.timeout | is("number")) and (.statusMessage | is("string"))
+            then .command
+              | {text: ., plain: test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)}
+            else unknown end;
+          def of_group:
+            if fields(["hooks", "matcher"]) and (.matcher | is("string")) and (.hooks | type == "array")
+            then .hooks[] | of_hook else unknown end;
+          def of_event:
+            if (.key | test("\\A[A-Za-z]+\\z")) and (.value | type == "array")
+            then .value[] | of_group else unknown end;
+          [.hooks | if type == "object" then to_entries[] | of_event elif . == null then empty else unknown end] as $texts
         | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
               | select(.type == "command" and (has("args") | not)) | .command | strings;
               test("\\A(?:exec )?/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + $quiet)
