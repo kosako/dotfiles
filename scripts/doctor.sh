@@ -2016,31 +2016,42 @@ fi
 # work that is not merged. Uncommitted changes are not counted: to count them
 # git can start other programs (a filter, an fsmonitor), and what they change
 # in this home is in the drift. git runs under `env -i`, so an exported
-# GIT_DIR does not lead it to another repository. Non-zero when the state
-# lock left it unread.
+# GIT_DIR does not lead it to another repository, and it fetches nothing for
+# a commit that is missing here. The way back to main is ahead of every apply
+# in the next actions. Non-zero when the state lock left it unread.
 report_apply_source() {
-  local dir branch commit git_there
+  local dir dir_state="" dir_shown ref ref_rc=0 commit git_there
   if ! chezmoi_ask source-path; then
     [[ "$chezmoi_rc" != locked ]] || return 1
     warn "apply source not checked: chezmoi source-path failed"
     return 0
   fi
   dir="$chezmoi_out"
-  if [[ -n "$dir" && "$(path_state "$dir")" == absent ]]; then
+  [[ -z "$dir" ]] || dir_state="$(path_state "$dir")"
+  if [[ "$dir_state" == absent ]]; then
     item "chezmoi has no source directory for this home yet"
     return 0
   fi
-  git_there=(env -i PATH="$PATH" HOME="$HOME" git -C "$dir")
-  if [[ -z "$dir" ]] || ! commit="$("${git_there[@]}" rev-parse --short --verify HEAD 2>/dev/null)"; then
-    warn "apply source not checked: no commit could be read in ${dir:+"$(display_safe "$dir") "}(not a git repository this user can read, or one without a commit)"
+  dir_shown="$(display_safe "$dir")"
+  git_there=(env -i PATH="$PATH" HOME="$HOME" GIT_NO_LAZY_FETCH=1 git -C "$dir")
+  # HEAD^{commit} is the commit itself: a ref can outlive the object it names.
+  if [[ "$dir_state" != directory || ! -r "$dir" || ! -x "$dir" ]] \
+    || [[ "$("${git_there[@]}" rev-parse --is-inside-work-tree 2>/dev/null)" != true ]] \
+    || ! commit="$("${git_there[@]}" rev-parse --short --verify 'HEAD^{commit}' 2>/dev/null)"; then
+    warn "apply source not checked: what is checked out${dir:+ in $dir_shown} could not be read (not a directory this user can read, not the work tree of a git repository, or no commit there)"
     return 0
   fi
-  branch="$("${git_there[@]}" symbolic-ref --short -q HEAD 2>/dev/null)" || branch=""
-  if [[ "$branch" == main ]]; then
-    ok "chezmoi apply writes from $(display_safe "$dir") (main at $commit)"
+  # The whole name of the ref: the short one is heads/main beside a tag main.
+  # 1 is a HEAD that is on no branch, any other failure is no answer.
+  ref="$("${git_there[@]}" symbolic-ref -q HEAD 2>/dev/null)" || ref_rc=$?
+  if [[ "$ref_rc" -gt 1 ]]; then
+    warn "apply source not checked: git could not read which branch is checked out in $dir_shown"
+  elif [[ "$ref_rc" -eq 0 && "$ref" == refs/heads/main ]]; then
+    ok "chezmoi apply writes from $dir_shown (main at $commit)"
   else
-    action "chezmoi apply writes from $(display_safe "$dir") ($(display_safe "${branch:-no branch}") at $commit), not from main — an apply writes what is checked out there, merged or not" \
-      "\$ git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try what is there"
+    [[ "$ref_rc" -eq 0 ]] || ref="no branch"
+    action_first "chezmoi apply writes from $dir_shown ($(display_safe "${ref#refs/heads/}") at $commit), not from main — an apply writes what is checked out there, merged or not" \
+      "\$ env -i PATH=\"\$PATH\" HOME=\"\$HOME\" git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try what is there"
   fi
 }
 
@@ -2106,7 +2117,7 @@ else
       "\$ $drift_diff   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
-    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
+    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (its action is ahead of every apply in the next actions)"
   fi
   if [[ "$drift_lines" -eq 0 ]]; then
     ok "no drift: managed files match the source state"

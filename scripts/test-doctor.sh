@@ -7332,7 +7332,7 @@ SH
 chmod +x "$hg_fakecz/chezmoi"
 hg_listed=1 PATH="$hg_fakecz:$PATH" hg_expect "wired + a missing gate + a chezmoi that would remove the wiring -> the deploy is the first next action" -- \
   "[info] 1. ${hg_wired_incomplete#"[warn] "}" "${hg_redeploy_steps}personal-git-identity-gate" "$hg_disarms_step" \
-  "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)" \
+  "[warn] drift: 2 files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (its action is ahead of every apply in the next actions)" \
   "[warn] drift:  M .config/git-hook-gates/hooks/pre-push (inspect with: chezmoi diff $(shell_quote_safe "$hg_home/.config/git-hook-gates/hooks/pre-push"))" \
   "[warn] drift: MM .npmrc (a diff shows any credential the file names: look in the file first)" \
   ! "drift:  D .config/git-hook-gates" "drift: MD .config/git-hook-gates" "no drift: managed files" "hooks.gitconfig   # then chezmoi apply" \
@@ -10793,15 +10793,16 @@ as_home="$fixture_home/as-home"
 as_fakebin="$fixture_home/as-fakebin"
 mkdir -p "$as_home" "$as_fakebin"
 printf '# Managed by chezmoi from kosako/dotfiles (npmHardeningMode=enforce).\n' > "$as_home/.npmrc"
-# FAKE_LOCK is the subcommand that fails on the lock, FAKE_DATA the whole
+# FAKE_LOCK holds the subcommands that fail on the lock, FAKE_DATA the whole
 # answer of `chezmoi data`.
 cat > "$as_fakebin/chezmoi" <<'SH'
 #!/bin/sh
 echo "chezmoi: warning: config file template has changed, run chezmoi init to regenerate config file" >&2
-if [ "$1" = "$FAKE_LOCK" ]; then
-  echo "chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?" >&2
-  exit 1
-fi
+case " $FAKE_LOCK " in
+  *" $1 "*)
+    echo "chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?" >&2
+    exit 1 ;;
+esac
 case "$1" in
   --version) echo "chezmoi version v0.0-fake" ;;
   data) printf '%s\n' "$FAKE_DATA"; exit "${FAKE_DATA_RC:-0}" ;;
@@ -10923,8 +10924,21 @@ as_path=""
 as_expect "AS-e: a lock is an action of its own, never a config error" personal FAKE_LOCK=status -- \
   "[ok] profile personal is this Mac's (chezmoi config)" "[warn] $as_locked" "        answer or stop that chezmoi, then run doctor again" \
   "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:"
-as_expect "AS-e: the same when the lock is met first for the source directory" personal FAKE_LOCK=source-path -- \
+as_expect "AS-e: the same when the lock is met first for the source directory" personal "FAKE_LOCK=source-path status" -- \
   "[warn] $as_locked" "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:" "apply source not checked"
+#           One action however many questions the lock would fail.
+for as_lock in status "source-path status"; do
+  as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 'FAKE_DATA={"profile":"personal"}' \
+    "FAKE_LOCK=$as_lock" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || true
+  if [[ "$(grep -Fc "$as_locked" <<< "$as_out")" -eq 2 && "$(grep -Fxc "[warn] $as_locked" <<< "$as_out")" -eq 1 \
+    && "$(grep -Fxc "        answer or stop that chezmoi, then run doctor again" <<< "$as_out")" -eq 1 ]]; then
+    ok "test passed: AS-e: the lock ($as_lock) is one warning and one next action"
+  else
+    printf '%s\n' "$as_out" >&2
+    fail "test failed: AS-e: the lock ($as_lock) must be one warning and one next action"
+    status=1
+  fi
+done
 as_ended "AS-e: chezmoi data that meets the lock is the lock's action alone" work FAKE_LOCK=data -- "[info] 1. $as_locked"
 as_lock_line="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
 for as_err in "chezmoi: template: x: $as_lock_line" "$as_lock_line"$'\nand more' "chezmoi: template: x"$'\n'"$as_lock_line now"; do
@@ -10947,23 +10961,62 @@ doctor_expect "AS-f: a home without chezmoi and its config is judged" env -i PAT
 #           could not be read is a warning, never an ok.
 as_src="$fixture_home/as src"
 as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" -c user.name=t -c user.email=t@example.invalid "$@"; }
+as_unsure() { printf 'apply source not checked: what is checked out%s could not be read (not a directory this user can read, not the work tree of a git repository, or no commit there)' "${1:+ in $1}"; }
 mkdir -p "$as_src/below"
 as_git init -q --template= -b main
 as_expect "AS-g: a source without a commit is not checked" personal FAKE_SOURCE="$as_src" -- \
-  "[warn] apply source not checked: no commit could be read in $as_src (not a git repository this user can read, or one without a commit)" \
-  ! "chezmoi apply writes from"
+  "[warn] $(as_unsure "$as_src")" ! "chezmoi apply writes from"
 as_git commit -q --allow-empty -m init
 as_commit="$(as_git rev-parse --short HEAD)"
 as_expect "AS-g: main is ok, from a directory below the top too" personal FAKE_SOURCE="$as_src/below" -- \
   "[ok] chezmoi apply writes from $as_src/below (main at $as_commit)" ! "not from main" "apply source not checked"
+as_git tag main
+as_expect "AS-g: main is ok beside a tag of its name" personal FAKE_SOURCE="$as_src" -- \
+  "[ok] chezmoi apply writes from $as_src (main at $as_commit)" ! "not from main" "apply source not checked"
+as_git tag -d main > /dev/null
+#           Not a work tree, a directory whose names cannot be read, a commit
+#           whose object is gone, and a branch git fails to tell: a ref main
+#           can be read in the first three, and none of them is an ok.
+as_expect "AS-g: a git directory is no work tree to apply from" personal FAKE_SOURCE="$as_src/.git" -- \
+  "[warn] $(as_unsure "$as_src/.git")" ! "chezmoi apply writes from"
+if [[ "$(id -u)" != "0" ]]; then
+  chmod 311 "$as_src"
+  as_expect "AS-g: a source whose names cannot be read is not checked" personal FAKE_SOURCE="$as_src" -- \
+    "[warn] $(as_unsure "$as_src")" ! "chezmoi apply writes from"
+  chmod 755 "$as_src"
+fi
+as_full="$(as_git rev-parse HEAD)"
+as_object="$as_src/.git/objects/${as_full:0:2}/${as_full:2}"
+mv "$as_object" "$as_src/object"
+as_expect "AS-g: a main whose commit is gone is not checked" personal FAKE_SOURCE="$as_src" -- \
+  "[warn] $(as_unsure "$as_src")" ! "chezmoi apply writes from"
+mv "$as_src/object" "$as_object"
+as_gitbin="$fixture_home/as-gitbin"
+mkdir -p "$as_gitbin"
+printf '#!/bin/sh\ncase " $* " in *" symbolic-ref "*) exit 128 ;; esac\nexec %s "$@"\n' "$(shell_quote_safe "$(command -v git)")" > "$as_gitbin/git"
+chmod +x "$as_gitbin/git"
+as_expect "AS-g: a branch git fails to tell is not a HEAD on none" personal PATH="$as_gitbin:$as_fakebin:$PATH" FAKE_SOURCE="$as_src" -- \
+  "[warn] apply source not checked: git could not read which branch is checked out in $as_src" ! "chezmoi apply writes from"
 as_git switch -q -c main-2
 for as_at in main-2 "no branch"; do
   [[ "$as_at" == main-2 ]] || as_git switch -q --detach
   as_expect "AS-g: $as_at is an action" personal FAKE_SOURCE="$as_src" -- \
     "[warn] chezmoi apply writes from $as_src ($as_at at $as_commit), not from main — an apply writes what is checked out there, merged or not" \
-    "        \$ git -C $(shell_quote_safe "$as_src") status   # go back to main before any chezmoi apply, unless you mean to try what is there" \
+    "[info] 1. chezmoi apply writes from $as_src ($as_at at $as_commit), not from main — an apply writes what is checked out there, merged or not" \
+    "        \$ env -i PATH=\"\$PATH\" HOME=\"\$HOME\" git -C $(shell_quote_safe "$as_src") status   # go back to main before any chezmoi apply, unless you mean to try what is there" \
     "[ok] no drift: managed files match the source state" ! "[ok] chezmoi apply writes from"
 done
+#           First in the list, so ahead of the applies other sections name.
+as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 'FAKE_DATA={"profile":"personal"}' \
+  FAKE_SOURCE="$as_src" "$SCRIPT_DIR/doctor.sh" personal --actions-only 2>&1)" || true
+as_order="$(sed -n '/^\[info\] == next actions (/,$p' <<< "$as_out" | sed -n 's/^\[info\] 1\. chezmoi apply writes from .*/main/p; s/^        \$ chezmoi apply.*/apply/p' | uniq | tr '\n' ' ')"
+if [[ "$as_order" == "main apply " ]]; then
+  ok "test passed: AS-g: the way back to main is ahead of every apply in the next actions"
+else
+  printf '%s\n' "$as_out" >&2
+  fail "test failed: AS-g: the way back to main must be ahead of every apply (order: $as_order)"
+  status=1
+fi
 as_git switch -q main
 as_other="$fixture_home/as-other"
 mkdir -p "$as_other"
@@ -10975,7 +11028,7 @@ as_expect "AS-g: a source-path that fails is not checked, never ok" personal FAK
   ! "chezmoi apply writes from" "holds its state lock"
 cd "$as_src" # an empty path means the current directory to git
 as_expect "AS-g: a source-path without an answer is not checked, and is not the current directory" personal FAKE_SOURCE= -- \
-  "~[warn] apply source not checked: no commit could be read in (not a git repository" ! "chezmoi apply writes from"
+  "[warn] $(as_unsure "")" ! "chezmoi apply writes from"
 cd "$OLDPWD"
 as_expect "AS-g: a source that is not there yet is not a warning" personal FAKE_SOURCE="$as_home/none" -- \
   "[info] - chezmoi has no source directory for this home yet" ! "apply source not checked" "chezmoi apply writes from"
@@ -10983,10 +11036,10 @@ if [[ "$(id -u)" != "0" ]]; then
   mkdir -p "$as_home/shut/src"
   chmod 600 "$as_home/shut"
   as_expect "AS-g: one behind a directory that cannot be searched is not one that is not there" personal FAKE_SOURCE="$as_home/shut/src" -- \
-    "~[warn] apply source not checked: no commit could be read in $as_home/shut/src" ! "no source directory for this home yet"
+    "[warn] $(as_unsure "$as_home/shut/src")" ! "no source directory for this home yet"
   chmod 700 "$as_home/shut"
 fi
-rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src" "$as_other"
+rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src" "$as_other" "$as_gitbin"
 
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
