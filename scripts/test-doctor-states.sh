@@ -279,11 +279,17 @@ hook_reg() { hook_left "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"comman
 check_state "the first body" registered hook_reg "/x/scripts/personal-a-hook"
 check_state "the second body, quoted and with its errors dropped" registered hook_reg "'/x y/scripts/personal-b-hook' 2>/dev/null"
 check_state "slashes written as \\/ are the same path" registered hook_reg '\/x\/scripts\/personal-a-hook'
+check_state "with exec, and its errors dropped" registered hook_reg "exec '/x y/scripts/personal-b-hook' 2>/dev/null"
+check_state "with exec, and all it prints dropped" registered hook_reg "exec '/x y/scripts/personal-b-hook' >/dev/null 2>&1"
+check_state "with exec and a bare path" registered hook_reg "exec /x/scripts/personal-a-hook >/dev/null 2>&1"
+check_state "bare, with all it prints dropped" registered hook_reg "/x/scripts/personal-a-hook >/dev/null 2>&1"
 check_state "next to a command that only names it" registered hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true # /x/scripts/personal-a-hook"}, {"type": "command", "command": "/x/scripts/personal-b-hook"}]}]}}'
 # Any other form that holds the name is not judged, whether it runs the body
 # (the first ones) or not (the last ones).
 check_state "with an argument" mentioned hook_reg "/x/scripts/personal-a-hook --flag"
+check_state "with exec and an argument" mentioned hook_reg "exec /x/scripts/personal-a-hook --flag >/dev/null 2>&1"
+check_state "with a redirect the templates do not write" mentioned hook_reg "/x/scripts/personal-a-hook > /tmp/log"
 check_state "in double quotes" mentioned hook_reg '\"$HOME/x/scripts/personal-a-hook\"'
 check_state "quotes in the middle of the path" mentioned hook_reg '/x/\"scripts\"/personal-a-hook'
 check_state "a line that goes on in the middle of the path" mentioned hook_reg '/x/scripts/\\\npersonal-a-hook'
@@ -346,9 +352,12 @@ check_state "in the arguments, too" unread hook_left \
   '{"hooks": {"Stop": [{"hooks": [{"command": "sh", "args": ["-c", "/x/scripts/personal-?-hook"]}]}]}}'
 check_state "a second line" unread hook_reg 'true\ntrue'
 check_state "dropped errors before the end" unread hook_reg "true 2>/dev/null x"
+check_state "another redirect" unread hook_reg "true >/tmp/log 2>&1"
+check_state "a command after the redirect" unread hook_reg "true >/dev/null 2>&1& x"
 check_state "text that is not ASCII" unread hook_reg "/x/旧/hook"
 check_state "another hook" none hook_reg "/x/scripts/personal-c-hook"
 check_state "as the templates render it" none hook_reg "'/x y/scripts/personal-c-hook' 2>/dev/null"
+check_state "as the templates render the async ones" none hook_reg "exec '/x y/scripts/personal-c-hook' >/dev/null 2>&1"
 check_state "a word and an argument" none hook_reg "bash '/x/hook.sh' session"
 check_state "a matcher runs nothing" none hook_left \
   '{"hooks": {"Stop": [{"matcher": "*|personal-a-hook", "hooks": [{"type": "command", "command": "true"}]}]}}'
@@ -372,6 +381,20 @@ ln -s "$(command -v grep)" "$hooks_dir/no-jq/grep"
 check_state "without jq a file that names the body is not judged" no-jq hook_left \
   '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}}' "$hooks_dir/no-jq"
 check_state "nor is one that names none" no-jq hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
+# A body whose file name is a common word (Bridge One's touch, #779).
+hook_word() (
+  printf '%s\n' "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}" > "$hooks_dir/settings.json"
+  hook_registration_state "$hooks_dir/settings.json" one/bin/end-hook one/bin/touch
+)
+check_state "a common word in its own place" registered hook_word "exec '/x/one/bin/touch' >/dev/null 2>&1"
+check_state "a common word with an argument" mentioned hook_word "/x/one/bin/touch now"
+check_state "a common word with a doubled slash" mentioned hook_word "/x/one/bin//touch"
+check_state "a common word on the line after its directory" mentioned hook_word 'cd /x/one/bin\n./touch'
+check_state "the same word of another tool is another file" none hook_word "/usr/bin/touch /x/done"
+check_state "also where it comes before the directory" none hook_word "/usr/bin/touch /x/one/bin/log"
+check_state "but not judged where the text is not plain" unread hook_word 'touch \"$D\"'
+check_state "a longer name after its directory is another file" none hook_word "/x/one/bin/touch-local"
+check_state "the other name counts by itself" mentioned hook_word "end-hook"
 check_state "a directory" unreadable hook_registration_state "$hooks_dir" scripts/personal-a-hook
 check_state "no file" unreadable hook_registration_state "$hooks_dir/none.json" scripts/personal-a-hook
 

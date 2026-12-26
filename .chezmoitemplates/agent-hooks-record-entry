@@ -1,12 +1,14 @@
-{{- /* One hooks[] entry for agent-tools' personal-tool-call-record-hook
-       (#353, agent-tools#454), included by agent-hooks-json once per event.
-       dict args: cmd (the JSON-encoded command string, already passed
-       through shell-word + toJson by the caller), optional matcher (string;
-       omitted for SessionStart, "*" for the tool events). "async": true so
+{{- /* One hooks[] entry for a hook that only records: agent-tools' personal-
+       tool-call-record-hook (#353, agent-tools#454) and Bridge One's touch
+       and tool-end (#779), included by agent-hooks-json once per event.
+       dict args: cmd (the JSON-encoded command string, quoted for the shell
+       and passed through toJson by the caller), optional matcher (string;
+       omitted where the hook takes every one of the event). "async": true so
        the hook can never block a tool call (an async hook cannot block —
        Claude Code 2.1.295 hooks docs, 2026-10-09) and a fixed timeout of 10
-       seconds (one JSON line of argument keys; the body never waits on
-       anything but the claude --version subprocess at SessionStart).
+       seconds (the recorder writes one JSON line and waits only for the
+       claude --version subprocess at SessionStart; Bridge One's two end
+       themselves after 3 seconds).
        Renders at the six-space indent of a hooks[] element with NO leading
        and NO trailing newline — the caller owns both. */ -}}
 {{ "" }}      {
