@@ -1469,9 +1469,13 @@ run_fail_contains \
   "enableGitSigning lacks implemented" \
   "$fixture/scripts/validate-policy.sh" personal
 
+# doctor.sh names every capability by now (#767), so the fixture's copy
+# loses the one under test.
 make_fixture
 yq -i '.capabilities.installGuiApps.implemented = false' \
   "$fixture/.chezmoidata/capabilities.schema.yaml"
+sed 's/installGuiApps/anotherName/g' "$fixture/scripts/doctor.sh" > "$fixture/doctor.tmp"
+cat "$fixture/doctor.tmp" > "$fixture/scripts/doctor.sh"
 run_fail_contains \
   "implemented=false without a doctor mention fails (undisclosed dormant)" \
   "installGuiApps is implemented=false but doctor.sh never mentions it" \
@@ -2022,15 +2026,17 @@ EOF
   chmod +x "$drift_dir/go/bin/goreleaser" "$drift_dir/go/bin/tacho"
 }
 
+# drift_report [count] — the report itself, on the fake managers.
+drift_report() {
+  env "PATH=$drift_fakebin" \
+      "DRIFT_DIR=$drift_dir" \
+      "FAKE_GOPATH=$drift_dir/go" \
+      "LIBPOLICY=$fixture/scripts/lib-policy.sh" \
+      bash -c 'set -euo pipefail; source "$LIBPOLICY"; report_catalog_drift "$@"' _ "$@"
+}
+
 run_drift() {
-  local name="$1"
-  local expected="$2"
-  run_ok_contains "$name" "$expected" \
-    env "PATH=$drift_fakebin" \
-        "DRIFT_DIR=$drift_dir" \
-        "FAKE_GOPATH=$drift_dir/go" \
-        "LIBPOLICY=$fixture/scripts/lib-policy.sh" \
-        bash -c 'set -euo pipefail; source "$LIBPOLICY"; report_catalog_drift'
+  run_ok_contains "$1" "$2" drift_report "${@:3}"
 }
 
 # Drop one entry from the seeded brew inventory to simulate a declared-but-
@@ -2083,6 +2089,65 @@ touch "$drift_dir/go/bin/go" "$drift_dir/go/bin/gofmt"
 chmod +x "$drift_dir/go/bin/go" "$drift_dir/go/bin/gofmt"
 run_drift "catalog drift: go toolchain binaries are not undeclared sprawl" \
   "no catalog drift"
+
+# With none of the managers there is nothing to compare, which is not the
+# same as no drift (#767). mas alone is the same: no entry of the catalog is
+# of it, and it has no check for undeclared apps. An entry of it is compared.
+setup_drift
+rm -f "$drift_fakebin/brew" "$drift_fakebin/npm" "$drift_fakebin/go"
+drift_compared="[info] - catalog: nothing was compared: no package manager that its entries need is on PATH"
+for drift_managers in none mas; do
+  if [[ "$drift_managers" == mas ]]; then
+    printf '#!/bin/sh\necho "497799835  Xcode  (26.0)"\n' > "$drift_fakebin/mas"
+    chmod +x "$drift_fakebin/mas"
+  fi
+  for drift_mode in "" count; do
+    drift_out="$(drift_report ${drift_mode:+"$drift_mode"} 2>&1)"
+    if grep -Fxq "$drift_compared" <<< "$drift_out" \
+      && ! grep -Fq "no catalog drift" <<< "$drift_out" && ! grep -Fq "[warn]" <<< "$drift_out"; then
+      ok "test passed: catalog drift: nothing compared is not clean (managers: $drift_managers, ${drift_mode:-each})"
+    else
+      printf '%s\n' "$drift_out" >&2
+      fail "test failed: catalog drift: the report must say that nothing was compared (managers: $drift_managers, ${drift_mode:-each})"
+      exit 1
+    fi
+  done
+done
+yq -i '.packages += [{"name": "xcode", "source": "mas", "pkg": "497799835"}]' "$fixture/.chezmoidata/packages.yaml"
+drift_out="$(drift_report 2>&1)"
+if grep -Fxq "[ok] installed: xcode (mas)" <<< "$drift_out" && grep -Fxq "[ok] no catalog drift" <<< "$drift_out"; then
+  ok "test passed: catalog drift: an entry of mas alone is a comparison"
+else
+  printf '%s\n' "$drift_out" >&2
+  fail "test failed: catalog drift: an entry of mas must count as compared"
+  exit 1
+fi
+
+# `count` (#767): the two kinds of gap are numbers in one line, not warns; a
+# source drift is still named, and no gap is still "no catalog drift".
+setup_drift
+drift_seed_remove chezmoi
+drift_seed_remove tmux
+printf 'librsvg\n' >> "$drift_dir/brew_leaves"
+drift_out="$(drift_report count 2>&1)"
+if grep -Fq "[info] - catalog: 2 entries not installed, 1 installed but not in the catalog; counts only" <<< "$drift_out" \
+  && ! grep -Fq "[warn]" <<< "$drift_out" && ! grep -Fq "no catalog drift" <<< "$drift_out"; then
+  ok "test passed: catalog drift: count reports the gaps as numbers, without a warn"
+else
+  printf '%s\n' "$drift_out" >&2
+  fail "test failed: catalog drift: count must be one line of numbers"
+  exit 1
+fi
+
+setup_drift
+drift_out="$(drift_report count 2>&1)"
+if grep -Fq "[ok] no catalog drift" <<< "$drift_out" && ! grep -Fq "counts only" <<< "$drift_out"; then
+  ok "test passed: catalog drift: count with nothing missing is clean, without a line of zeros"
+else
+  printf '%s\n' "$drift_out" >&2
+  fail "test failed: catalog drift: count with nothing missing must be clean"
+  exit 1
+fi
 
 setup_drift
 rm -f "$drift_fakebin/brew"

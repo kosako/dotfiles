@@ -62,8 +62,8 @@ managed file `~/.config/herdr/config.toml`(source: `private_dot_config/herdr/con
      「herdr は全部既定値で動く」と書き、ずれていれば「ずれを直すまで効かない」と書く(別の file が通知を
      設定している場合もあるので、既定値とは断定しない)。ある → 読み先がずれていれば検証しない
      (`herdr config check` は別の file を読むため)。ずれていなければ `herdr config check` を期限付き
-     (`bounded_probe`)で実行し、exit 0 なら ok、それ以外は action。herdr が PATH に無い・期限内に
-     答えない場合は「未確認」の ok。herdr の出力は表示しない。
+     (`bounded_probe`)で実行し、exit 0 なら ok、それ以外は action。期限内に答えなければ
+     「未確認」の warn、herdr が PATH に無ければ「未確認」の情報行(#767)。herdr の出力は表示しない。
   - 中身の drift(live file を手で変えた等)は managed drift section が出す。
 
 ## 検証

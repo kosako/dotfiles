@@ -248,6 +248,22 @@ doctor_expect() {
   fi
 }
 
+# gone_soon PID... — none of the processes is there, within 5 seconds. One
+# that was KILLed is a zombie until it is reaped, and kill -0 still finds a
+# zombie (as in check_suite_interrupt, test-lib.sh).
+gone_soon() {
+  local t pid left
+  for ((t = 0; t < 50; t++)); do
+    left=0
+    for pid in "$@"; do
+      if kill -0 "$pid" 2>/dev/null; then left=1; fi
+    done
+    [[ "$left" -eq 1 ]] || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 # Fixtures that cases of more than one part use, made before part 1 (#694).
 # optout_root: a copy of the repo with the agent-tools status opt-in off,
 # whose doctor case A (part 1) and UR-7 (part 3) run.
@@ -1674,7 +1690,8 @@ hc_expect "rejected (even after printing __rc=0) -> action with the herdr config
 # HC-2a) the same failure with nothing on stdout. bounded_probe drops the
 #        command's stderr, so a check that reports its diagnostics there
 #        reaches doctor as a silent exit 1: still the action, not the "gave
-#        no answer" ok, which is for a check that does not finish in time.
+#        no answer" warn, which is for a check that does not finish in time
+#        (HC-2c).
 write_fake_herdr_config_check 1
 hc_expect "rejected with nothing on stdout -> the same action, not \"gave no answer\"" personal -- \
   "$hc_rejected_exit1" "        \$ herdr config check" ! "gave no answer"
@@ -1693,6 +1710,34 @@ else
   fail "test failed: a probed command's own __rc= line was taken as its exit status"
   status=1
 fi
+# HC-2c) no answer in time, or no herdr to ask (#767): the file is there but
+#        not checked, so neither is an ok. The PATH without herdr: the host
+#        stubs, yq, git and the system dirs.
+printf '#!/bin/sh\nsleep 60\n' > "$hc_fakebin/herdr"
+hc_expect "a check that hangs -> warn, not ok" personal -- \
+  "[warn] herdr config: managed $hc_managed present, but its validity is not checked: herdr config check gave no answer within 5s" \
+  ! "[ok] herdr config:"
+hc_nobin="$fixture_home/hc-nobin"
+mkdir -p "$hc_nobin"
+ln -sf "$(command -v yq)" "$hc_nobin/yq"
+ln -sf "$(command -v git)" "$hc_nobin/git"
+for host_tool in op codex opencode brew npm gh; do
+  ln -sf "$host_stub_dir/bin/$host_tool" "$hc_nobin/$host_tool"
+done
+if (PATH="$hc_nobin:/usr/bin:/bin"; hash -r; command -v herdr >/dev/null 2>&1); then
+  fail "test failed: HC-2c needs a PATH without herdr, but /usr/bin:/bin has one"
+  status=1
+else
+  mkdir -p "$hc_home/.claude/hooks"
+  : > "$hc_home/.claude/hooks/herdr-agent-state.sh"
+  doctor_expect "herdr config and integration without herdr on PATH -> items, neither ok nor warn" \
+    env -i PATH="$hc_nobin:/usr/bin:/bin" HOME="$hc_home" "$SCRIPT_DIR/doctor.sh" personal -- \
+    "[info] - herdr config: managed $hc_managed present (validity not checked: herdr not on PATH)" \
+    "~[info] - enableHerdrIntegration=true; managed ~/.claude/settings.json registers SessionStart -> herdr-agent-state.sh session; body present (version currency not checked: herdr not on PATH)" \
+    ! "[ok] herdr config:" "[warn] enableHerdrIntegration=true; managed ~/.claude/settings.json"
+  rm -rf "$hc_home/.claude"
+fi
+rm -rf "$hc_nobin"
 write_fake_herdr_config_check 0
 # HC-3) missing -> action with the apply step, %q-escaped.
 rm -f "$hc_managed"
@@ -1748,7 +1793,7 @@ ln -s "$hc_home/.config" "$hc_home/config-alias"
 hc_check "XDG_CONFIG_HOME through a symlink to ~/.config is the managed file -> ok" "[ok] herdr config: managed $hc_managed present and accepted by herdr config check" personal XDG_CONFIG_HOME="$hc_home/config-alias"
 rm -f "$hc_home/config-alias"
 # HC-6) work does not list the module -> not managed, whatever is on disk.
-hc_check "work -> not managed" "[ok] herdr config not managed (herdr-config module inactive for profile work)" work
+hc_check "work -> not managed" "[info] - herdr config not managed (herdr-config module inactive for profile work)" work
 rm -rf "$hc_home" "$hc_fakebin"
 
 # otel backend report (otel-backend module, #514 / #517). doctor stays report-only
@@ -5709,7 +5754,9 @@ mkdir -p "$hi_fakebin"
 hi_claude_ok="managed ~/.claude/settings.json registers SessionStart -> herdr-agent-state.sh session; body present"
 hi_codex_ok="managed ~/.codex/hooks.json registers SessionStart -> herdr-agent-state.sh session; body present"
 hi_codex_note="(Codex: inert until a one-time /hooks trust; the installer also sets [features] hooks = true in codex-owned ~/.codex/config.toml, which dotfiles does not manage)"
-hi_unchecked="(version currency not checked: herdr integration status unavailable)"
+hi_unchecked="(version currency not checked: herdr integration status exited 1)"
+hi_no_answer="(version currency not checked: herdr integration status gave no answer within 5s)"
+hi_unknown="herdr integration status names no state that doctor knows for it"
 # hi_restore_steps_ok OUT: the Codex re-install action lists, right after
 # its install step, the diff and the apply of the managed ~/.codex/hooks.json
 # (the installer rewrites it, #672), each once; the Claude action does not.
@@ -5829,15 +5876,13 @@ else
   status=1
 fi
 #     HI-d) herdr prints "current" lines but exits non-zero -> the output
-#           must be discarded: presence-only ok lines saying currency was
-#           not checked, never a "current". herdr absent from PATH leaves
-#           the status empty the same way, by construction (not run here:
-#           the host stub keeps herdr on PATH, #306; NA's herdr-absent case
-#           covers the work profile's pointer).
+#           must be discarded: warns saying currency was not checked and
+#           why (#767), never a "current". herdr absent from PATH is an item
+#           (HC-2c: the host stub keeps herdr on PATH here, #306).
 write_fake_herdr_status "current (v9)" "current (v8)" fail
 if hi_out="$(HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "$hi_claude_ok $hi_unchecked" <<< "$hi_out" \
-    && grep -Fq "$hi_codex_ok $hi_unchecked $hi_codex_note" <<< "$hi_out" \
+  if grep -Fq "[warn] enableHerdrIntegration=true; $hi_claude_ok $hi_unchecked" <<< "$hi_out" \
+    && grep -Fq "[warn] enableHerdrIntegration=true; $hi_codex_ok $hi_unchecked $hi_codex_note" <<< "$hi_out" \
     && ! grep -Fq "current per herdr integration status" <<< "$hi_out"; then
     ok "test passed: a failing herdr status (even with output) -> body presence reported with currency explicitly unchecked (no false current)"
   else
@@ -5850,6 +5895,13 @@ else
   fail "test failed: doctor must stay exit 0 (herdr integration, status failing)"
   status=1
 fi
+#            One line that cannot be used leaves the other as it is.
+write_fake_herdr_status "sleeping (v9)" "current (v8)" ok
+doctor_expect "an unknown herdr state for one agent -> unchecked warn for it, the other stays current" \
+  env HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal -- \
+  "[warn] enableHerdrIntegration=true; $hi_claude_ok (version currency not checked: $hi_unknown)" \
+  "~[ok] enableHerdrIntegration=true; $hi_codex_ok and current per herdr integration status" \
+  ! "reports it" "sleeping"
 #     HI-d2) herdr hangs -> doctor must kill it at the deadline, finish, and
 #            report the same unchecked state (a stuck herdr must not stall
 #            the whole diagnosis). The fake's grandchild sleeps 60s; the run
@@ -5862,12 +5914,11 @@ rm -f "$hi_fakebin/sleep.pid"
 hi_started=$SECONDS
 if hi_out="$(HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
   hi_elapsed=$((SECONDS - hi_started))
-  sleep 0.5
   hi_sleep_pid="$(cat "$hi_fakebin/sleep.pid" 2>/dev/null || true)"
   if (( hi_elapsed < 45 )) \
-    && [[ -n "$hi_sleep_pid" ]] && ! kill -0 "$hi_sleep_pid" 2>/dev/null \
-    && grep -Fq "$hi_claude_ok $hi_unchecked" <<< "$hi_out" \
-    && grep -Fq "$hi_codex_ok $hi_unchecked $hi_codex_note" <<< "$hi_out" \
+    && [[ -n "$hi_sleep_pid" ]] && gone_soon "$hi_sleep_pid" \
+    && grep -Fq "[warn] enableHerdrIntegration=true; $hi_claude_ok $hi_no_answer" <<< "$hi_out" \
+    && grep -Fq "[warn] enableHerdrIntegration=true; $hi_codex_ok $hi_no_answer $hi_codex_note" <<< "$hi_out" \
     && grep -Fq "== agent-tools (report-only) ==" <<< "$hi_out"; then
     ok "test passed: a hung herdr status is killed at the deadline (${hi_elapsed}s) with its grandchild reaped, doctor continues and reports currency unchecked"
   else
@@ -5902,9 +5953,8 @@ HOME="$fixture_home" PATH="$hi_fakebin:$PATH" \
   > "$hi_fakebin/interrupt.out" 2>&1 &
 hi_doctor_pid=$!
 if wait "$hi_doctor_pid"; then hi_doctor_rc=0; else hi_doctor_rc=$?; fi
-sleep 0.5
 hi_sleep_pid="$(cat "$hi_fakebin/sleep.pid" 2>/dev/null || true)"
-if [[ "$hi_doctor_rc" == 143 && -n "$hi_sleep_pid" ]] && ! kill -0 "$hi_sleep_pid" 2>/dev/null \
+if [[ "$hi_doctor_rc" == 143 && -n "$hi_sleep_pid" ]] && gone_soon "$hi_sleep_pid" \
   && grep -Fq "== herdr integration (report-only) ==" "$hi_fakebin/interrupt.out" \
   && ! grep -Fq "herdr-agent-state.sh session; body present" "$hi_fakebin/interrupt.out"; then
   ok "test passed: a doctor interrupted mid-probe dies by SIGTERM (143), reaps the herdr probe tree (grandchild gone) and never reached the section's result lines"
@@ -5982,8 +6032,8 @@ hi_why=""
 [[ "$hi_sync" == stopped ]] || hi_why+="; the hold ended as '${hi_sync:-never asked}' instead of stopped"
 [[ -z "$hi_left" ]] || hi_why+="; the respawning probe left a process behind ($hi_left)"
 (( hi_elapsed < 45 )) || hi_why+="; doctor took ${hi_elapsed}s (45s or more)"
-grep -Fq "$hi_claude_ok $hi_unchecked" <<< "$hi_out" || hi_why+="; the Claude home's unchecked verdict is missing"
-grep -Fq "$hi_codex_ok $hi_unchecked $hi_codex_note" <<< "$hi_out" || hi_why+="; the Codex home's unchecked verdict is missing"
+grep -Fq "[warn] enableHerdrIntegration=true; $hi_claude_ok $hi_no_answer" <<< "$hi_out" || hi_why+="; the Claude home's unchecked verdict is missing"
+grep -Fq "[warn] enableHerdrIntegration=true; $hi_codex_ok $hi_no_answer $hi_codex_note" <<< "$hi_out" || hi_why+="; the Codex home's unchecked verdict is missing"
 grep -Fq "current per herdr integration status" <<< "$hi_out" && hi_why+="; also reported as current"
 grep -Fq "== agent-tools (report-only) ==" <<< "$hi_out" || hi_why+="; doctor did not go on to the agent-tools section"
 grep -Fq "kill_tree:" <<< "$hi_out" && hi_why+="; kill_tree warned"
@@ -6005,14 +6055,14 @@ else
 fi
 rm -f "$hi_fakebin/pgrep" "$hi_fakebin/probe.pid" "$hi_fakebin/c.pid" "$hi_fakebin/held" "$hi_fakebin/sync"
 #     HI-e) capability off with the settings modules ACTIVE (personal as
-#           committed) -> the not-wired ok line labelled as declared state,
+#           committed) -> the not-wired item labelled as declared state,
 #           none of the wired / dangling lines, and herdr's own per-agent
 #           view telling that the managed file drops an installer-added
 #           registration (it is not herdr-owned there).
 set_capability_all "$hi_root" enableHerdrIntegration false
 write_fake_herdr_status "current (v9)" "not installed" ok
 if hi_out="$(HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "herdr integration not wired by dotfiles (enableHerdrIntegration=false; declared state — live registrations are not probed here)" <<< "$hi_out" \
+  if grep -Fq "[info] - herdr integration not wired by dotfiles (enableHerdrIntegration=false; declared state — live registrations are not probed here)" <<< "$hi_out" \
     && grep -Fq "herdr's own view: claude integration current — managed ~/.claude/settings.json carries no registration while the capability is false; one added by herdr integration install is drift that the next apply removes" <<< "$hi_out" \
     && grep -Fq "herdr's own view: codex integration not installed — managed ~/.codex/hooks.json carries no registration while the capability is false" <<< "$hi_out" \
     && ! grep -Fq "left to herdr integration install" <<< "$hi_out" \
@@ -6068,6 +6118,23 @@ else
   fail "test failed: doctor must stay exit 0 (herdr integration, capability off, modules inactive)"
   status=1
 fi
+#           A herdr that is on PATH and gives no usable answer is a warn per
+#           home, whoever owns the files (#767).
+write_fake_herdr_status "current (v9)" "current (v8)" fail
+doctor_expect "a failing herdr status with inactive settings modules -> unchecked warns, not silence" \
+  env HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal -- \
+  "[warn] herdr's own view: claude integration not checked: herdr integration status exited 1" \
+  "[warn] herdr's own view: codex integration not checked: herdr integration status exited 1" \
+  "[warn] herdr's own view: opencode integration not checked: herdr integration status exited 1" \
+  ! "integration current"
+#           A word that doctor does not know for one agent is unchecked too,
+#           and no reason to install again; the other agent's line stands.
+write_fake_herdr_status "sleeping (v9)" "current (v8)" ok
+doctor_expect "an unknown herdr state with inactive settings modules -> unchecked for that agent only" \
+  env HOME="$fixture_home" PATH="$hi_fakebin:$PATH" "$hi_root/scripts/doctor.sh" personal -- \
+  "[warn] herdr's own view: claude integration not checked: $hi_unknown" \
+  "~[info] - herdr's own view: codex integration current" \
+  ! "herdr integration for claude is" "herdr integration install claude" "sleeping"
 #     HI-e2b) the same run, for the isolated reader committed true: with
 #             codex-settings inactive the Codex side is dangling too (the
 #             Claude side is checked in QL-e2).
@@ -6457,6 +6524,24 @@ id_expect work missing "[warn] project root exists but identity file missing: @F
 id_expect client empty "[warn] identity file is partial: @F@ has no user.name user.email $id_partial_tail" "partial action naming both keys"
 id_expect sandbox name-only "[warn] identity file is partial: @F@ has no user.email $id_partial_tail" "partial action naming user.email"
 id_expect agent email-only "[warn] identity file is partial: @F@ has no user.name $id_partial_tail" "partial action naming user.name"
+# Without git the file is there but cannot be read as git reads it: an item,
+# not an ok (#767). The PATH: the host stubs, yq, and links to the system
+# commands except git.
+id_plant work complete
+id_nogit="$fixture_home/id-nogit"
+mkdir -p "$id_nogit"
+ln -s /bin/* "$id_nogit/"
+ln -sf /usr/bin/* "$id_nogit/"
+rm -f "$id_nogit/git"
+ln -sf "$(command -v yq)" "$id_nogit/yq"
+for host_tool in op herdr codex opencode brew npm gh; do
+  ln -sf "$host_stub_dir/bin/$host_tool" "$id_nogit/$host_tool"
+done
+doctor_expect "identity file without git on PATH -> item, not ok" \
+  env HOME="$fixture_home" PATH="$id_nogit" "$SCRIPT_DIR/doctor.sh" personal -- \
+  "[info] - identity file exists: $fixture_home/.config/git/work.gitconfig (completeness not checked: git is not on PATH)" \
+  ! "[ok] identity file exists: $fixture_home/.config/git/work.gitconfig"
+rm -rf "$id_nogit"
 # The bare-key check comes before the reset logic, so bare-large reads the
 # same with the reset present.
 id_plant work complete; id_plant client unparsable; id_plant sandbox bare-large
@@ -8202,12 +8287,12 @@ if (PATH="$hi_fakebin:/usr/bin:/bin"; hash -r; command -v herdr >/dev/null 2>&1)
   fail "test failed: the herdr-absent case needs a PATH without herdr, but /usr/bin:/bin has one (doctor not run against a real herdr)"
   status=1
 elif na_work="$(HOME="$na_home" PATH="$hi_fakebin:/usr/bin:/bin" "$SCRIPT_DIR/doctor.sh" work 2>&1)"; then
-  if grep -Fq "herdr not on PATH: nothing to check (the software catalog section reports it as declared-missing" <<< "$na_work" \
+  if grep -Fq "[info] - herdr not on PATH: no integration to check" <<< "$na_work" \
     && ! grep -Fq "herdr integration install" <<< "$(printf '%s\n' "$na_work" | sed -n '/^\[info\] == next actions (/,$p')"; then
-    ok "test passed: work profile without herdr on PATH -> pointer to the catalog section, no herdr action"
+    ok "test passed: work profile without herdr on PATH -> nothing to check, no herdr action"
   else
     printf '%s\n' "$na_work" >&2
-    fail "test failed: herdr-absent state on work not reported as a pointer"
+    fail "test failed: herdr-absent state on work not reported"
     status=1
   fi
 else
@@ -10250,12 +10335,44 @@ doctor_expect "a brew that hangs is ended at the deadline and its list is INCOMP
   "[ok] installed: age (brew_formula)" \
   ! "INCOMPLETE: brew_formula" "sc-partial-leaf" "sc-partial-cask"
 read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
-if [[ -n "${sc_child:-}" ]] && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
+if [[ -n "${sc_child:-}" ]] && gone_soon "$sc_pid" "$sc_child"; then
   ok "test passed: the brew ended at the deadline is gone, with the child it waited for"
 else
   fail "test failed: the brew ended at the deadline or its child is still running, or never ran"
   status=1
 fi
+# On work, which installs nothing from the catalog, what is missing and what
+# is not declared are one line of counts, and the failed list still warns.
+doctor_expect "a profile that installs nothing gets the catalog's gaps as counts" \
+  env PATH="$sc_bin:$PATH" HOME="$fixture_home" "$sc_root/scripts/doctor.sh" work -- \
+  "[warn] catalog inventory INCOMPLETE: brew_leaves probe failed; absence and sprawl checks skipped for this source" \
+  "[ok] installed: age (brew_formula)" \
+  "~ installed but not in the catalog; counts only, because this profile installs nothing from it" \
+  ! "[warn] not installed" "[warn] undeclared" "catalog: 0 entries not installed"
+# That takes both to be false: with only one of them, each gap still warns.
+mv "$sc_bin/brew" "$sc_bin/brew.slow"
+sc_profiles="$sc_root/.chezmoidata/profiles.yaml"
+cp "$sc_profiles" "$sc_bin/profiles.yaml"
+cat > "$sc_bin/brew" <<'SH'
+#!/bin/sh
+case "$*" in
+  leaves) printf '%s\n' age sc-extra-leaf ;;
+  "list --formula -1") printf '%s\n' age sc-extra-leaf ;;
+  "list --cask -1") echo sc-extra-cask ;;
+esac
+SH
+chmod +x "$sc_bin/brew"
+for sc_off in installPackages installGuiApps; do
+  sc_off="$sc_off" yq -i '.profiles.personal.capabilities[strenv(sc_off)] = false' "$sc_profiles"
+  doctor_expect "a profile with only $sc_off=false gets a warn for each gap" \
+    env PATH="$sc_bin:$PATH" HOME="$fixture_home" "$sc_root/scripts/doctor.sh" personal -- \
+    "[ok] capability value: $sc_off=false" \
+    "[warn] not installed: zsh-completions (brew_formula)" "[warn] not installed: swiftbar (brew_cask)" \
+    "[warn] undeclared: sc-extra-leaf (brew_formula leaf not in catalog)" \
+    "[warn] undeclared: sc-extra-cask (brew_cask not in catalog)" ! "counts only"
+  cat "$sc_bin/profiles.yaml" > "$sc_profiles"
+done
+mv "$sc_bin/brew.slow" "$sc_bin/brew"
 # A doctor that ends while brew is still answering takes it along: the TERM
 # comes from the brew itself, as in HI-d3, and the line after its wait is
 # written only by one that was left to finish. The child brew waits for takes
@@ -10288,7 +10405,7 @@ SH
   sc_child=""
   read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
   if [[ "$sc_rc" == "$sc_want" && -n "$sc_child" && ! -e "$sc_bin/brew.finished" ]] \
-    && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
+    && gone_soon "$sc_pid" "$sc_child"; then
     ok "test passed: a $sc_signal to the $sc_to while brew answers ends doctor by the signal, with brew and its child"
   else
     tail -5 "$sc_bin/interrupt.out" >&2
@@ -11016,7 +11133,7 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
   for ds_line in \
     "[warn] check manifest_validation: fail?[2J" \
     "[warn] agent-tools sync conflicts (unmanaged same-name targets; tools: co?]0;x?dex); sync must not change them" \
-    "[info] - herdr's own view: opencode integration not?[2J installed (" \
+    "[warn] herdr's own view: opencode integration not checked: herdr integration status names no state that doctor knows for it" \
     "[ok] source directory: $ds_repo_shown" \
     "[info] - npm userconfig=/x?y?z/.npmrc" \
     "[ok] git: git version 2?[2J" \
@@ -11043,7 +11160,9 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
   for ds_byte in "$ds_esc" "$ds_bel" "$ds_c1" "$ds_rlo" "$ds_ff"; do
     LC_ALL=C grep -Fq -- "$ds_byte" <<< "$ds_out" && ds_raw+=" $(printf '%q' "$ds_byte")"
   done
-  if [[ -z "$ds_missing" && -z "$ds_raw" ]] && ! grep -Fq "canary-ds-335" <<< "$ds_out"; then
+  # herdr's word for opencode is no state doctor knows, so it is not shown.
+  if [[ -z "$ds_missing" && -z "$ds_raw" ]] && ! grep -Fq "canary-ds-335" <<< "$ds_out" \
+    && ! grep -Fq "not?[2J installed" <<< "$ds_out"; then
     ok "test passed: every value doctor did not make itself is shown through display_safe (no raw control, C1 or bidi byte in the report)"
   else
     printf '%s\n' "$ds_out" | LC_ALL=C cat -v >&2
@@ -11163,9 +11282,20 @@ rm -f "$nt_sysbin/tailscale" "$nt_sysbin/cloudflared" "$nt_sysbin/ngrok" "$nt_sy
 nt_path="$nt_fakebin:$nt_sysbin"
 printf '#!/bin/sh\nprintf "%%s\\n" tailscale >> %q\nexit 1\n' "$nt_calls" > "$nt_fakebin/tailscale"
 chmod +x "$nt_fakebin/tailscale"
+# The runs use a copy of doctor that looks for the Tailscale app only under
+# this HOME: the machine's own /Applications may have it.
+nt_root="$fixture_home/.dotfiles-nt"
+copy_repo_fixture "$nt_root"
+sed 's|^tunnel_app_dirs=("/Applications" |tunnel_app_dirs=(|' "$nt_root/scripts/doctor.sh" > "$nt_fakebin/doctor.tmp"
+if cmp -s "$nt_fakebin/doctor.tmp" "$nt_root/scripts/doctor.sh"; then
+  fail "test failed: NT fixture: tunnel_app_dirs not found in doctor.sh"
+  status=1
+fi
+cat "$nt_fakebin/doctor.tmp" > "$nt_root/scripts/doctor.sh"
+rm -f "$nt_fakebin/doctor.tmp"
 # NT-1) work (allowNetworkTunnels=false): warn が出て、item と「無い」の行は出ない。
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" work 2>&1)"; then
-  if grep -Fxq "[ok] allowNetworkTunnels=false" <<< "$nt_out" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" work 2>&1)"; then
+  if grep -Fxq "[info] - allowNetworkTunnels=false (the declared value)" <<< "$nt_out" \
     && grep -Fxq "[warn] tunnel tool present but allowNetworkTunnels=false: tailscale (not removed automatically)" <<< "$nt_out" \
     && ! grep -Fq "tunnel tool present: tailscale" <<< "$nt_out" \
     && ! grep -Fq "no tunnel tools found" <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
@@ -11181,8 +11311,8 @@ else
   status=1
 fi
 # NT-2) personal (allowNetworkTunnels=true): 中立の item が出て、warn は出ない。
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
-  if grep -Fxq "[ok] allowNetworkTunnels=true" <<< "$nt_out" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" personal 2>&1)"; then
+  if grep -Fxq "[info] - allowNetworkTunnels=true (the declared value)" <<< "$nt_out" \
     && grep -Fxq "[info] - tunnel tool present: tailscale" <<< "$nt_out" \
     && ! grep -Fq "tunnel tool present but allowNetworkTunnels=false" <<< "$nt_out" \
     && ! grep -Fq "no tunnel tools found" <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
@@ -11199,8 +11329,8 @@ else
 fi
 # NT-3) PATH に tunnel tool が無い: 「無い」の ok が出て、warn も item も出ない。
 rm -f "$nt_fakebin/tailscale"
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" work 2>&1)"; then
-  if grep -Fxq "[ok] no tunnel tools found" <<< "$nt_out" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" work 2>&1)"; then
+  if grep -Fxq "[ok] no tunnel tools found (tailscale, cloudflared, ngrok and zerotier-cli on PATH, and the Tailscale app)" <<< "$nt_out" \
     && ! grep -Fq "tunnel tool present" <<< "$nt_out"; then
     ok "test passed: no tunnel tool on PATH reports none found"
   else
@@ -11213,6 +11343,33 @@ else
   fail "test failed: doctor must stay exit 0 (no tunnel tools)"
   status=1
 fi
+# NT-3b) the Tailscale app without a command on PATH (#767): it is a tunnel
+#        tool all the same.
+mkdir -p "$nt_home/Applications/Tailscale.app"
+doctor_expect "the Tailscale app alone warns under allowNetworkTunnels=false (work)" \
+  env HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" work -- \
+  "[warn] tunnel tool present but allowNetworkTunnels=false: $nt_home/Applications/Tailscale.app (not removed automatically)" \
+  ! "no tunnel tools found"
+doctor_expect "the Tailscale app alone is an item under allowNetworkTunnels=true (personal)" \
+  env HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" personal -- \
+  "[info] - tunnel tool present: $nt_home/Applications/Tailscale.app" \
+  ! "no tunnel tools found" "allowNetworkTunnels=false"
+if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
+  chmod 000 "$nt_home/Applications"
+  doctor_expect "an Applications directory that cannot be entered -> the app is not said to be missing" \
+    env HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" work -- \
+    "[warn] whether $nt_home/Applications/Tailscale.app exists cannot be told, so neither can whether that tunnel tool is here" \
+    ! "no tunnel tools found" "tunnel tool present"
+  chmod 755 "$nt_home/Applications"
+fi
+# A file under the app's name is no app.
+rm -rf "$nt_home/Applications/Tailscale.app"
+: > "$nt_home/Applications/Tailscale.app"
+doctor_expect "a file named Tailscale.app is not taken for the app" \
+  env HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" work -- \
+  "[ok] no tunnel tools found (tailscale, cloudflared, ngrok and zerotier-cli on PATH, and the Tailscale app)" \
+  ! "tunnel tool present" "cannot be told, so neither can whether that tunnel tool is here"
+rm -rf "$nt_home/Applications"
 # NT-4) dev-tunnel (#706): personal lists the module. With nothing placed, the
 #       command is an action and the configuration is "not configured"; with
 #       the command, a configuration and a control socket placed, two ok lines
@@ -11227,7 +11384,7 @@ chmod +x "$nt_fakebin/ssh"
 nt_dt_cmd="$nt_home/.local/bin/dev-tunnel"
 nt_dt_cfg="$nt_home/.config/dotfiles/dev-tunnel.local"
 nt_dt_state="$nt_home/.local/state/dotfiles/dev-tunnel"
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" personal 2>&1)" \
   && grep -Fxq "[warn] dev-tunnel missing or not executable: $nt_dt_cmd (dev-tunnel module)" <<< "$nt_out" \
   && grep -Fxq "        \$ chezmoi apply -P $(shell_quote_safe "$nt_dt_cmd")" <<< "$nt_out" \
   && grep -Fxq "[info] - dev-tunnel: not configured: write \"host <ssh alias>\" and \"ports <port> ...\" to $nt_dt_cfg to use it (docs/dev-tunnel.md)" <<< "$nt_out" \
@@ -11248,7 +11405,7 @@ if command -v perl >/dev/null 2>&1; then
   perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type => SOCK_STREAM(), Local => $ARGV[0], Listen => 1) or die "$!\n"' "$nt_sock_dir/ctl"
   ln -s "$nt_sock_dir/ctl" "$nt_dt_state/ctl"
 fi
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" personal 2>&1)" \
   && grep -Fxq "[ok] dev-tunnel: managed $nt_dt_cmd present and executable" <<< "$nt_out" \
   && grep -Fxq "[ok] dev-tunnel: configuration $nt_dt_cfg present (dev-tunnel checks its contents when it runs)" <<< "$nt_out" \
   && { [[ -z "$nt_sock_dir" ]] || grep -Fxq "[info] - dev-tunnel: its control socket is present (a connection may be up; dev-tunnel status checks it)" <<< "$nt_out"; } \
@@ -11262,7 +11419,7 @@ fi
 [[ -n "$nt_sock_dir" ]] || printf '[info] perl not found: the control socket line of NT-4 is not checked\n'
 rm -f "$nt_dt_cfg"
 ln -s "$nt_dt_cmd" "$nt_dt_cfg"
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" personal 2>&1)" \
   && grep -Fxq "[warn] dev-tunnel: configuration $nt_dt_cfg is not a regular file (or is a symlink); dev-tunnel refuses it" <<< "$nt_out"; then
   ok "test passed: a symlinked dev-tunnel configuration warns"
 else
@@ -11272,7 +11429,7 @@ else
 fi
 # (work still names dev-tunnel in the module and backup path lists: only the
 # lines of this section are looked for.)
-if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$SCRIPT_DIR/doctor.sh" work 2>&1)" \
+if nt_out="$(HOME="$nt_home" PATH="$nt_path" "$nt_root/scripts/doctor.sh" work 2>&1)" \
   && ! grep -Eq '^\[(ok|warn|info)\] (- )?dev-tunnel( missing|:)' <<< "$nt_out" && [[ ! -e "$nt_calls" ]]; then
   ok "test passed: work does not list dev-tunnel and prints no dev-tunnel line"
 else

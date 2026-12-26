@@ -2865,7 +2865,24 @@ installed_inventory() {
   esac
 }
 
+# catalog_gap KIND TEXT — one gap of report_catalog_drift, whose locals it
+# uses: a warn of its own, or only counted when the caller asked for counts.
+catalog_gap() {
+  if [[ "$gap_mode" != count ]]; then
+    warn "$2"
+  elif [[ "$1" == absent ]]; then
+    gap_absent=$((gap_absent + 1))
+  else
+    gap_undeclared=$((gap_undeclared + 1))
+  fi
+}
+
+# report_catalog_drift [count] — with `count`, for a profile that installs
+# nothing from the catalog, what is not installed and what is not declared
+# are two numbers in one line instead of a warn each (#767): there is
+# nothing to do about either. An inventory that failed stays a warn.
 report_catalog_drift() {
+  local gap_mode="${1:-each}"
   if ! require_yq; then
     warn "yq unavailable; skipping catalog drift"
     return 0
@@ -2952,7 +2969,9 @@ report_catalog_drift() {
     item "mas: not found (mas sources skipped)"
   fi
 
-  local drift_count=0
+  # compared: an inventory was read and held against the catalog. mas has no
+  # check for undeclared apps, so only an entry of its own counts there.
+  local drift_count=0 gap_absent=0 gap_undeclared=0 compared=0
   local name source pkg bin track_only canonical bincmd
   while IFS='|' read -r name source pkg bin track_only; do
     [[ -z "$name$source" ]] && continue
@@ -2994,7 +3013,7 @@ report_catalog_drift() {
           info "source drift: $name declared brew_formula, absent from brew; '$bincmd' on PATH (installed elsewhere?)"
           drift_count=$((drift_count + 1))
         else
-          warn "not installed: $name (brew_formula)"
+          catalog_gap absent "not installed: $name (brew_formula)"
           drift_count=$((drift_count + 1))
         fi
         ;;
@@ -3004,7 +3023,7 @@ report_catalog_drift() {
         elif grep -Fxq -- "$canonical" <<< "$brew_casks"; then
           ok "installed: $name (brew_cask)"
         else
-          warn "not installed: $name (brew_cask)"
+          catalog_gap absent "not installed: $name (brew_cask)"
           drift_count=$((drift_count + 1))
         fi
         ;;
@@ -3017,7 +3036,7 @@ report_catalog_drift() {
           info "source drift: $name declared npm_global, absent from npm -g; '$bincmd' on PATH (installed elsewhere?)"
           drift_count=$((drift_count + 1))
         else
-          warn "not installed: $name (npm_global)"
+          catalog_gap absent "not installed: $name (npm_global)"
           drift_count=$((drift_count + 1))
         fi
         ;;
@@ -3030,18 +3049,21 @@ report_catalog_drift() {
           info "source drift: $name declared go_install, absent from go bin; '$bincmd' on PATH (installed elsewhere?)"
           drift_count=$((drift_count + 1))
         else
-          warn "not installed: $name (go_install)"
+          catalog_gap absent "not installed: $name (go_install)"
           drift_count=$((drift_count + 1))
         fi
         ;;
       mas)
         if [[ "$have_mas" -eq 0 ]]; then
           item "skip $name: mas not available"
-        elif grep -Fxq -- "$canonical" <<< "$mas_ids"; then
-          ok "installed: $name (mas)"
         else
-          warn "not installed: $name (mas)"
-          drift_count=$((drift_count + 1))
+          compared=1
+          if grep -Fxq -- "$canonical" <<< "$mas_ids"; then
+            ok "installed: $name (mas)"
+          else
+            catalog_gap absent "not installed: $name (mas)"
+            drift_count=$((drift_count + 1))
+          fi
         fi
         ;;
       *)
@@ -3053,34 +3075,38 @@ report_catalog_drift() {
 
   # Undeclared (sprawl): installed top-level items absent from the catalog.
   if [[ "$have_brew" -eq 1 ]] && ! grep -Fxq brew_leaves <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r f; do
       [[ -z "$f" ]] && continue
       grep -Fxq -- "$f" <<< "$decl_brew_formula" || {
-        warn "undeclared: $(display_safe "$f") (brew_formula leaf not in catalog)"
+        catalog_gap undeclared "undeclared: $(display_safe "$f") (brew_formula leaf not in catalog)"
         drift_count=$((drift_count + 1))
       }
     done <<< "$brew_leaves"
   fi
   if [[ "$have_brew" -eq 1 ]] && ! grep -Fxq brew_cask <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r c; do
       [[ -z "$c" ]] && continue
       grep -Fxq -- "$c" <<< "$decl_brew_cask" || {
-        warn "undeclared: $(display_safe "$c") (brew_cask not in catalog)"
+        catalog_gap undeclared "undeclared: $(display_safe "$c") (brew_cask not in catalog)"
         drift_count=$((drift_count + 1))
       }
     done <<< "$brew_casks"
   fi
   if [[ "$have_npm" -eq 1 ]] && ! grep -Fxq npm_global <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r n; do
       [[ -z "$n" ]] && continue
       case "$n" in npm|corepack) continue ;; esac
       grep -Fxq -- "$n" <<< "$decl_npm" || {
-        warn "undeclared: $(display_safe "$n") (npm global not in catalog)"
+        catalog_gap undeclared "undeclared: $(display_safe "$n") (npm global not in catalog)"
         drift_count=$((drift_count + 1))
       }
     done <<< "$npm_globals"
   fi
   if [[ "$have_go" -eq 1 ]] && ! grep -Fxq go_install <<< "$inventory_failures"; then
+    compared=1
     while IFS= read -r b; do
       [[ -z "$b" ]] && continue
       # `go` and `gofmt` are the Go distribution's own binaries, shipped in
@@ -3094,14 +3120,21 @@ report_catalog_drift() {
         go|gofmt) continue ;;
       esac
       grep -Fxq -- "$b" <<< "$decl_go_bins" || {
-        warn "undeclared: $(display_safe "$b") (go binary not in catalog)"
+        catalog_gap undeclared "undeclared: $(display_safe "$b") (go binary not in catalog)"
         drift_count=$((drift_count + 1))
       }
     done <<< "$go_bins"
   fi
 
+  if [[ "$gap_mode" == count && $((gap_absent + gap_undeclared)) -gt 0 ]]; then
+    item "catalog: $gap_absent entries not installed, $gap_undeclared installed but not in the catalog; counts only, because this profile installs nothing from it (installPackages and installGuiApps are false)"
+  fi
   if [[ "$drift_count" -eq 0 && -z "$inventory_failures" ]]; then
-    ok "no catalog drift"
+    if [[ "$compared" -eq 1 ]]; then
+      ok "no catalog drift"
+    else
+      item "catalog: nothing was compared: no package manager that its entries need is on PATH"
+    fi
   fi
 
   return 0

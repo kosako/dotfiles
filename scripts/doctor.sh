@@ -1415,7 +1415,13 @@ if manager_present brew_formula; then
   brew_ask list --cask -1
 fi
 INVENTORY_RUNNER=brew_answered
-report_catalog_drift || true
+# Counts only for a profile that says false to both: anything else, a value
+# that could not be read included, hides no warning.
+if [[ "$(capability_value "$profile" installPackages)" == "false" && "$(capability_value "$profile" installGuiApps)" == "false" ]]; then
+  report_catalog_drift count || true
+else
+  report_catalog_drift || true
+fi
 
 section "runtime and shell"
 # report_go_install_target — where `go install` puts binaries here. The
@@ -3772,26 +3778,38 @@ section "herdr integration (report-only)"
 # server, no writes — herdr v0.9.0 src/integration). It runs through
 # bounded_probe (the shared deadline / no-temp-file / tree-reaping helper
 # defined before the 1Password section) and its output is adopted only on
-# exit 0, so an absent, failing or hung herdr all collapse to "currency not
-# checked": doctor neither stalls nor reports a partial answer as current
-# (Codex review, PR #226).
+# exit 0, so doctor neither stalls nor reports a partial answer as current
+# (Codex review, PR #226). Without herdr there is nothing to ask, and the
+# currency is an item; a herdr that is here and gives no answer is a warn
+# (#767).
 herdr_status=""
+herdr_unchecked_as=item
+herdr_unchecked="herdr not on PATH"
 if command -v herdr >/dev/null 2>&1; then
+  herdr_unchecked_as=warn
   bounded_probe herdr integration status
-  if [[ "$probe_rc" == "0" ]]; then
-    herdr_status="$probe_lines"
-  fi
+  case "$probe_rc" in
+    0)
+      herdr_status="$probe_lines"
+      herdr_unchecked="herdr integration status names no state that doctor knows for it"
+      ;;
+    "") herdr_unchecked="herdr integration status gave no answer within ${probe_deadline}s" ;;
+    *) herdr_unchecked="herdr integration status exited $probe_rc" ;;
+  esac
 fi
 # herdr_integration_state AGENT
-# Print the state herdr reports for AGENT ("current", "outdated", "needs
-# repair", "not installed"), or nothing when herdr gave no usable line.
+# Print the state herdr reports for AGENT, or nothing when herdr gave no line
+# for it or one with another word: what that means for the user is not known,
+# so it is no reason to install again (#767).
 herdr_integration_state() {
   local line
   line="$(LC_ALL=C grep -E "^$1: " <<< "$herdr_status" 2>/dev/null | head -n 1 || true)"
   [[ -n "$line" ]] || return 0
   line="${line#"$1: "}"
-  display_safe "${line%% (*}"
-  printf '\n'
+  line="${line%% (*}"
+  case "$line" in
+    current | outdated | "needs repair" | "not installed") printf '%s\n' "$line" ;;
+  esac
 }
 # herdr_integration_home DIR
 # Set the per-home facts for .claude / .codex: agent, settings module, the
@@ -3845,7 +3863,7 @@ if [[ "$(capability_value "$profile" enableHerdrIntegration)" == "true" ]]; then
             ok "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present and current per herdr integration status$herdr_note"
             ;;
           "")
-            ok "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present (version currency not checked: herdr integration status unavailable)$herdr_note"
+            "$herdr_unchecked_as" "enableHerdrIntegration=true; $herdr_target registers SessionStart -> herdr-agent-state.sh session; body present (version currency not checked: $herdr_unchecked)$herdr_note"
             ;;
           *)
             herdr_install_action "enableHerdrIntegration=true; $herdr_target registers the SessionStart hook and the body is present, but herdr integration status reports it '$herdr_state' — re-run: herdr integration install $herdr_agent$herdr_note"
@@ -3860,7 +3878,7 @@ if [[ "$(capability_value "$profile" enableHerdrIntegration)" == "true" ]]; then
   done
   item "scope: the hook reports the agent session id to the herdr server only from inside a herdr pane (HERDR_ENV / HERDR_SOCKET_PATH / HERDR_PANE_ID set) and exits 0 elsewhere — session restore only, not a boundary; agent state stays screen-detected"
 else
-  ok "herdr integration not wired by dotfiles (enableHerdrIntegration=false; declared state — live registrations are not probed here)"
+  item "herdr integration not wired by dotfiles (enableHerdrIntegration=false; declared state — live registrations are not probed here)"
   # Ownership of the live file differs per home: where the settings module is
   # active the file is managed, so a registration added by herdr's installer
   # is drift that the next apply removes (the managed-drift section reports
@@ -3875,7 +3893,11 @@ else
   for herdr_home in .claude .codex; do
     herdr_integration_home "$herdr_home"
     herdr_state="$(herdr_integration_state "$herdr_agent")"
-    [[ -n "$herdr_state" ]] || continue
+    if [[ -z "$herdr_state" ]]; then
+      [[ "$herdr_unchecked_as" != warn ]] \
+        || warn "herdr's own view: $herdr_agent integration not checked: $herdr_unchecked"
+      continue
+    fi
     if module_active_for_profile "$profile" "$herdr_module"; then
       item "herdr's own view: $herdr_agent integration $herdr_state — $herdr_target carries no registration while the capability is false; one added by herdr integration install is drift that the next apply removes"
     elif [[ "$herdr_state" == "current" ]]; then
@@ -3886,7 +3908,7 @@ else
     fi
   done
   if ! command -v herdr >/dev/null 2>&1; then
-    item "herdr not on PATH: nothing to check (the software catalog section reports it as declared-missing; this profile does not auto-install)"
+    item "herdr not on PATH: no integration to check"
   fi
 fi
 # OpenCode (#263): herdr's installer drops its own plugin into OpenCode's
@@ -3898,6 +3920,8 @@ if command -v opencode >/dev/null 2>&1; then
   opencode_herdr_state="$(herdr_integration_state opencode)"
   if [[ -n "$opencode_herdr_state" ]]; then
     item "herdr's own view: opencode integration $opencode_herdr_state (~/.config/opencode/plugins/herdr-agent-state.js is placed by herdr integration install opencode and not managed by dotfiles; install it if you run OpenCode in herdr panes)"
+  elif [[ "$herdr_unchecked_as" == warn ]]; then
+    warn "herdr's own view: opencode integration not checked: $herdr_unchecked"
   fi
 fi
 
@@ -3989,7 +4013,7 @@ if module_active_for_profile "$profile" herdr-config; then
     # herdr config check would validate the other file, not the managed one.
     item "herdr config: managed $herdr_config present (validity not checked: herdr reads another file here)"
   elif ! command -v herdr >/dev/null 2>&1; then
-    ok "herdr config: managed $herdr_config present (validity not checked: herdr not on PATH)"
+    item "herdr config: managed $herdr_config present (validity not checked: herdr not on PATH)"
   else
     bounded_probe herdr config check
     case "$probe_rc" in
@@ -3997,7 +4021,7 @@ if module_active_for_profile "$profile" herdr-config; then
         ok "herdr config: managed $herdr_config present and accepted by herdr config check"
         ;;
       "")
-        ok "herdr config: managed $herdr_config present (validity not checked: herdr config check gave no answer in time)"
+        warn "herdr config: managed $herdr_config present, but its validity is not checked: herdr config check gave no answer within ${probe_deadline}s"
         ;;
       *)
         action "herdr config: herdr config check did not pass for the managed $herdr_config (exit $probe_rc) — on a parse error herdr runs on ALL defaults, so agent state changes raise no OS notification; read its diagnostics, then fix the managed file" \
@@ -4006,7 +4030,7 @@ if module_active_for_profile "$profile" herdr-config; then
     esac
   fi
 else
-  ok "herdr config not managed (herdr-config module inactive for profile $profile)"
+  item "herdr config not managed (herdr-config module inactive for profile $profile)"
 fi
 
 section "otel backend (report-only)"
@@ -5323,7 +5347,7 @@ fi
 
 section "network tunnels"
 allow_tunnels="$(capability_value "$profile" allowNetworkTunnels)"
-ok "allowNetworkTunnels=$allow_tunnels"
+item "allowNetworkTunnels=$allow_tunnels (the declared value)"
 tunnel_tools_found=0
 for tunnel_tool in tailscale cloudflared ngrok zerotier-cli; do
   command -v "$tunnel_tool" >/dev/null 2>&1 || continue
@@ -5334,8 +5358,24 @@ for tunnel_tool in tailscale cloudflared ngrok zerotier-cli; do
     warn "tunnel tool present but allowNetworkTunnels=false: $tunnel_tool (not removed automatically)"
   fi
 done
+# Tailscale on macOS is an app that needs no command on PATH: its command
+# there is an option of the app (#767). An app is a directory: anything else
+# under that name is none.
+tunnel_app_dirs=("/Applications" "$HOME/Applications")
+for tunnel_app_dir in "${tunnel_app_dirs[@]}"; do
+  tunnel_app_state="$(path_state "$tunnel_app_dir/Tailscale.app")"
+  [[ "$tunnel_app_state" == directory || "$tunnel_app_state" == unknown ]] || continue
+  tunnel_tools_found=$((tunnel_tools_found + 1))
+  if [[ "$tunnel_app_state" == unknown ]]; then
+    warn "whether $tunnel_app_dir/Tailscale.app exists cannot be told, so neither can whether that tunnel tool is here"
+  elif [[ "$allow_tunnels" == "true" ]]; then
+    item "tunnel tool present: $tunnel_app_dir/Tailscale.app"
+  else
+    warn "tunnel tool present but allowNetworkTunnels=false: $tunnel_app_dir/Tailscale.app (not removed automatically)"
+  fi
+done
 if [[ "$tunnel_tools_found" -eq 0 ]]; then
-  ok "no tunnel tools found"
+  ok "no tunnel tools found (tailscale, cloudflared, ngrok and zerotier-cli on PATH, and the Tailscale app)"
 fi
 # dev-tunnel module (#706): the command that forwards a remote Mac's
 # development servers to the same localhost ports here over one SSH
