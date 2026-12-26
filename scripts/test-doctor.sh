@@ -10942,7 +10942,7 @@ as_expect "AS-e: a lock is an action of its own, never a config error" personal 
   "[ok] profile personal is this Mac's (chezmoi config)" "[warn] $as_locked" "        answer or stop that chezmoi, then run doctor again" \
   "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:"
 as_expect "AS-e: the same when the lock is met first for the source directory" personal "FAKE_LOCK=source-path status" -- \
-  "[warn] $as_locked" "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:" "apply source not checked"
+  "[warn] $as_locked" "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:" "apply source not checked" "chezmoi apply writes from" "[ok] source directory"
 #           One action however many questions the lock would fail.
 for as_lock in status "source-path status"; do
   as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 'FAKE_DATA={"profile":"personal"}' \
@@ -10981,7 +10981,7 @@ as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as
 mkdir -p "$as_src"
 as_git init -q --template= -b main
 as_git commit -q --allow-empty -m init
-as_commit="$(as_git rev-parse --short HEAD)"
+as_commit="$(as_git rev-parse --short=7 HEAD)"
 as_expect "AS-g: main is ok, whatever repository an exported GIT_DIR names" personal FAKE_SOURCE="$as_src" GIT_DIR="$as_home/none" -- \
   "[ok] chezmoi apply writes from $as_src (main at $as_commit)" ! "not from main" "apply source not checked"
 as_git switch -q -c main-2
@@ -11205,7 +11205,7 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
     "[warn] check manifest_validation: fail?[2J" \
     "[warn] agent-tools sync conflicts (unmanaged same-name targets; tools: co?]0;x?dex); sync must not change them" \
     "[warn] herdr's own view: opencode integration not checked: herdr integration status names no state that doctor knows for it" \
-    "[ok] source directory: $ds_repo_shown" \
+    "[info] - this doctor runs from $ds_repo_shown (what an apply writes from: managed drift, below)" \
     "[info] - npm userconfig=/x?y?z/.npmrc" \
     "[ok] git: git version 2?[2J" \
     "[ok] chezmoi: chezmoi version v2?x" \

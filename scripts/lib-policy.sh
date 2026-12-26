@@ -3374,26 +3374,39 @@ path_state() {
 #   detached COMMIT      a commit, on no branch
 #   absent               no DIR, for certain
 #   unread               anything else: not a directory this user can read, not
-#                        in the work tree of a repository, a branch without a
-#                        commit, a commit that is not here, a git that fails
+#                        in the work tree of a repository, a repository git
+#                        passes over for the one around it, a branch without
+#                        a commit, a commit that is not here, a git that fails
 # git runs under `env -i`, so an exported GIT_DIR does not lead it to another
 # repository, and it fetches nothing for a commit that is missing here: a git
 # that does not know --no-lazy-fetch fails, where it would ignore the variable
 # of that name. The branch is asked by its whole name, since a short one, HEAD
 # included, can be a tag; the commit by its id, since a ref can outlive the
-# object it names.
+# object it names. The length is given, since core.abbrev can make it whole.
 apply_source_state() {
-  local dir="$1" inside ref ref_rc=0 id commit git_there
+  local dir="$1" inside up at ref ref_rc=0 id commit git_there
   if [[ -n "$dir" && "$(path_state "$dir")" == absent ]]; then
     printf 'absent\n'
     return 0
   fi
   git_there=(env -i PATH="$PATH" HOME="$HOME" git --no-lazy-fetch -C "$dir")
   if ! [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || ! git_version_line >/dev/null \
-    || ! inside="$("${git_there[@]}" rev-parse --is-inside-work-tree 2>/dev/null)" || [[ "$inside" != true ]]; then
+    || ! inside="$("${git_there[@]}" rev-parse --is-inside-work-tree 2>/dev/null)" || [[ "$inside" != true ]] \
+    || ! up="$("${git_there[@]}" rev-parse --show-cdup 2>/dev/null)"; then
     printf 'unread\n'
     return 0
   fi
+  # From DIR up to the top git found, "../" for each step: a .git below that
+  # top is a repository git could not read.
+  at="$dir/"
+  while [[ -n "$up" ]]; do
+    if [[ "$up" != ../* || -L "$at.git" || "$(path_state "$at.git")" != absent ]]; then
+      printf 'unread\n'
+      return 0
+    fi
+    at+="../"
+    up="${up#../}"
+  done
   # 1 is a HEAD on no branch; any other failure is no answer.
   ref="$("${git_there[@]}" symbolic-ref -q HEAD 2>/dev/null)" || ref_rc=$?
   case "$ref_rc" in
@@ -3401,7 +3414,7 @@ apply_source_state() {
     1) id="$("${git_there[@]}" rev-parse --verify HEAD 2>/dev/null)" || id="" ;;
     *) id="" ;;
   esac
-  if [[ -z "$id" ]] || ! commit="$("${git_there[@]}" rev-parse --short --verify "$id^{commit}" 2>/dev/null)"; then
+  if [[ -z "$id" ]] || ! commit="$("${git_there[@]}" rev-parse --short=7 --verify "$id^{commit}" 2>/dev/null)"; then
     printf 'unread\n'
   elif [[ "$ref_rc" -eq 1 ]]; then
     printf 'detached %s\n' "$commit"

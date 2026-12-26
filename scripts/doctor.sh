@@ -175,7 +175,7 @@ if command -v chezmoi >/dev/null 2>&1; then
 else
   warn "chezmoi not found"
 fi
-ok "source directory: $(display_safe "$DOTFILES_ROOT")"
+item "this doctor runs from $(display_safe "$DOTFILES_ROOT") (what an apply writes from: managed drift, below)"
 
 # The commit gates' agent-tools deploy is read here, before any section can
 # name a chezmoi apply (the git hook gates section below reports it). Two
@@ -2078,8 +2078,8 @@ else
     drift_lines=$((drift_lines + 1))
     # With the agent-tools deploy incomplete, an apply removes the wiring of
     # the commit gates ("D" in the second column). "Apply that target" would
-    # be the wrong advice, 24 times: the deploy is the first next action, and
-    # these are one line that points to it (#763).
+    # be the wrong advice, 24 times: the deploy is a next action before
+    # every apply, and these are one line that points to it (#763).
     if [[ "$hook_gates_deploy_listed" -eq 1 && "$line" == ?"D .config/git-hook-gates/"* ]]; then
       drift_gates=$((drift_gates + 1))
       continue

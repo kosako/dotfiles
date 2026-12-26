@@ -229,7 +229,7 @@ launchd の job を見る 3 つの節(private-backup auto、CI runner autostart�
 section ごとの内容は次のとおり。
 
 - doctor profile / policy / modules / capabilities: 対象 profile を表示し、policy validation を実行する(失敗時は exit 1)。続けて environmentKind、profile の module、capability の値を列挙する。
-- chezmoi: chezmoi の version と source directory。
+- chezmoi: chezmoi の version と、この `doctor` を動かしている checkout の場所(item)。apply の元は、下の「managed drift」で見る。
   - 先に、渡された profile が、この Mac の chezmoi の設定にある profile と同じかを見る(#764)。違うか、読めなければ、その理由と手順を出し、この section で report を終える。後の section はどれも、home の file を渡された profile で判定するので、この Mac が使っている file を残り物と呼んでしまう。設定に profile が無いときだけ、比べずに続ける。
 - Git: `user.useConfigOnly` / `transfer.credentialsInUrl` に加えて、次の 3 つを見る。
   git の設定を全部は読めないとき(`lib-policy.sh` の `git_config_state`)は、action を 1 つ出し、設定に依る項目を、この節でも git hook gates の節でも未確認とする(#767)。構文の誤りや、読めない system の設定・include 先があると、git はどの問い合わせにも失敗する。`~/.gitconfig` か `~/.config/git/config` の権限が無いときは、git は何も言わずに読み飛ばして成功するので、doctor がその file を名指しする。`GIT_CONFIG_GLOBAL`・`XDG_CONFIG_HOME`・`GIT_CONFIG_SYSTEM` が相対 path のときも、読む file が git を動かす場所で変わるので、未確認にする。動かない git(Command Line Tools の無い macOS など)は、その旨の warn だけを出す。

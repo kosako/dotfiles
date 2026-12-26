@@ -264,7 +264,9 @@ check_state "a tag HEAD is not the commit of a main without one" "unread refs/he
   eval 'echo "$(as_says "$as_src") $(as_git symbolic-ref HEAD)"'
 as_git update-ref -d refs/tags/HEAD
 as_git update-ref refs/heads/main refs/heads/other
-as_commit="$(as_git rev-parse --short HEAD)"
+as_full="$(as_git rev-parse HEAD)"
+as_commit="${as_full:0:7}"
+as_git config core.abbrev no # git shows the whole id then
 check_state "main" "main $as_commit" as_says "$as_src"
 check_state "main, from a directory below the top" "main $as_commit" as_says "$as_src/below"
 as_git tag main
@@ -278,10 +280,43 @@ check_state "another branch, although its name ends with main" "branch $as_commi
 as_git switch -q --detach
 check_state "no branch" "detached $as_commit" as_says "$as_src"
 as_git switch -q main
+#   Changes that are not committed do not count, and nothing git starts to
+#   compare a file runs. The last case is the control: git status starts both.
+printf 'f filter=ran\n' > "$as_src/.gitattributes"
+printf 'one\n' > "$as_src/f"
+as_git add .gitattributes f
+as_git commit -q -m f
+as_full="$(as_git rev-parse HEAD)"
+as_commit="${as_full:0:7}"
+as_ran="$step_dir/ran"
+printf '#!/bin/sh\ntouch %s\n' "$(shell_quote_safe "$as_ran-fsmonitor")" > "$step_dir/fsmonitor"
+chmod +x "$step_dir/fsmonitor"
+as_git config filter.ran.clean "touch $(shell_quote_safe "$as_ran-filter"); cat"
+as_git config core.fsmonitor "$step_dir/fsmonitor"
+printf 'two\n' > "$as_src/f" # of the same size: git tells another one without a look inside
+# as_started — which of the two ran since the last call.
+as_started() {
+  local name
+  for name in filter fsmonitor; do [[ ! -e "$as_ran-$name" ]] || printf '%s ' "$name"; done
+  rm -f "$as_ran-filter" "$as_ran-fsmonitor"
+}
+check_state "a changed file" "main $as_commit, started: " eval 'echo "$(as_says "$as_src"), started: $(as_started)"'
+as_git status --short > /dev/null 2>&1
+check_state "which git status compares, and starts both for" "filter fsmonitor " as_started
+as_git config --unset core.fsmonitor
 #   Where a ref main can be read, and yet it is not told what an apply writes.
 check_state "a git directory is no work tree" unread as_says "$as_src/.git"
 check_state "a directory that is no repository" unread as_says "$as_home"
 check_state "a file" unread as_says "$as_src/.git/HEAD"
+#   Inside this repository, one that git cannot read and passes over: .git
+#   without a HEAD, and a link to nothing. The one around it is on main.
+mkdir -p "$as_src/broken/.git" "$as_src/broken/sub/deeper" "$as_src/dangling"
+ln -s none "$as_src/dangling/.git"
+check_state "a repository git cannot read, in one that is on main" unread as_says "$as_src/broken"
+check_state "a directory in it" unread as_says "$as_src/broken/sub/deeper"
+check_state "a .git that is a link to nothing" unread as_says "$as_src/dangling"
+ln -s "$as_src/broken/sub" "$step_dir/as-link"
+check_state "a link that leads into it" unread as_says "$step_dir/as-link"
 check_state "no answer to where it is, although the current directory is a repository" unread eval 'cd "$as_src" && as_says ""'
 check_state "one that is not there" absent as_says "$as_home/none"
 if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
@@ -293,7 +328,6 @@ if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
 fi
 #   A commit whose object is gone. git would fetch it from the remote of a
 #   partial clone, and starts what this one names for that: nothing may run.
-as_full="$(as_git rev-parse HEAD)"
 as_object="$as_src/.git/objects/${as_full:0:2}/${as_full:2}"
 mv "$as_object" "$step_dir/object"
 check_state "a commit that is gone" unread as_says "$as_src"
@@ -320,11 +354,11 @@ as_fails() {
 }
 as_fails no-such-word 1
 check_state "the git of the next cases answers as git does" "main $as_commit" as_says PATH="$step_dir/as-bin:$PATH" "$as_src"
-for as_ask in --is-inside-work-tree symbolic-ref show-ref --short --no-lazy-fetch; do
+for as_ask in --is-inside-work-tree --show-cdup symbolic-ref show-ref --short=7 --no-lazy-fetch; do
   as_fails "$as_ask" 129
   check_state "a git that answers and then fails ($as_ask)" unread as_says PATH="$step_dir/as-bin:$PATH" "$as_src"
 done
-printf '#!/bin/sh\necho true\n' > "$step_dir/as-bin/git"
+printf '#!/bin/sh\ncase "$*" in *--show-cdup) ;; *) echo true ;; esac\n' > "$step_dir/as-bin/git"
 check_state "what is on PATH as git is not git" unread as_says PATH="$step_dir/as-bin:$PATH" "$as_src"
 
 section "unit: git's configuration, as git reads it (#767)"
