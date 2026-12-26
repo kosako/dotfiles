@@ -877,6 +877,12 @@ w_until() {
 w_logged() { grep -Fq "ci-runner-autostart: $1" "$w_log" 2>/dev/null; }
 w_read_more_than() { [[ "$(grep -c . "$w_state/power-reads" 2>/dev/null)" -gt "$1" ]]; }
 w_gone() { ! kill -0 "$1" 2>/dev/null; }
+# w_ended PID — gone, or a zombie its parent (serve) has yet to collect.
+w_ended() { w_gone "$1" || [[ "$(ps -o stat= -p "$1" 2>/dev/null)" == Z* ]]; }
+# w_sees_watcher — the watcher beside serve into w_watcher. It is started
+# along with serve, so it may take a moment to be there.
+w_watcher=""
+w_sees_watcher() { w_watcher="$(pgrep -P "$w_pid" perl)"; }
 # 7a) A whole round of a laptop: on battery the VM goes down and nothing
 #     starts, on power it serves with the watcher and caffeinate beside it,
 #     and 30s after the plug is pulled serve gets one TERM. This run uses the
@@ -895,7 +901,7 @@ w_calls_are "$w_stop_call" "$w_start_call" "$w_mount_call" "$w_route_call" "$w_n
 [[ "$(cat "$w_state/runner-pid" 2>/dev/null)" == "$w_pid" ]] || w_why+=" serve is not the process launchd started;"
 w_until 30 test -s "$w_state/caffeinate-argv" || true
 [[ "$(cat "$w_state/caffeinate-argv" 2>/dev/null)" == "-s -w $w_pid" ]] || w_why+=" caffeinate was not started for serve;"
-w_watcher="$(pgrep -P "$w_pid" perl || true)"
+w_until 30 w_sees_watcher || true
 [[ "$w_watcher" =~ ^[0-9]+$ ]] || w_why+=" not one watcher beside serve ($w_watcher);"
 w_power "$w_power_battery"
 w_started=$SECONDS
@@ -953,7 +959,7 @@ rm -f "$w_state/power"
 : > "$w_state/serve-hold"
 w_start_bg
 w_until 120 test -s "$w_state/runner-argv" || true
-w_watcher="$(pgrep -P "$w_pid" perl || true)"
+w_until 30 w_sees_watcher || true
 w_until 30 test -s "$w_state/caffeinate-argv" || true
 rm -f "$w_state/serve-hold"
 w_watch 60
@@ -1026,7 +1032,8 @@ done
 # 7e) The watcher itself, taken from the applied wrapper, over answers in a
 #     row, 0.3s apart, with 3 in a row to stop. w_watcher_run ANSWERS — one
 #     letter per read (b battery, a on power, x a read that fails, f one that
-#     says battery and fails, s one that does not end, cut after 10s; the last one repeats);
+#     says battery and fails, s one that does not end, cut after 10s, c one
+#     that says battery, closes its output and does not end; the last one repeats);
 #     prints "TERM <reads>"
 #     when it stopped the process it stands beside, "none" when that ran on
 #     over 12 reads. "outlived" is added when the watcher is still there
@@ -1049,6 +1056,7 @@ case "\$(printf '%s' "\$s" | cut -c"\$n")" in
   a) printf "Now drawing from 'AC Power'\n -InternalBattery-0 was on 'Battery Power'\n" ;;
   f) printf "Now drawing from 'Battery Power'\n"; exit 1 ;;
   s) echo "\$\$" > "\$d/seq-slow"; trap '' ALRM TERM; exec sleep 300 ;;
+  c) printf "Now drawing from 'Battery Power'\n"; echo "\$\$" > "\$d/seq-slow"; trap '' ALRM TERM; exec sleep 300 >&- ;;
   *) exit 1 ;;
 esac
 SH
@@ -1086,33 +1094,44 @@ for w_case in "bbb=TERM 3" "aabbb=TERM 5" "bbabbb=TERM 6" "bbxbbb=TERM 6" "bbfbb
     status=1
   fi
 done
-# 7f) serve ends in the middle of a read that does not -> the watcher ends
-#     at once, and takes the read with it.
-w_healthy
-printf 's' > "$w_state/seq"
-rm -f "$w_state/seq-reads" "$w_state/seq-watcher" "$w_state/seq-slow"
-: > "$w_state/serve-hold"
-PATH="$personal_root/seqbin:/usr/bin:/bin" /bin/bash "$w_harness" "$w_runner" "$w_state/seq-watcher" >/dev/null 2>&1 </dev/null &
-w_pid=$!
-w_until 60 test -s "$w_state/seq-slow" || true
-rm -f "$w_state/serve-hold"
-w_watch 30
-w_left=""
-for w_name in seq-watcher seq-slow; do
-  w_child="$(cat "$w_state/$w_name" 2>/dev/null || true)"
-  if [[ ! "$w_child" =~ ^[0-9]+$ ]]; then
-    w_left+=" $w_name not started"
-  elif ! w_until 6 w_gone "$w_child"; then
-    w_left+=" $w_name"
-    kill -KILL "$w_child" 2>/dev/null || true
+# 7f) A read that does not end (s), also one that has closed its output (c):
+#     the watcher ends at once, and takes the read with it, when serve ends
+#     and when the watcher itself gets a TERM (from the wrapper's trap).
+for w_case in "s serve" "c serve" "s watcher"; do
+  w_healthy
+  printf '%s' "${w_case%% *}" > "$w_state/seq"
+  rm -f "$w_state/seq-reads" "$w_state/seq-watcher" "$w_state/seq-slow"
+  : > "$w_state/serve-hold"
+  PATH="$personal_root/seqbin:/usr/bin:/bin" /bin/bash "$w_harness" "$w_runner" "$w_state/seq-watcher" >/dev/null 2>&1 </dev/null &
+  w_pid=$!
+  w_until 60 test -s "$w_state/seq-slow" || true
+  if [[ "${w_case#* }" == serve ]]; then
+    rm -f "$w_state/serve-hold"
+    w_watch 30
+  else
+    kill -TERM "$(cat "$w_state/seq-watcher")" 2>/dev/null || true
+  fi
+  w_left=""
+  for w_name in seq-watcher seq-slow; do
+    w_child="$(cat "$w_state/$w_name" 2>/dev/null || true)"
+    if [[ ! "$w_child" =~ ^[0-9]+$ ]]; then
+      w_left+=" $w_name not started"
+    elif ! w_until 6 w_ended "$w_child"; then
+      w_left+=" $w_name"
+      kill -KILL "$w_child" 2>/dev/null || true
+    fi
+  done
+  if [[ "${w_case#* }" == watcher ]]; then
+    rm -f "$w_state/serve-hold"
+    w_watch 30
+  fi
+  if [[ "$w_rc" == 0 && -z "$w_left" ]]; then
+    ok "test passed: the ${w_case#* } ends in the middle of a read (${w_case%% *}) -> the watcher and the read end"
+  else
+    fail "test failed: a read that does not end (${w_case%% *}) must not stay, nor keep the watcher, when the ${w_case#* } ends (rc $w_rc, left:$w_left)"
+    status=1
   fi
 done
-if [[ "$w_rc" == 0 && -z "$w_left" ]]; then
-  ok "test passed: serve ends in the middle of a read -> the watcher and the read end with it"
-else
-  fail "test failed: a read that does not end must not keep the watcher after serve (rc $w_rc, left:$w_left)"
-  status=1
-fi
 # 6p) Whatever way the wrapper ended above (serve, a refusal, the deadline,
 #     a signal), it left no directory for the VM's answers behind.
 if [[ -z "$(ls -A "$w_tmp")" ]]; then

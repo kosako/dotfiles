@@ -147,30 +147,47 @@ bounded_pl='
 # starts the count again: only a clear answer stops a job. It ends within a
 # second of serve, whatever ended it, also in the middle of a read: a process
 # whose parent is gone has another getppid, so it never signals a pid that
-# was taken again.
+# was taken again. A read is over when pmset has ended, not when its output
+# has (Codex review, PR #788), and a TERM to this process (the wrapper's trap,
+# before serve is there) takes the read with it.
 watch_pl='
     use POSIX ();
     my ($serve, $every, $times) = @ARGV;
-    my $seen = 0;
+    my ($seen, $child) = (0, 0);
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
+    $SIG{TERM} = $SIG{INT} = $SIG{HUP} = sub {
+      kill("KILL", $child) if $child;
+      POSIX::_exit(143);
+    };
     while (getppid() == $serve) {
-      my ($answer, $ended) = ("", 0);
-      my $pid = open(my $read, "-|");
-      if (defined $pid && $pid == 0) {
-        exec { "pmset" } "pmset", "-g", "ps";
-        POSIX::_exit(127);
-      }
-      if (defined $pid) {
-        my $want = "";
-        vec($want, fileno($read), 1) = 1;
-        for (my $tick = 0; $tick < 100 && getppid() == $serve; $tick += 1) {
-          my $ready = $want;
-          next unless select($ready, undef, undef, 0.1) > 0;
-          my $got = sysread($read, $answer, 4096, length $answer);
-          next if !defined $got;
-          if ($got == 0) { $ended = 1; last; }
+      my ($answer, $read) = ("");
+      if (pipe($read, my $write)) {
+        POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
+        $child = fork();
+        if (defined $child && $child == 0) {
+          $SIG{TERM} = $SIG{INT} = $SIG{HUP} = "DEFAULT";
+          POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $held);
+          open(STDOUT, ">&", $write) && exec { "pmset" } "pmset", "-g", "ps";
+          POSIX::_exit(127);
         }
-        kill("KILL", $pid) unless $ended;
-        $answer = "" unless close($read) && $ended;
+        $child = 0 unless defined $child;
+        POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $held);
+        close($write);
+      }
+      for (my $tick = 0; $child && $tick < 100 && getppid() == $serve; $tick += 1) {
+        if (waitpid($child, POSIX::WNOHANG()) == $child) {
+          $child = 0;
+          my $ready = "";
+          vec($ready, fileno($read), 1) = 1;
+          sysread($read, $answer, 4096) if $? == 0 && select($ready, undef, undef, 0) > 0;
+          last;
+        }
+        select(undef, undef, undef, 0.1);
+      }
+      if ($child) {
+        kill("KILL", $child);
+        waitpid($child, 0) if getppid() == $serve;
+        $child = 0;
       }
       $seen = $answer =~ /\ANow drawing from \x27Battery Power\x27/ ? $seen + 1 : 0;
       if ($seen >= $times) {
