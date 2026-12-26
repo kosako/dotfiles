@@ -927,15 +927,15 @@ if [[ "$npm_mode" == "off" ]]; then
   ok "npm hardening intentionally unmanaged"
 elif ! command -v npm >/dev/null 2>&1; then
   warn "npm not found"
-elif ! npm_version="$(npm --version 2>/dev/null)" || [[ -z "$npm_version" ]]; then
+elif ! npm_version="$(npm_quiet --version 2>/dev/null)" || [[ -z "$npm_version" ]]; then
   # A mise shim resolves on PATH even when no node runtime is installed; the
   # unguarded probe used to kill the whole doctor here via set -e, breaking
   # the report-only contract (#144).
   warn "npm on PATH but not runnable (shim without a runtime?); skipping npm checks"
 else
-  ok "npm: $(display_safe "$npm_version")"
+  ! version_shaped "$npm_version" || ok "npm: $(display_safe "$npm_version")"
   for key in min-release-age before ignore-scripts save-exact fund audit userconfig globalconfig; do
-    if value="$(npm config get "$key" 2>/dev/null)"; then
+    if value="$(npm_quiet config get "$key" 2>/dev/null)"; then
       item "npm $key=$(display_safe "$value")"
     else
       item "npm $key: npm config get failed"
@@ -947,7 +947,7 @@ else
   # Guard before the arithmetic test: [[ -gt ]] evaluates its operands as
   # arithmetic, so a non-numeric component resolves as a variable name and
   # aborts the shell under set -u (the old 2>/dev/null hid even that) (#144).
-  if [[ ! "$npm_major" =~ ^[0-9]+$ || ! "$npm_minor" =~ ^[0-9]+$ ]]; then
+  if ! version_shaped "$npm_version" || [[ ! "$npm_major" =~ ^[0-9]+$ || ! "$npm_minor" =~ ^[0-9]+$ ]]; then
     warn "npm version '$(display_safe "$npm_version")' not recognized; cannot check min-release-age support"
   elif [[ "$npm_major" -gt 11 || ( "$npm_major" -eq 11 && "$npm_minor" -ge 10 ) ]]; then
     npm_age_supported=true
@@ -959,7 +959,7 @@ else
     while IFS='=' read -r key expected; do
       [[ -z "$key" ]] && continue
       # What a failed npm printed before it failed is no answer.
-      if ! actual="$(npm config get "$key" 2>/dev/null)"; then
+      if ! actual="$(npm_quiet config get "$key" 2>/dev/null)"; then
         warn "enforce expects npm $key=$expected, but it is not checked: npm config get failed"
       elif [[ "$actual" == "$expected" ]]; then
         ok "npm $key=$expected"
@@ -1004,9 +1004,9 @@ EOF
     npm_before_listed=unknown
     npm_before_epoch=""
     npm_now=""
-    if ! npm_age="$(npm config get min-release-age 2>/dev/null)"; then
+    if ! npm_age="$(npm_quiet config get min-release-age 2>/dev/null)"; then
       npm_wait_gap="npm config get min-release-age failed"
-    elif ! npm_before="$(npm config get before 2>/dev/null)"; then
+    elif ! npm_before="$(npm_quiet config get before 2>/dev/null)"; then
       npm_wait_gap="npm config get before failed"
     elif [[ "$npm_age" != 7 && "$npm_age" != null ]]; then
       : # whatever before is, the wait is another one
@@ -1017,7 +1017,7 @@ EOF
         npm_wait_gap="date gave no time to compare before with"
       fi
     elif [[ "$npm_age" == 7 && "$npm_before" == null && "$npm_age_supported" == true ]] \
-      && npm_listing=$'\n'"$(npm config list --long=false --json=false 2>/dev/null)"$'\n' \
+      && npm_listing=$'\n'"$(npm_quiet config list --long=false --json=false 2>/dev/null)"$'\n' \
       && [[ "$npm_listing" == *$'\n''min-release-age = 7'$'\n'* ]]; then
       npm_before_listed=no
       [[ "$npm_listing" != *$'\n''before = '* ]] || npm_before_listed=yes
@@ -1061,7 +1061,7 @@ EOF
     # config); node reads it to the end before it writes the count, so the
     # pipe cannot cut a count short. Only the count is shown: the names can
     # be private package names.
-    if npm_list_json="$(npm config list --json 2>/dev/null)"; then
+    if npm_list_json="$(npm_quiet config list --json 2>/dev/null)"; then
       npm_exclude_count="$(printf '%s' "$npm_list_json" | node -e '
         let s = ""
         process.stdin.setEncoding("utf8")
@@ -1109,95 +1109,30 @@ elif ! command -v corepack >/dev/null 2>&1; then
   else
     warn "corepack not found"
   fi
-else
-  ok "corepack: $(display_safe "$(corepack --version 2>/dev/null || true)")"
+elif ! corepack_version="$(corepack --version 2>/dev/null)" || ! version_shaped "$corepack_version"; then
+  # As for npm above: a mise shim resolves on PATH though the active Node has
+  # no corepack (#767). From Node 25 on that is how mise leaves it as long as
+  # an older Node is installed too; still, nothing ran, so it is no ok.
   if [[ "$corepack_mode" == "enable" ]]; then
-    for pm in pnpm yarn; do
-      pm_path="$(command -v "$pm" 2>/dev/null || true)"
-      if [[ -n "$pm_path" ]]; then
-        item "$pm shim: $pm_path"
-      else
-        warn "corepackMode=enable but $pm not resolvable (run 'corepack enable' manually)"
-      fi
-    done
-  fi
-fi
-
-section "software catalog (report-only)"
-# Drift between packages.yaml and what is actually installed. report_catalog_drift
-# is report-only (always returns 0) and skips any missing package manager;
-# the only fail path in doctor stays the policy validation at the top.
-report_catalog_drift || true
-
-section "runtime and shell"
-# report_go_install_target — where `go install` puts binaries here. The
-# managed mise config leaves GOBIN unset (go.set_gobin = false) so the
-# software catalog's go_install tools land in ~/go/bin, the path the managed
-# statusLine and agent-tools usage reader run tacho from (#305). Anything
-# else (a GOBIN exported by a shell activated before the config was applied,
-# or GOBIN / GOPATH set elsewhere) means install-packages.sh installs where
-# those never look. Report-only.
-# fold_slashes PATH — print PATH with each run of `/` folded to one and a
-# trailing `/` dropped, so two spellings of one directory compare equal
-# without touching the filesystem. The replacement is a variable: bash 3.2
-# keeps the backslash of a literal `\/` in it.
-fold_slashes() {
-  local dir="$1" slash=/
-  while [[ "$dir" == *//* ]]; do
-    dir="${dir//\/\//$slash}"
-  done
-  printf '%s' "${dir%/}"
-}
-report_go_install_target() {
-  local target home_dir
-  home_dir="${HOME%/}"
-  # PATH first: it matters (go-installed tools by name) whether or not Go
-  # itself is here or answers.
-  case ":$PATH:" in
-    *":$home_dir/go/bin:"*) ;;
-    *) item "PATH here lacks ~/go/bin, so go-installed tools do not resolve by name (the managed ~/.zshenv appends it; open a new shell)" ;;
-  esac
-  if ! command -v go >/dev/null 2>&1; then
-    item "go not on PATH; go install target not checked"
-    return 0
-  fi
-  if ! target="$(go_bin_dir)"; then
-    warn "go install target could not be determined (go env failed or gave an unusable path); not checked against ~/go/bin"
-    return 0
-  fi
-  # go env returns GOBIN as spelled, so the same directory can come back with
-  # a trailing `/` or a doubled `//` (#329): compare the two with those
-  # folded away, or as the same directory (-ef), like the other sections.
-  if [[ "$(fold_slashes "$target")" == "$(fold_slashes "$home_dir/go/bin")" || "$target" -ef "$home_dir/go/bin" ]]; then
-    ok "go install target: ~/go/bin (catalog go_install tools land where the managed statusLine and usage reader run them)"
+    warn "corepackMode=enable but corepack on PATH is not runnable (shim without a runtime?); install it for the active Node with 'npm i -g corepack', then run 'corepack enable' manually"
+  elif corepack_node_major="$(node_without_corepack)"; then
+    item "corepack on PATH but not runnable: Node $corepack_node_major ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it"
   else
-    # An action, not a warn: it must reach --actions-only, and ahead of the
-    # usage reader's install-packages step (later section), because the
-    # installer judges "installed" by this same target and would skip a
-    # tool already sitting in the old one.
-    action "go install target is $(display_safe "$target"), not ~/go/bin — catalog go_install tools (e.g. tacho for the statusLine and the usage reader) land outside the managed path, and install-packages.sh judges them installed there" \
-      "$(chezmoi_apply_step "$home_dir/.config/mise/config.toml" "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
-      "\$ exec env -u GOBIN -u GOPATH zsh -l   # a new shell: an exported GOBIN / GOPATH is inherited otherwise (go.set_gobin only stops mise from setting it)" \
-      "# and do not set GOBIN / GOPATH elsewhere (e.g. ~/.zshrc.local); then re-run doctor"
+    warn "corepack on PATH but not runnable (shim without a runtime?)"
   fi
-}
-if [[ "$(capability_value "$profile" enableRuntimeManagement)" == "true" ]]; then
-  command_status mise || true
-  report_go_install_target
 else
-  ok "runtime management disabled for profile"
+  ok "corepack: $(display_safe "$corepack_version")"
 fi
-# enableDirenv selects this check only (#401): the managed ~/.zshrc registers
-# the direnv hook wherever direnv is installed, whatever the capability says,
-# so the off branch must not read as "direnv is off".
-if [[ "$(capability_value "$profile" enableDirenv)" == "true" ]]; then
-  command_status direnv || true
-else
-  item "direnv check skipped for profile (enableDirenv=false selects the check only; the shell hook still loads an allowed .envrc wherever direnv is installed)"
+if [[ "$corepack_mode" == "enable" ]] && command -v corepack >/dev/null 2>&1; then
+  for pm in pnpm yarn; do
+    pm_path="$(command -v "$pm" 2>/dev/null || true)"
+    if [[ -n "$pm_path" ]]; then
+      item "$pm shim: $pm_path"
+    else
+      warn "corepackMode=enable but $pm not resolvable (run 'corepack enable' manually)"
+    fi
+  done
 fi
-for command_name in zsh starship; do
-  command_status "$command_name" || true
-done
 
 # ---- bounded external-command probe ----
 # doctor asks a few external commands for an answer it wants but must not
@@ -1304,6 +1239,122 @@ bounded_probe() {
   probe_cleanup
   exec 3<&-
 }
+
+section "software catalog (report-only)"
+# Drift between packages.yaml and what is actually installed. report_catalog_drift
+# is report-only (always returns 0) and skips any missing package manager;
+# the only fail path in doctor stays the policy validation at the top.
+# brew fetches its API data when its copy is older than 7 days (41 MB, some
+# 20 seconds), and nothing else ended a brew that hangs: it gets a deadline of
+# its own here, and no answer in time is an INCOMPLETE inventory (#767).
+# The lists are asked for here, before the $(...) installed_inventory reads
+# them in: the handlers that end a probe together with doctor are those of
+# this shell, and a Ctrl-C would leave one started in a subshell behind.
+# brew runs with TERM and HUP ignored, as every probe does with INT (bash
+# starts a process substitution that way): sent to doctor's whole process
+# group, either would otherwise end the probe first and leave a child of it
+# that lives on where probe_cleanup, which goes from parent to child, does not
+# find it (Codex review, PR #780).
+brew_deadline=60
+brew_asked=()
+brew_rcs=()
+brew_lists=()
+brew_run() { trap '' TERM HUP; brew "$@"; } # in the probe's own subshell
+brew_ask() {
+  local probe_deadline="$brew_deadline"
+  bounded_probe brew_run "$@"
+  brew_asked+=("brew $*")
+  brew_rcs+=("$probe_rc")
+  brew_lists+=("$probe_lines")
+}
+# brew_answered brew ARG... — the answer brew_ask got to that call.
+brew_answered() {
+  local i
+  for ((i = 0; i < ${#brew_asked[@]}; i++)); do
+    [[ "${brew_asked[$i]}" == "$*" ]] || continue
+    [[ -n "${brew_rcs[$i]}" ]] || return 124
+    printf '%s' "${brew_lists[$i]}"
+    return "${brew_rcs[$i]}"
+  done
+  return 1
+}
+if manager_present brew_formula; then
+  brew_ask list --formula -1
+  brew_ask leaves
+  brew_ask list --cask -1
+fi
+INVENTORY_RUNNER=brew_answered
+report_catalog_drift || true
+
+section "runtime and shell"
+# report_go_install_target — where `go install` puts binaries here. The
+# managed mise config leaves GOBIN unset (go.set_gobin = false) so the
+# software catalog's go_install tools land in ~/go/bin, the path the managed
+# statusLine and agent-tools usage reader run tacho from (#305). Anything
+# else (a GOBIN exported by a shell activated before the config was applied,
+# or GOBIN / GOPATH set elsewhere) means install-packages.sh installs where
+# those never look. Report-only.
+# fold_slashes PATH — print PATH with each run of `/` folded to one and a
+# trailing `/` dropped, so two spellings of one directory compare equal
+# without touching the filesystem. The replacement is a variable: bash 3.2
+# keeps the backslash of a literal `\/` in it.
+fold_slashes() {
+  local dir="$1" slash=/
+  while [[ "$dir" == *//* ]]; do
+    dir="${dir//\/\//$slash}"
+  done
+  printf '%s' "${dir%/}"
+}
+report_go_install_target() {
+  local target home_dir
+  home_dir="${HOME%/}"
+  # PATH first: it matters (go-installed tools by name) whether or not Go
+  # itself is here or answers.
+  case ":$PATH:" in
+    *":$home_dir/go/bin:"*) ;;
+    *) item "PATH here lacks ~/go/bin, so go-installed tools do not resolve by name (the managed ~/.zshenv appends it; open a new shell)" ;;
+  esac
+  if ! command -v go >/dev/null 2>&1; then
+    item "go not on PATH; go install target not checked"
+    return 0
+  fi
+  if ! target="$(go_bin_dir)"; then
+    warn "go install target could not be determined (go env failed or gave an unusable path); not checked against ~/go/bin"
+    return 0
+  fi
+  # go env returns GOBIN as spelled, so the same directory can come back with
+  # a trailing `/` or a doubled `//` (#329): compare the two with those
+  # folded away, or as the same directory (-ef), like the other sections.
+  if [[ "$(fold_slashes "$target")" == "$(fold_slashes "$home_dir/go/bin")" || "$target" -ef "$home_dir/go/bin" ]]; then
+    ok "go install target: ~/go/bin (catalog go_install tools land where the managed statusLine and usage reader run them)"
+  else
+    # An action, not a warn: it must reach --actions-only, and ahead of the
+    # usage reader's install-packages step (later section), because the
+    # installer judges "installed" by this same target and would skip a
+    # tool already sitting in the old one.
+    action "go install target is $(display_safe "$target"), not ~/go/bin — catalog go_install tools (e.g. tacho for the statusLine and the usage reader) land outside the managed path, and install-packages.sh judges them installed there" \
+      "$(chezmoi_apply_step "$home_dir/.config/mise/config.toml" "$home_dir/.zshenv")   # leaves GOBIN unset; ~/go/bin on PATH" \
+      "\$ exec env -u GOBIN -u GOPATH zsh -l   # a new shell: an exported GOBIN / GOPATH is inherited otherwise (go.set_gobin only stops mise from setting it)" \
+      "# and do not set GOBIN / GOPATH elsewhere (e.g. ~/.zshrc.local); then re-run doctor"
+  fi
+}
+if [[ "$(capability_value "$profile" enableRuntimeManagement)" == "true" ]]; then
+  command_status mise || true
+  report_go_install_target
+else
+  ok "runtime management disabled for profile"
+fi
+# enableDirenv selects this check only (#401): the managed ~/.zshrc registers
+# the direnv hook wherever direnv is installed, whatever the capability says,
+# so the off branch must not read as "direnv is off".
+if [[ "$(capability_value "$profile" enableDirenv)" == "true" ]]; then
+  command_status direnv || true
+else
+  item "direnv check skipped for profile (enableDirenv=false selects the check only; the shell hook still loads an allowed .envrc wherever direnv is installed)"
+fi
+for command_name in zsh starship; do
+  command_status "$command_name" || true
+done
 
 # report_launchd_definition NAME LABEL PLIST — whether the job LABEL, whose
 # `launchctl print` output is in probe_text, was loaded from what PLIST says

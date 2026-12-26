@@ -444,6 +444,16 @@ section "commands"
 # doctor's Corepack section).
 corepack_mode="$(capability_value "$profile" corepackMode)"
 for command_name in git chezmoi brew op node npm corepack mise direnv yq shellcheck; do
+  if [[ "$command_name" == corepack ]] && command -v corepack >/dev/null 2>&1 \
+    && { ! corepack_version="$(corepack --version 2>/dev/null)" || ! version_shaped "$corepack_version"; }; then
+    # A mise shim with no corepack in the active Node (#767), as in doctor.
+    if [[ "$corepack_mode" != "enable" ]] && corepack_node_major="$(node_without_corepack)"; then
+      item "corepack: on PATH but not runnable: Node $corepack_node_major ships without it (since Node 25)"
+    else
+      warn "corepack: on PATH but not runnable (shim without a runtime?)"
+    fi
+    continue
+  fi
   if [[ "$command_name" == corepack ]] && ! command -v corepack >/dev/null 2>&1 \
     && corepack_node_major="$(node_without_corepack)"; then
     if [[ "$corepack_mode" == "enable" ]]; then

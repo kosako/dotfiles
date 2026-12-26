@@ -9363,7 +9363,7 @@ if [ "$1" = "--version" ]; then printf 'not-a-version\n'; exit 0; fi
 exit 0
 SH
 if np_out="$(HOME="$fixture_home" PATH="$npm_fakebin:$PATH" "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
-  if grep -Fq "npm version 'not-a-version' not recognized" <<< "$np_out"; then
+  if grep -Fq "npm version 'not-a-version' not recognized" <<< "$np_out" && ! grep -Fq "[ok] npm: " <<< "$np_out"; then
     ok "test passed: unrecognized npm version is warned, doctor stays exit 0"
   else
     printf '%s\n' "$np_out" >&2
@@ -9398,11 +9398,13 @@ fi
 # lines; FAKE_NPM_LIST_EXTRA adds one line to the listing;
 # FAKE_NPM_LIST_TEXT and FAKE_NPM_LIST_JSON replace the whole listing of
 # their kind, the first also when it is set to nothing. FAKE_NPM_FAIL makes the
-# one call whose arguments it spells (e.g. `config get before`) exit 1 with
-# its usual output, which is no answer then (Codex review on PR #776).
+# one call whose arguments it spells (e.g. `config get before`; without the
+# options npm_quiet ends every call with) exit 1 with its usual output, which
+# is no answer then (Codex review on PR #776).
 cat > "$npm_fakebin/npm" <<'SH'
 #!/bin/sh
-if [ -n "${FAKE_NPM_FAIL:-}" ] && [ "$*" = "$FAKE_NPM_FAIL" ]; then
+asked="$*"
+if [ -n "${FAKE_NPM_FAIL:-}" ] && [ "${asked%% --logs-max=*}" = "$FAKE_NPM_FAIL" ]; then
   trap 'exit 1' 0
 fi
 age="${FAKE_NPM_MIN_RELEASE_AGE:-null}"
@@ -9728,7 +9730,8 @@ fi
 # under report mode (ok with the install hint, no warn), while Node 24, a node
 # whose version cannot be read, and enable mode (the pnpm / yarn shims need
 # corepack) still warn. Hermetic PATH: the host stubs, yq and git, a fake node
-# that answers --version only, and the system dirs without node or corepack.
+# that answers --version only, and the system dirs without node, corepack or
+# its pnpm / yarn shims.
 cp_bin="$fixture_home/cp-bin"
 cp_sysbin="$fixture_home/cp-sysbin"
 mkdir -p "$cp_bin" "$cp_sysbin"
@@ -9739,7 +9742,7 @@ for host_tool in op herdr codex opencode brew npm gh; do
 done
 ln -s /bin/* "$cp_sysbin/"
 ln -sf /usr/bin/* "$cp_sysbin/"
-rm -f "$cp_sysbin/corepack" "$cp_sysbin/node"
+rm -f "$cp_sysbin/corepack" "$cp_sysbin/node" "$cp_sysbin/pnpm" "$cp_sysbin/yarn"
 cp_path="$cp_bin:$cp_sysbin"
 # cp_node VERSION_LINE — the fake node's answer to --version (exit 0).
 cp_node() {
@@ -9757,21 +9760,154 @@ if [[ -n "$(PATH="$cp_path"; hash -r; command -v corepack || true)" ]]; then
 else
   cp_node v26.13.0
   doctor_expect "corepackMode=report + Node 26 without corepack -> ok with the install hint, no warn" \
-    cp_doctor "$SCRIPT_DIR" -- "$cp_report_ok" ! "corepack not found"
+    cp_doctor "$SCRIPT_DIR" -- "$cp_report_ok" ! "corepack not found" "corepack on PATH"
   cp_node v24.22.1
   doctor_expect "corepackMode=report + Node 24 without corepack -> warn" \
     cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not found" ! "corepack not on PATH"
+  #   A shim that finds no corepack in the active Node (#767) ran nothing:
+  #   never an ok. Under Node 25 on and report mode there is nothing to fix,
+  #   so it is an item, else a warn.
+  #   What it printed does not make it one that ran, nor does an exit 0
+  #   without a version.
+  for cp_body in 'echo 0.34.0; exit 1' 'exit 0' 'echo; echo " "; exit 0' 'echo "corepack is not provided by the active node"; exit 0'; do
+    printf '#!/bin/sh\n%s\n' "$cp_body" > "$cp_bin/corepack"
+    chmod +x "$cp_bin/corepack"
+    doctor_expect "corepackMode=report + Node 24 with a corepack shim that gives no version ($cp_body) -> warn" \
+      cp_doctor "$SCRIPT_DIR" -- "[warn] corepack on PATH but not runnable (shim without a runtime?)" ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+  done
+  cp_node v26.13.0
+  doctor_expect "corepackMode=report + Node 26 with a corepack shim that does not run -> item with the install hint" \
+    cp_doctor "$SCRIPT_DIR" -- \
+    "[info] - corepack on PATH but not runnable: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack' if a project needs it" \
+    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+  set_capability_all "$cp_root" corepackMode enable
+  printf '#!/bin/sh\nexit 1\n' > "$cp_bin/pnpm"
+  chmod +x "$cp_bin/pnpm"
+  doctor_expect "corepackMode=enable + Node 26 with a corepack shim that does not run -> warn with the install hint, and the pnpm / yarn shims still looked for" \
+    cp_doctor "$cp_root/scripts" -- \
+    "[warn] corepackMode=enable but corepack on PATH is not runnable (shim without a runtime?); install it for the active Node with 'npm i -g corepack', then run 'corepack enable' manually" \
+    "[info] - pnpm shim: $cp_bin/pnpm" \
+    "[warn] corepackMode=enable but yarn not resolvable (run 'corepack enable' manually)" \
+    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on"
+  rm -f "$cp_bin/corepack" "$cp_bin/pnpm"
   cp_node not-a-version
   doctor_expect "corepackMode=report + unreadable node version without corepack -> warn" \
     cp_doctor "$SCRIPT_DIR" -- "[warn] corepack not found" ! "corepack not on PATH"
   cp_node v26.13.0
-  set_capability_all "$cp_root" corepackMode enable
   doctor_expect "corepackMode=enable + Node 26 without corepack -> warn with the install hint" \
     cp_doctor "$cp_root/scripts" -- \
     "[warn] corepackMode=enable but corepack not found: Node 26 ships without it (since Node 25); install it with 'npm i -g corepack', then run 'corepack enable' manually" \
-    ! "corepack not on PATH" ! "[warn] corepack not found"
+    ! "[ok] corepack:" "[ok] corepack not" "[ok] corepack on" "not resolvable"
 fi
 rm -rf "$cp_bin" "$cp_sysbin"
+
+# SC) What doctor asks brew and npm (#767), with a fake of each. A brew that
+#     hangs in one of its three lists is ended at the deadline (3 seconds in
+#     this copy) with nothing left behind: that list is INCOMPLETE, as is one
+#     that fails, and the third is still used. The name it printed before is
+#     not called undeclared, and the child it waits for ends with it.
+#     Every npm call gets the options that keep npm from writing a log, from
+#     deleting the logs it finds, and from asking the registry for a newer npm.
+sc_root="$fixture_home/.dotfiles-sc"
+sc_bin="$fixture_home/sc-bin"
+copy_repo_fixture "$sc_root"
+mkdir -p "$sc_bin"
+sed 's/^brew_deadline=60$/brew_deadline=3/' "$sc_root/scripts/doctor.sh" > "$sc_bin/doctor.tmp"
+if cmp -s "$sc_bin/doctor.tmp" "$sc_root/scripts/doctor.sh"; then
+  fail "test failed: SC fixture: brew_deadline not found in doctor.sh"
+  status=1
+fi
+cat "$sc_bin/doctor.tmp" > "$sc_root/scripts/doctor.sh"
+cat > "$sc_bin/brew" <<SH
+#!/bin/sh
+case "\$*" in
+  leaves) echo sc-partial-leaf; sleep 45 & echo "\$\$ \$!" > $(shell_single_quote "$sc_bin/brew.pid"); wait ;;
+  "list --formula -1") echo age ;;
+  "list --cask -1") echo sc-partial-cask; exit 3 ;;
+esac
+SH
+cat > "$sc_bin/npm" <<SH
+#!/bin/sh
+case " \$* " in
+  *" --logs-max=0 --logs-dir=/dev/null --update-notifier=false ") echo "quiet \$1 \$2 \$3" ;;
+  *) echo "\$*" ;;
+esac >> $(shell_single_quote "$sc_bin/npm.calls")
+case "\$1 \$2 \$3" in
+  --version*) echo 11.20.0 ;;
+  "config get min-release-age") echo 7 ;;
+  "config get before") echo null ;;
+esac
+SH
+chmod +x "$sc_bin/brew" "$sc_bin/npm"
+doctor_expect "a brew that hangs is ended at the deadline and its list is INCOMPLETE" \
+  env PATH="$sc_bin:$PATH" HOME="$fixture_home" "$sc_root/scripts/doctor.sh" personal -- \
+  "[warn] catalog inventory INCOMPLETE: brew_leaves probe failed; absence and sprawl checks skipped for this source" \
+  "[warn] catalog inventory INCOMPLETE: brew_cask probe failed; absence and sprawl checks skipped for this source" \
+  "[ok] installed: age (brew_formula)" \
+  ! "INCOMPLETE: brew_formula" "sc-partial-leaf" "sc-partial-cask"
+read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
+if [[ -n "${sc_child:-}" ]] && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
+  ok "test passed: the brew ended at the deadline is gone, with the child it waited for"
+else
+  fail "test failed: the brew ended at the deadline or its child is still running, or never ran"
+  status=1
+fi
+# A doctor that ends while brew is still answering takes it along: the TERM
+# comes from the brew itself, as in HI-d3, and the line after its wait is
+# written only by one that was left to finish. The child brew waits for takes
+# no TERM and no HUP. Sent to doctor's whole process group (a job of its own
+# here), neither must end brew before doctor does: the child would be left
+# behind, in no tree doctor can still find (Codex review, PR #780).
+sed 's/^brew_deadline=3$/brew_deadline=60/' "$sc_root/scripts/doctor.sh" > "$sc_bin/doctor.tmp"
+cat "$sc_bin/doctor.tmp" > "$sc_root/scripts/doctor.sh"
+for sc_case in "TERM doctor 143" "TERM group 143" "HUP group 129"; do
+  read -r sc_signal sc_to sc_want <<< "$sc_case"
+  sc_kill=0
+  [[ "$sc_to" == group ]] || sc_kill="\"\$(cat $(shell_single_quote "$sc_bin/doctor.pid"))\""
+  cat > "$sc_bin/brew" <<SH
+#!/bin/sh
+sh -c 'trap "" TERM HUP; exec sleep 20' &
+echo "\$\$ \$!" > $(shell_single_quote "$sc_bin/brew.pid")
+sleep 1
+kill -$sc_signal $sc_kill
+wait
+echo finished > $(shell_single_quote "$sc_bin/brew.finished")
+SH
+  rm -f "$sc_bin/brew.pid" "$sc_bin/brew.finished"
+  if (
+    set -m
+    HOME="$fixture_home" PATH="$sc_bin:$PATH" \
+      sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$sc_bin/doctor.pid" "$sc_root/scripts/doctor.sh" personal &
+    wait "$!"
+  ) > "$sc_bin/interrupt.out" 2>&1; then sc_rc=0; else sc_rc=$?; fi
+  sc_pid=""
+  sc_child=""
+  read -r sc_pid sc_child < "$sc_bin/brew.pid" || true
+  if [[ "$sc_rc" == "$sc_want" && -n "$sc_child" && ! -e "$sc_bin/brew.finished" ]] \
+    && ! kill -0 "$sc_pid" 2>/dev/null && ! kill -0 "$sc_child" 2>/dev/null; then
+    ok "test passed: a $sc_signal to the $sc_to while brew answers ends doctor by the signal, with brew and its child"
+  else
+    tail -5 "$sc_bin/interrupt.out" >&2
+    fail "test failed: a $sc_signal to the $sc_to while brew answers did not end doctor by the signal (rc=$sc_rc), or doctor waited for brew or left it or its child behind"
+    status=1
+  fi
+done
+# Each kind of call is there: one that is not made proves nothing (Codex
+# review on PR #776).
+sc_calls="$(LC_ALL=C sort -u "$sc_bin/npm.calls" 2>/dev/null || true)"
+sc_calls_ok=1
+! grep -qv '^quiet ' <<< "$sc_calls" || sc_calls_ok=0
+for sc_call in "--version " "config get before" "config get audit" "config list --long=false" "config list --json" "ls -g" "root -g"; do
+  grep -Fq -- "quiet $sc_call" <<< "$sc_calls" || sc_calls_ok=0
+done
+if [[ "$sc_calls_ok" -eq 1 ]]; then
+  ok "test passed: every npm call runs without logs, log cleaning or the update check"
+else
+  printf '%s\n' "$sc_calls" >&2
+  fail "test failed: an npm call without the options that keep it from touching ~/.npm/_logs, or a kind of call that was not made"
+  status=1
+fi
+rm -rf "$sc_root" "$sc_bin"
 
 # DRIFT-A) A credential in ~/.npmrc is warned by the number of lines that
 # name one (a comment or a value too: the managed file names none), its value
@@ -10495,7 +10631,6 @@ if ds_out="$(env -u OPENCODE_CONFIG -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u GIT_C
     "[warn] credential-like userinfo in remote URL: repo=$ds_home/src/personal/re?[31mpo remote=ev?il (URL not shown)" \
     "[ok] agent-tools plugin personal-x?[31m.js in the global plugins dir" \
     "[warn] agent-tools plugin personal-w?[1m is also listed in an OpenCode config's plugin key" \
-    "[ok] npm: 1?[2J" \
     "[warn] npm version '1?[2J' not recognized" \
     "[warn] agent-tools plugin copy that OpenCode may load twice: $ds_home/.config/opencode/plugins/personal-y?z.ts (" \
     "[ok] last backup: 2026?[2J (archive: a?b.age, files: 2, capture: complete)" \

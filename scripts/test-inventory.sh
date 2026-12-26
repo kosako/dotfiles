@@ -59,7 +59,10 @@ fi
 if [ "${INVENTORY_TEST_STATE:-present}" = fail ]; then
   # A partially printed inventory with a failure is still unknown.
   if [ "$manager" = npm ]; then
-    printf '{"dependencies":{"partial-entry":{}}}\n'
+    case "$1" in
+      root) printf '%s/npm-root\n' "$INVENTORY_TEST_ROOT" ;;
+      *) printf '{"dependencies":{"partial-entry":{}}}\n' ;;
+    esac
     printf 'FIXTURE_NPM_PRIVATE_DIAGNOSTIC\n' >&2
     exit 42
   fi
@@ -67,9 +70,10 @@ if [ "${INVENTORY_TEST_STATE:-present}" = fail ]; then
 fi
 case "${INVENTORY_TEST_STATE:-present}:$manager:$*" in
   partial:brew:list\ --formula*) exit 1 ;;
+  partial:brew:leaves) printf 'fixture-formula\nfixture-stray\n'; exit 0 ;;
 esac
 case "$manager:$*" in
-  npm:root*) printf '%s/npm-root\n' "$INVENTORY_TEST_ROOT"; exit 0 ;;
+  npm:root*) printf '%b\n' "${INVENTORY_TEST_NPM_ROOT-$INVENTORY_TEST_ROOT/npm-root}"; exit 0 ;;
   npm:ls*)
     case "${INVENTORY_TEST_STATE:-present}" in
       malformed) printf 'invalid-json\n' ;;
@@ -225,6 +229,14 @@ rm -f "$fixture/bin/find"
 mv "$fixture/bin/real-find" "$fixture/bin/find"
 : > "$fixture/installs"
 ok "a path find lists that bash cannot check leaves the Go inventory unknown; nothing is installed"
+# INVENTORY_RUNNER is doctor's own (#767): one from the environment (`true`
+# would make every brew entry read as absent) is never run.
+INVENTORY_RUNNER=true expect_ok "installer --apply with INVENTORY_RUNNER in the environment" "$installer" --apply
+if ! grep -Fq 'already installed: fixture-formula' <<< "$output" || [[ -s "$fixture/installs" ]]; then
+  printf '%s\n' "$output" >&2
+  fail "INVENTORY_RUNNER from the environment must not replace the inventory probes"
+  exit 1
+fi
 cp "$fixture/gobin/fixture-go" "$fixture/gopath/bin/fixture-go"
 INVENTORY_TEST_GO_STATE=gopath expect_ok "installer --apply with fixture-go in GOPATH/bin" "$installer" --apply
 if ! grep -Fq 'already installed: fixture-go' <<< "$output" || [[ -s "$fixture/installs" ]]; then
@@ -339,16 +351,35 @@ if grep -Eq 'no catalog drift|not installed:|undeclared:' <<< "$output"; then
   fail "failed inventory must not become a clean or absent/sprawl report"
   exit 1
 fi
+if ! grep -Fq '(global root: unknown)' <<< "$output"; then
+  fail "what npm printed before it failed must not be shown as its global root"
+  exit 1
+fi
 ok "catalog drift stays exit 0 and reports INCOMPLETE for failed sources"
 INVENTORY_TEST_STATE=partial expect_ok "catalog drift with one failed probe" bash -c \
   'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
 if ! grep -Fq 'catalog inventory INCOMPLETE: brew_formula' <<< "$output" \
   || ! grep -Fq 'not installed: fixture-npm' <<< "$output" \
-  || grep -Eq 'not installed: fixture-formula|no catalog drift' <<< "$output"; then
+  || ! grep -Fq 'undeclared: fixture-stray (brew_formula leaf not in catalog)' <<< "$output" \
+  || grep -Eq 'not installed: fixture-formula|undeclared: fixture-formula|no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
   fail "a failed source must not suppress successful sources or become clean"
   exit 1
 fi
 ok "catalog drift continues inspecting successful sources after a probe failure"
+# npm root -g: one absolute path is the root, also with a blank in it. What
+# else a successful call prints is no path to show (Codex review, PR #780).
+for npm_root_case in '/x y/lib/node_modules:/x y/lib/node_modules' ':unknown' '  :unknown' 'npm says hello:unknown' \
+  'lib/node_modules:unknown' '/x/lib\nnpm says hello:unknown' 'npm says hello\n/x/lib:unknown'; do
+  INVENTORY_TEST_NPM_ROOT="${npm_root_case%%:*}" expect_ok "catalog drift with npm root -g printing '${npm_root_case%%:*}'" bash -c \
+    'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+  if ! grep -Fq "(global root: ${npm_root_case#*:})" <<< "$output"; then
+    printf '%s\n' "$output" >&2
+    fail "npm root -g printing '${npm_root_case%%:*}' must be shown as '${npm_root_case#*:}'"
+    exit 1
+  fi
+done
+ok "only one absolute path is shown as npm's global root"
 # #329: the inventories and declared sets live in variables, so a run creates
 # no temp file an interrupt (Ctrl-C while brew / npm answer) could leave
 # behind. A normal run used to clean its files up, so the fixture's mktemp

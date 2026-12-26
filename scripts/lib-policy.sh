@@ -2705,20 +2705,42 @@ go_bin_dir() {
   printf '%s' "$gobin"
 }
 
+# version_shaped TEXT — whether TEXT, what a command printed for its version,
+# is one: a single word that starts with two numbers and a dot. A shim that
+# exits 0 with a message, or with nothing, gave no version (#767).
+version_shaped() {
+  [[ "$1" =~ ^[0-9]+\.[0-9]+[^[:space:]]*$ ]]
+}
+
+# npm_quiet ARG... — npm for a question. Without these every call writes a
+# debug log to ~/.npm/_logs, and one report pushes out the ten logs npm keeps;
+# the last one asks the registry for a newer npm now and then (#767). The
+# directory has to go with the number: at 0, npm still cleans up, and deletes
+# every log it finds there. Options, not npm_config_* variables: one of the
+# same name in capitals can win over those.
+npm_quiet() {
+  npm "$@" --logs-max=0 --logs-dir=/dev/null --update-notifier=false
+}
+
 # Full installed inventory for SOURCE, one id per line. A successful empty
 # inventory means absent; any probe/read/parse failure returns nonzero and
 # callers must discard its output (#213). Report-only consumers warn and
 # continue; the installer must not turn an unknown inventory into installs.
 # Capture the WHOLE list before matching: `probe | grep -q` can lose an
 # installed entry to SIGPIPE under pipefail (#143).
+# INVENTORY_RUNNER is the function brew runs through: doctor sets one that
+# gives what brew answered under a deadline (#767), the installer none.
+# Emptied here, so that a variable of that name in the environment is never
+# run.
+INVENTORY_RUNNER=""
 installed_inventory() {
   local source="$1" inventory dir query_status names name
   case "$source" in
-    brew_formula) brew list --formula -1 2>/dev/null ;;
-    brew_leaves) brew leaves 2>/dev/null ;;
-    brew_cask) brew list --cask -1 2>/dev/null ;;
+    brew_formula) $INVENTORY_RUNNER brew list --formula -1 2>/dev/null ;;
+    brew_leaves) $INVENTORY_RUNNER brew leaves 2>/dev/null ;;
+    brew_cask) $INVENTORY_RUNNER brew list --cask -1 2>/dev/null ;;
     npm_global)
-      inventory="$(npm ls -g --depth=0 --json 2>/dev/null)" || {
+      inventory="$(npm_quiet ls -g --depth=0 --json 2>/dev/null)" || {
         query_status=$?
         # A detail of the warning each caller gives for a failed inventory. Not
         # a warn: this runs in the caller's $(...), past its count (#763).
@@ -2796,7 +2818,7 @@ report_catalog_drift() {
 
   # A failed inventory is distinct from an absent manager. Keep successful
   # sources inspectable, but never infer absence or sprawl from failed ones.
-  local have_brew=0 have_npm=0 have_go=0 have_mas=0 gobin=""
+  local have_brew=0 have_npm=0 have_go=0 have_mas=0 gobin="" npm_root
   local inventory_failures="" failed_source
   if manager_present brew_formula; then
     have_brew=1
@@ -2833,7 +2855,10 @@ report_catalog_drift() {
     item "brew: not found (brew sources skipped)"
   fi
   if [[ "$have_npm" -eq 1 ]]; then
-    item "npm: $(command -v npm) (global root: $(display_safe "$(npm root -g 2>/dev/null || echo unknown)"))"
+    # Only one absolute path is an answer (#767).
+    npm_root="$(npm_quiet root -g 2>/dev/null)" || npm_root=""
+    [[ "$npm_root" == /* && "$npm_root" != *$'\n'* ]] || npm_root=""
+    item "npm: $(command -v npm) (global root: $(display_safe "${npm_root:-unknown}"))"
   else
     item "npm: not found (npm_global sources skipped)"
   fi
@@ -2948,7 +2973,7 @@ report_catalog_drift() {
   done <<< "$rows"
 
   # Undeclared (sprawl): installed top-level items absent from the catalog.
-  if [[ "$have_brew" -eq 1 ]] && ! grep -Eq '^(brew_formula|brew_leaves)$' <<< "$inventory_failures"; then
+  if [[ "$have_brew" -eq 1 ]] && ! grep -Fxq brew_leaves <<< "$inventory_failures"; then
     while IFS= read -r f; do
       [[ -z "$f" ]] && continue
       grep -Fxq -- "$f" <<< "$decl_brew_formula" || {
