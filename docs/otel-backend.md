@@ -801,9 +801,13 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
 
 設定の file(保管の設定・provider)を変えたときは、`docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
 --force-recreate` で作り直す。どちらも container の起動のときにだけ読まれ、中身の変更は定義の変更ではないので、`up -d` だけでは
-作り直されない。`chezmoi apply` は file を置き換えるので、動いている container からはその file が見えなくなり、`restart` か
-作り直しで新しい中身になる(2026-12-27 に使い捨ての container で実測)。保管の設定を変えるときは、apply の前に container を
-止める(上の「保管の設定を変えるとき」)。dashboard の JSON は作り直さなくても読み直される。
+作り直されない。保管の設定を変えるときは、apply の前に container を止める(上の「保管の設定を変えるとき」)。dashboard の JSON は
+作り直さなくても読み直される。
+
+`restart` でも新しい中身になる。2026-12-27 に使い捨ての container で測ったところ、bind した file を rename で置き換えると、動いている
+container からその file は見えなくなり、`docker restart` でも、`docker stop` と `docker start` でも、新しい中身が見えた。測ったのは
+この 3 つで、`chezmoi apply` と `up -d --force-recreate` を通した確認ではない。手順を作り直しにしているのは、定義の変更も一緒に
+反映されるため。
 
 ## data
 
@@ -841,7 +845,7 @@ compose file があるときは、実行時の状態と保管の directory を**
 | container があり、running か | 無い・止まっているなら action(`docker-compose -f <file> up -d`)。image と port は見ないが、VM の mount と常駐の登録は続けて見る |
 | container の image が、定義の固定と同じか | 違えば action(managed file が進んだ後に作り直していない、など) |
 | container の環境変数に、定義の `environment` がすべて同じ値であるか(#527) | 違う・無い変数があれば、その名前だけを並べた action(`up -d`。値は出さない)。`OTELCOL_EXTRA_ARGS` が違うときは、保管が読めない形になりうることも書く。image の持つほかの変数はあってよい。答えが取れない、または定義の `environment` が 1 行の文字列の map でなければ「未確認」 |
-| 定義が bind する設定の file が、container の起動より前のものか(#817) | file の更新時刻を起動の時刻と比べる。起動より新しければ、その名前を並べた action(`up -d --force-recreate`)。dashboard の directory は、動いている間に読み直されるので見ない。どちらかの時刻を読めなければ「未確認」 |
+| 起動のときに読む設定の file(保管の設定・provider)が、container の起動より前のものか(#817) | file の更新時刻を起動の時刻と、秒の単位で比べる。起動より新しければ、その名前を並べた action(`up -d --force-recreate`)。同じ秒なら前後が分からないので「未確認」。dashboard の directory は、動いている間に読み直されるので見ない。どちらかの時刻を読めないとき、file の場所に regular file が無いときも「未確認」 |
 | 公開した port が、すべて `127.0.0.1` か | 1 つでも違えば action(`0.0.0.0`・空の address・IPv6 の any)。公開が 0 なら warn。port の JSON は、strict な 1 つの object と読めたときだけ使う(下の注) |
 | VM の host の share が、上の 2 つだけか | 2 つだけで設定が `ro`、保管が `rw` なら ok。ほかの share、設定が `rw`、保管が `ro`、2 つのどちらかが無い、のどれかなら、それを全部並べた 1 つの action(`colima stop` の後、保管の directory を作って `chmod 700` し、2 つの mount で起動し直す。`colima start --mount` は VM の mount を指定どおりに置き換えるので、どれもこの手順で直る)。share の行で形が読めないものがあれば「未確認」 |
 | VM の docker の disk の使用率(#748) | 85% 未満なら ok、85% から warn、95% から action(内訳を見る手順と、タグの無い image を消す手順。doctor は何も消さない)。mount の問い合わせに答えが無かったときは、同じ `colima ssh` を待ち直さず「未確認」。df の答えが 1024 byte 単位の見出しと 1 行でなければ「未確認」 |
@@ -858,7 +862,9 @@ compose file があるときは、実行時の状態と保管の directory を**
   始めるため。
 - `docker-compose up` を手順に持つ action(container が無い・止まっている、image や環境変数の違い、広い port)は、section の最後に
   まとめて出す。次の手順の一覧は action が出た順に並ぶので、mount と保管の権限を直す手順が先に来る(container の bind は、
-  VM の 2 つの mount と 0700 の保管の directory を前提にするため)。
+  VM の 2 つの mount と 0700 の保管の directory を前提にするため)。理由がいくつあっても、command は最後の action に 1 回だけ出し、
+  ほかの action はそれを指す(設定の file が新しいときの `--force-recreate` は、実行するたびに container を作り直し、その間の
+  telemetry を受け取れないため)。
 - port の JSON は、`scripts/lib-policy.sh` の `strict_json_def` で strict に読む。yq の JSON の reader は comma の欠けを
   受け付け、jq の parser は `NaN`・`01`・`+1` を数値として受け付けるので、そのままでは使わない。
 - 答えが取れない・読めないとき(command の失敗、期限切れ、1 つの JSON の object と読めない出力、形の読めない share の

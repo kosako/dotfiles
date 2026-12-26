@@ -1971,12 +1971,12 @@ ob_zstd_magic='\050\265\057\375'
 printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/logs.jsonl.zst"
 cp "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml" "$ob_managed"
 # The two files the definition binds, as applied before the container
-# started: one in the same second.
+# started: one a second before.
 ob_conf_archive="$ob_config_dir/otelcol/archive.yaml"
 ob_conf_agents="$ob_config_dir/grafana/provisioning/agents.yaml"
 mkdir -p "${ob_conf_archive%/*}" "${ob_conf_agents%/*}" "$ob_config_dir/grafana/dashboards"
 ob_conf_applied() {
-  TZ=UTC touch -t 202612232349.11 "$ob_conf_archive"
+  TZ=UTC touch -t 202612232349.10 "$ob_conf_archive"
   TZ=UTC touch -t 202612010000 "$ob_conf_agents"
 }
 ob_conf_applied
@@ -1991,7 +1991,7 @@ ob_expect "healthy -> ok for container, image, environment, ports, VM mounts and
   "[info] - Lima override: no Colima VM on this host yet (no instance under $ob_home/.colima/_lima), so none forwards its DNS port" \
   ! "otel backend down" "otel backend exposed" "otel backend runtime not checked" \
     "otel backend image" "otel backend ports not checked" "otel backend VM mounts not checked" \
-    "otel backend environment not checked" "environment differs" "otel backend configuration file" \
+    "otel backend environment not checked" "environment differs" "otel backend configuration" \
     "publishes no port" "host shares are not the two" "VM disk not checked" \
     "archive directory missing" "not private" "from before #527" "Lima override not"
 # ob_only_reads — the last run called exactly the six read-only commands.
@@ -2188,22 +2188,41 @@ if grep -Fq '.Config.Env' "$ob_state/calls"; then
   status=1
 fi
 cp "$ob_state/compose.keep" "$ob_managed"
-# OB-6d) a bound configuration file changed after the container started
-#        (#817): one second later -> action that names only that file and
-#        recreates the container (`up -d` alone would leave it). A changed
-#        dashboard is read again while the container runs. Any answer that
-#        is no time, an unreadable file time and a definition without a
-#        file bind -> not checked.
-ob_files_new="[warn] otel backend: otelcol/archive.yaml changed after the container started (2026-12-23T23:49:11Z), and the container reads it only when it starts, so it still runs on the old content"
-ob_healthy
-TZ=UTC touch -t 202612232349.12 "$ob_conf_archive"
-ob_expect "a configuration file changed after the start -> action to recreate" -- \
-  "$ob_files_new" "$ob_up_step --force-recreate" "$ob_env_ok" ! "$ob_files_ok" "agents.yaml changed"
+# OB-6d) a configuration file changed after the container started (#817): one
+#        second later -> action that names only that file and recreates the
+#        container (`up -d` alone would leave it). So for every file the
+#        definition binds: a new one must be in doctor's list too. A changed
+#        dashboard is read again while the container runs. In the same
+#        second, a file or a start time that cannot be read (a blank line
+#        around the time too) -> not checked, and a changed file is reported
+#        next to one that cannot be read (Codex review, PR #825).
+ob_binds=0
+while IFS= read -r ob_bind; do
+  [[ "$ob_bind" == ./* && ! -d "$DOTFILES_ROOT/private_dot_config/otel-lgtm/${ob_bind#./}" ]] || continue
+  ob_binds=$((ob_binds + 1))
+  ob_healthy
+  ob_conf_applied
+  TZ=UTC touch -t 202612232349.12 "$ob_config_dir/${ob_bind#./}"
+  ob_expect "${ob_bind#./} changed after the start -> action to recreate" -- \
+    "[warn] otel backend: ${ob_bind#./} changed after the container started (2026-12-23T23:49:11Z), and the container reads it only when it starts, so it still runs on the old content" \
+    "$ob_up_step --force-recreate" "$ob_env_ok" ! "$ob_files_ok" "otel backend configuration"
+done < <(yq -r '.services[].volumes[] | select(tag == "!!map" and .type == "bind") | .source' "$ob_managed")
+if [[ "$ob_binds" -lt 2 ]]; then
+  fail "test failed: the definition must bind the two configuration files (found $ob_binds)"
+  status=1
+fi
 ob_conf_applied
 ob_healthy
 : > "$ob_config_dir/grafana/dashboards/output.json"
 ob_expect "a dashboard changed after the start -> ok" -- "$ob_files_ok" ! "--force-recreate"
-for ob_started in '' '2026-12-23 23:49:11' '2026-02-30T00:00:00Z' $'2026-12-23T23:49:11Z\n2026-12-23T23:49:11Z'; do
+TZ=UTC touch -t 202612232349.11 "$ob_conf_archive"
+ob_healthy
+ob_expect "a configuration file changed in the second of the start -> not checked" -- \
+  "[warn] otel backend configuration not checked: otelcol/archive.yaml changed in the second the container started (2026-12-23T23:49:11Z), so which came first cannot be told" \
+  ! "$ob_files_ok" "--force-recreate"
+ob_conf_applied
+for ob_started in '' '2026-12-23 23:49:11' '2026-02-30T00:00:00Z' $'2026-12-23T23:49:11Z\n2026-12-23T23:49:11Z' \
+  $'\n2026-12-23T23:49:11Z' $'2026-12-23T23:49:11Z\n'; do
   ob_healthy
   printf '%s\n' "$ob_started" > "$ob_state/started-out"
   ob_expect "a start time that is none ($(printf '%q' "$ob_started")) -> not checked" -- \
@@ -2213,16 +2232,18 @@ ob_healthy
 printf '1' > "$ob_state/started-rc"
 ob_expect "docker inspect fails for the start time -> not checked" -- \
   "[warn] otel backend configuration files not checked: docker inspect gave no usable answer (exit 1)" "$ob_env_ok" ! "$ob_files_ok"
-ob_healthy
+ob_files_unread="[warn] otel backend configuration not checked: grafana/provisioning/agents.yaml in $ob_config_dir is no regular file, or its modification time could not be read"
 mv "$ob_conf_agents" "$ob_conf_agents.keep"
-ob_expect "a bound configuration file is missing -> not checked" -- \
-  "[warn] otel backend configuration file not checked: the modification time of $ob_conf_agents could not be read" ! "$ob_files_ok"
-mv "$ob_conf_agents.keep" "$ob_conf_agents"
-yq -i 'del(.services.lgtm.volumes)' "$ob_managed"
 ob_healthy
-ob_expect "a definition without a file bind -> not checked" -- \
-  "[warn] otel backend configuration files not checked: no file bind could be read from $ob_managed" ! "$ob_files_ok"
-cp "$ob_state/compose.keep" "$ob_managed"
+ob_expect "a configuration file is missing -> not checked" -- "$ob_files_unread" ! "$ob_files_ok" "--force-recreate"
+mkdir "$ob_conf_agents"
+TZ=UTC touch -t 202612232349.12 "$ob_conf_archive"
+ob_healthy
+ob_expect "a directory in the place of one file, the other changed after the start -> not checked, and the action" -- \
+  "$ob_files_unread" "$ob_up_step --force-recreate" ! "$ob_files_ok"
+rmdir "$ob_conf_agents"
+mv "$ob_conf_agents.keep" "$ob_conf_agents"
+ob_conf_applied
 # OB-7) a binding beyond 127.0.0.1 -> action, whichever way it is spelled:
 #       0.0.0.0, an empty HostIp (every interface) even as the ONLY
 #       binding, and IPv6 any next to loopback ones.
@@ -2520,6 +2541,28 @@ if [[ "$ob_rc" -eq 0 ]] \
 else
   printf '%s\n' "$ob_out" >&2
   fail "test failed: otel backend zstd files without the frame magic must be named (only those, never their content) in an action whose steps are stop, mkdir unreadable, mv each, then up, consecutively; a file shorter than 4 bytes must not be judged (exit $ob_rc)"
+  status=1
+fi
+# The same with two reasons to recreate the container -> each is an item, but
+# the command stands once, in the last one: every run of it ends the
+# container (Codex review, PR #825).
+ob_healthy
+printf '%s\n' 'PATH=/bin' > "$ob_state/env-out"
+TZ=UTC touch -t 202612232349.12 "$ob_conf_archive"
+ob_rc=0
+ob_out="$(ob_doctor "$ob_path" personal 2>&1)" || ob_rc=$?
+ob_conf_applied
+ob_later="        then the docker-compose up of the last otel backend item below, which is needed only once"
+if [[ "$ob_rc" -eq 0 && "$(grep -c 'docker-compose -f .* up -d' <<< "$ob_out")" -eq 1 ]] \
+  && [[ "$(grep -Fxc -- "$ob_later" <<< "$ob_out")" -eq 2 ]] \
+  && [[ "$(grep -Fx -e "$ob_later" -e "$ob_up_step --force-recreate" <<< "$ob_out" | tail -n 1)" == "$ob_up_step --force-recreate" ]] \
+  && grep -Fq "$ob_framed_msg" <<< "$ob_out" \
+  && grep -Fq "[warn] otel backend: the container's environment differs from the definition (" <<< "$ob_out" \
+  && grep -Fq "[warn] otel backend: otelcol/archive.yaml changed after the container started (" <<< "$ob_out"; then
+  ok "test passed: otel backend a framed file, another environment and a changed configuration file -> three items, one docker-compose up, last"
+else
+  printf '%s\n' "$ob_out" >&2
+  fail "test failed: otel backend three reasons to start the container again must give one docker-compose up, in the last item, and be named by the others (exit $ob_rc)"
   status=1
 fi
 rm -f "$ob_archive_dir/traces.jsonl.zst" "$ob_archive_dir/metrics.jsonl-2026-01-01T00-00-00.000-size.zst"
