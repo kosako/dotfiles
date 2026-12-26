@@ -41,6 +41,9 @@ VS Code は未使用のため管理しない(#16。将来採用する場合の�
     deploy された `~/.zshrc` に guard があるとき、その guard の関数(doctor が `zsh -f` で実行する)が読む。出すのは
     root の出どころ(既定か file か、使える root が無いか)と数、HOME と download の directory を断るかの判定だけで、
     root の path は出さない(#491。[shell](shell.md) の「agent の起動場所」)。
+  - 自動の backup の置き場の file(`~/.config/dotfiles/private-backup-auto.local`)は、`private-backup-auto` module が active な
+    profile のとき、絶対 path が 1 行だけ書かれているかを見る。path は表示せず、置き場にも触れない(#671・#662。
+    [private-backup](private-backup.md) の「doctor」)。
   - git hook gates の shim(`~/.config/git-hook-gates/hooks/<stage>`。managed)は、`enableGitHookGates=true` で
     `git-hook-gates` module が active な profile のとき、通常の file で実行できるものだけを読む。dispatcher を exec する
     行があるかを、固定文字列の行の一致で見る。出すのは、上書きされたとみなした stage と読めなかった stage の名前と、

@@ -31,6 +31,9 @@ global の mise config(`~/.config/mise/config.toml`)と project の `.mise.toml`
     - `task.run_auto_install`(`mise run` で task を走らせる前)
     - `not_found_auto_install`(shell の command-not-found の handler)
   - 入っていない版を一時的に使うときも、先に install が要る。例えば `mise exec node@20 -- node -v` の前に `mise install node@20` を走らせる。mise はその版を自分では取りに行かない。
+  - 止めているのは mise の自動 install だけ。Go は自分で別の版の toolchain を取得でき(`GOTOOLCHAIN` の既定は `auto`)、
+    repo は今これを設定していない。`go.mod` が手元より新しい版を求める repo では、`go` の command か prompt の
+    版の表示が走ったときに、Go が toolchain の取得を始める。止めるかどうかは #790 で決める。
 - `mise trust` / `direnv allow` は自動化しない。
 - **`go install` の行き先は `~/go/bin`**(#305)。mise は既定で GOBIN を toolchain の install dir(`~/.local/share/mise/installs/go/<版>/bin`)に向けるが、managed な mise config は `go.set_gobin = false` で GOBIN を設定させず、Go の既定(`${GOPATH:-$HOME/go}/bin`)に入れる。software catalog の go_install(`install-packages.sh`)が入れる先と、managed な statusLine / agent-tools の usage reader が tacho を実行する path(`~/go/bin/tacho`)を一致させ、Go の版を上げても tool が古い toolchain の dir に取り残されないようにするため。`~/go/bin` は `~/.zshenv` が PATH の末尾に足す(go install した tool が system や package manager の command を隠さないよう末尾)。GOBIN / GOPATH を `~/.zshrc.local` などで別に設定しない。`doctor.sh` は行き先が `~/go/bin` でないと action として報告する(apply 前に開いた shell は mise が export した GOBIN を持ち続け、そこから起動した shell も引き継ぐ。apply 後は新しい terminal を開くか、`exec env -u GOBIN -u GOPATH zsh -l` で継承値を外す)。以前の既定で toolchain の dir に入った tool は catalog の追跡の外になるので、不要なら手で消す。
 - `enableRuntimeManagement=false` の profile では、mise config を chezmoi 管理対象外にする。この gate は `runtime` module の `paths:` / `requires:` 宣言(`.chezmoidata/modules.yaml`)から `.chezmoiignore` に生成される。

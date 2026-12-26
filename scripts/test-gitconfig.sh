@@ -317,6 +317,19 @@ else
   status=1
 fi
 
+# Any remote counts, not only origin: the same repo with a personal fork added
+# as a second remote gets the personal identity (#820; docs/git-identity.md
+# tells to keep such a repo in its context's directory).
+run_git "$repo" config remote.fork.url "https://github.com/kosako/x.git"
+if output="$(run_git "$repo" commit --allow-empty -m test 2>&1)" \
+  && [[ "$(run_git "$repo" log -1 --format='%ae')" == "dotfiles-test@example.invalid" ]]; then
+  ok "test passed: a personal second remote outside roots resolves the personal identity"
+else
+  printf '%s\n' "$output" >&2
+  fail "test failed: a repo outside roots with a personal second remote must resolve the personal identity"
+  status=1
+fi
+
 # Placement stays authoritative: a repo IN ~/src/work/ keeps the work identity
 # even when its remote is a personal (github.com/kosako) URL, because the
 # gitdir rule is listed after the hasconfig rules and wins when both match.

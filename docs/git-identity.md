@@ -57,7 +57,10 @@ identity の判定は「置き場所(gitdir)」が一次。加えて、**persona
 - **URL 表記を網羅**: HTTPS(`https://github.com/kosako/**`)、scp 形 SSH(`git@github.com:kosako/**`)、
   `ssh://` 形(`ssh://git@github.com/kosako/**`)はそれぞれ別文字列として literal にマッチするため、
   3 つとも宣言する(1 つでも欠けるとその clone 形では取りこぼす)。
-- work / client を `~/src/` の外に clone した場合は二次判定が無いので commit は fail-closed(安全側)。
+- work / client の repo を `~/src/` の外に clone すると、当たる identity が無いので commit は拒否される(安全側)。
+  ただし、`github.com/kosako` の remote が 1 つでもあれば personal identity が当たり、commit できる。git は origin に
+  限らず全部の remote を見るため、会社の repo に自分の fork を remote として足した clone がこれに当たる。work / client の
+  repo は、必ず `~/src/<context>/` に置く。
 
 ## 非 personal context の identity reset(Issue #202)
 
