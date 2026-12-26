@@ -186,8 +186,7 @@ fatal: no email was given and auto-detection is disabled
     includeIf が指す identity file は読まない(#767。[local-overrides](local-overrides.md) の「共通原則」)。identity file の
     中身の検査(`git config --file`)と remote の検査は、git の環境変数の影響を受けることがある(#787 で直す)。
 - `scripts/preflight.sh` は apply 前に既存の home Git config(`~/.gitconfig`、`~/.config/git/config`)と
-  global identity の設定有無を検知する。値そのものは表示しない。同じ `~/.config/git/` 配下の
-  global gitignore(`git-ignore` module、#248)の置換 warn もここに出る([git-ignore](git-ignore.md))。
+  global identity の設定有無を検知する。値そのものは表示しない。
 - `scripts/test-gitconfig.sh` は `dot_gitconfig` の安全設定と includeIf の挙動を local fixture で検証する
   (include 順の exact pin、非 personal context × identity file 状態 × personal remote 表記 / multi-remote
   の matrix を実 commit の author / committer で検証、linked worktree の特性)。

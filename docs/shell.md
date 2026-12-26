@@ -253,7 +253,7 @@ managed file はこれらを末尾で source するので、local 側が最終�
 
 1. **backup**: 元の状態を変更する前に取る。`cp ~/.zshrc ~/.zshrc.pre-chezmoi`(`~/.zprofile` / `~/.zshenv` / `~/.config/starship.toml` も存在すれば同様)。
 2. **machine 固有行を退避**: 既存 `~/.zshrc` の中で managed に含めない行(ツール / IDE の PATH、tool env、secret)を `~/.zshrc.local` に移す。`~/.zprofile` も同様に `~/.zprofile.local` へ。`.zshenv` は local override を持たないので、既存 `~/.zshenv` の行も対話用なら `~/.zshrc.local` へ移す。`~/.config/starship.toml` は local override を持たない(managed が全体)ので、独自のプロンプト設定は managed file に畳み込む。
-3. **影響確認**: `./scripts/preflight.sh personal` の "shell config (apply impact)" section を見る。
+3. **影響確認**: `./scripts/preflight.sh personal` の "files apply replaces" section を見る。
 4. **diff 確認**: `chezmoi diff ~/.zshenv ~/.zshrc ~/.zprofile ~/.config/starship.toml`。
 5. **apply**: `chezmoi apply ~/.zshenv ~/.zshrc ~/.zprofile ~/.config/starship.toml`。
 6. **検証**: 新しい shell を開き、starship の prompt が出ること、補完/履歴(fzf)・zoxide が効くこと、`~/.zshrc.local` に退避した PATH 等が効くこと、`zsh -c 'command -v node'` が mise shim を返すことを確認する。

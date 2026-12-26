@@ -110,7 +110,15 @@ environmentKind は飾りラベルではない。`validate-policy.sh` が、環�
 # 1. profile を選んで init(default は無いので明示する)
 chezmoi init --source ~/dotfiles --promptString profile=personal
 
-# 2. 何が適用されるかを全て確認する
+# 2. 置き換わる自分の file を見る
+./scripts/preflight.sh personal
+```
+
+`~/.npmrc` が既にあるときは、`preflight` が挙げなくても、先に進む前に editor で開いて見る。registry の認証情報の行があると、
+次の `chezmoi diff` がそのまま画面に出すため。行の移し方は [supply-chain-npm](docs/supply-chain-npm.md) にある。
+
+```sh
+# 何が適用されるかを全て確認する
 chezmoi diff --source ~/dotfiles
 
 # 3. 初回は target を絞って適用する(例: Git の最小セット)
@@ -120,8 +128,14 @@ chezmoi diff --source ~/dotfiles
 #    chezmoi は target の外の祖先 dir を作らないので、新しい home では ~/.config を先に作る
 #    (権限は後の全体 apply で managed の 0700 に揃う)
 mkdir -p ~/.config
-chezmoi apply --source ~/dotfiles ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig
+chezmoi apply --source ~/dotfiles --less-interactive ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig
+
+# 4. 残りを適用する
+chezmoi apply --source ~/dotfiles --less-interactive
 ```
+
+`--less-interactive` を付けると、前からある file を 1 つずつ、置き換えてよいか聞く。付けないと、chezmoi がまだ書いたことの
+ない path では、手で書いた file も聞かずに置き換える。一度書いた file が手元で変わったときは、付けなくても聞く。
 
 前の Mac の暗号化バックアップがあるときは、下の identity file を手で書かずに復元できる。手順と、復元の後に要る `chezmoi apply` は [docs/private-backup.md](docs/private-backup.md) の「新マシン bootstrap 手順」にある。
 

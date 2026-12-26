@@ -19,12 +19,29 @@ status=0
 fixture_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-preflight-test.XXXXXX")"
 trap 'rm -rf "$fixture_home"' EXIT
 
+# profile_paths PROFILE — "MODULE PATH" for every path its active modules
+# declare; profile_path_count PROFILE — how many.
+profile_paths() {
+  local module path
+  while IFS= read -r module; do
+    [[ -n "$module" ]] || continue
+    module_active_for_profile "$1" "$module" || continue
+    while IFS= read -r path; do
+      [[ -z "$path" ]] || printf '%s %s\n' "$module" "$path"
+    done < <(module_paths "$module")
+  done < <(known_modules)
+}
+profile_path_count() {
+  profile_paths "$1" | wc -l | tr -d ' '
+}
+# hook_files_line — the files of git-hook-gates, as preflight lists them.
+hook_files_line() {
+  module_paths git-hook-gates | sed 's|^\.config/git-hook-gates/||' | paste -s -d , - | sed 's/,/, /g'
+}
+
 # 1. An empty home stays report-only: exit 0, no apply-impact warnings, and
-#    ~/.config itself is reported absent (apply creates it at 0700). The
-#    absent lines of 5b / 5c / 5d run on this home later, each in its own run
-#    (5b under env -i; 5c / 5d after the earlier runs on it, so a run that
-#    seeds a config into HOME fails there), and case 7 checks that no run
-#    left anything in it.
+#    ~/.config itself is reported absent (apply creates it at 0700). Case 7
+#    checks that no run on this home left anything in it.
 #    The yq in front counts the run's yq processes (kept outside the empty
 #    home): preflight's lookups read the policy memo loaded after its
 #    policy gate (#695), 20 in #695 with its validate-policy child; without
@@ -36,8 +53,9 @@ write_count_yq "$fixture_home/count-yq"
 if pf_out="$(PATH="$fixture_home/count-yq:$PATH" YQ_CALLS="$fixture_home/yq-calls" HOME="$empty_home" \
   "$SCRIPT_DIR/preflight.sh" personal 2>&1)"; then
   if grep -Fq "preflight profile: personal" <<< "$pf_out" \
-    && ! grep -Fq "replaces it" <<< "$pf_out"; then
-    pass "empty home: exit 0 and no apply-impact warnings"
+    && grep -Fxq "[ok] no file of your own at the $(profile_path_count personal) paths apply manages for profile personal (0 already placed by this repo)" <<< "$pf_out" \
+    && ! grep -Fq "replaces" <<< "$(sed 's/files apply replaces//' <<< "$pf_out")"; then
+    pass "empty home: exit 0, no apply-impact warnings, and the paths looked at are counted"
   else
     printf '%s\n' "$pf_out" >&2
     miss "empty home should report cleanly without replace warnings"
@@ -94,7 +112,7 @@ unmanaged_home="$fixture_home/unmanaged"
 mkdir -p "$unmanaged_home/.ssh"
 printf 'Host canary-host\n' > "$unmanaged_home/.ssh/config"
 if pf_out="$(HOME="$unmanaged_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)"; then
-  if grep -Fq "exists: $unmanaged_home/.ssh/config — not managed for profile work (left as-is)" <<< "$pf_out" \
+  if grep -Fxq "[info] - not managed for profile work, left as they are: $unmanaged_home/.ssh/config" <<< "$pf_out" \
     && ! grep -Fq "apply (ssh-1password) replaces it" <<< "$pf_out"; then
     pass "unmanaged module path: existing ssh config is a left-as-is item"
   else
@@ -188,8 +206,8 @@ rm -rf "$pf_badstat"
 ln -s none "$perm_home/.npmrc"
 pf_rc=0
 pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
-if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "[warn] exists: $perm_home/.npmrc" "[ok] absent: $perm_home/.gitconfig"; then
-  pass "a link that leads nowhere is there, a missing file is absent"
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "[warn] exists: $perm_home/.npmrc — apply (supply-chain-npm) replaces it; registry credentials and settings of your own do not stay (see docs/supply-chain-npm.md); open the file yourself rather than its diff, which shows them" ! "$perm_home/.gitconfig"; then
+  pass "a link that leads nowhere is there, a missing file is not named"
 else
   miss "a link that leads nowhere should be reported as there (exit $pf_rc)"
 fi
@@ -199,7 +217,7 @@ rm -f "$perm_home/.npmrc"
 # PR #778).
 pf_late="$fixture_home/.dotfiles-late"
 copy_repo_fixture "$pf_late"
-sed 's/^section "existing home files"$/path_state() { echo file; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+sed 's/^section "files apply replaces"$/path_state() { echo file; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
 rmdir "$perm_home/.config"
 : > "$perm_home/.config"
 pf_rc=0
@@ -207,7 +225,7 @@ pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=
 pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
 if [[ "$pf_rc" -eq 0 ]] \
   && expect_report "$pf_out" "[warn] $perm_home/.config is not a directory, and apply needs one there: move it away first" ! "$perm_home/.config absent" \
-  && expect_report "$pf_late_out" "[warn] exists: $perm_home/.npmrc" ! "[ok] absent: $perm_home/.npmrc"; then
+  && expect_report "$pf_late_out" "~[warn] exists: $perm_home/.npmrc — " ! "no file of your own"; then
   pass "a file in the place of ~/.config, and one that is there at the second look, are not absent"
 else
   miss "a file in the place of ~/.config or one found at the second look was called absent (exit $pf_rc)"
@@ -228,8 +246,79 @@ if [[ "$pf_rc" -eq 0 ]] \
 else
   miss "a pipe in the place of ~/.config must be told, and a directory that went after the look must not be called something else (exit $pf_rc)"
 fi
-rm -rf "$pf_late"
 [[ -d "$perm_home/.config" ]] || mkdir -m 700 "$perm_home/.config"
+# A list of the managed paths that breaks off is no list: nothing of it is
+# used, and no ok is said (#768).
+sed 's/^section "files apply replaces"$/managed_module_paths() { printf "supply-chain-npm\\t.npmrc\\n"; return 1; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
+  "[warn] the list of the paths apply manages could not be read, so which files it replaces is not checked" ! "no file of your own" "paths apply manages for profile"; then
+  pass "a list of the managed paths that cannot be read leaves no ok"
+else
+  miss "a list of the managed paths that cannot be read must be reported as not checked (exit $pf_rc)"
+fi
+# What placed_by_this_repo and module_active_for_profile answer when a read
+# fails: no header, whatever came before the failure, and 2 (not told), never
+# 1 (not active); a match needs no other program.
+printf '# Managed by chezmoi from kosako/dotfiles (test).\n' > "$fixture_home/header-file"
+pf_told=""
+placed_by_this_repo "$fixture_home/header-file" || pf_told="$pf_told header"
+(head() { command head "$@"; return 1; }; placed_by_this_repo "$fixture_home/header-file") && pf_told="$pf_told head"
+# pf_active RC MODULE — module_active_for_profile, with the functions the
+# subshell around it has replaced, returns RC for personal.
+pf_active() {
+  local rc=0
+  module_active_for_profile personal "$2" || rc=$?
+  [[ "$rc" -eq "$1" ]]
+}
+(grep() { return 2; }; pf_active 0 git-profile && pf_active 1 no-such-module) || pf_told="$pf_told grep"
+(profile_modules() { printf 'git-profile\n'; return 1; }; pf_active 2 git-profile) || pf_told="$pf_told modules"
+(module_requires() { return 1; }; pf_active 2 git-profile) || pf_told="$pf_told requires"
+(capability_value() { return 1; }; pf_active 2 supply-chain-npm) || pf_told="$pf_told capability"
+rm -f "$fixture_home/header-file"
+if [[ -z "$pf_told" ]]; then
+  pass "a read that fails gives no header and no inactive module"
+else
+  miss "a read that fails must give neither a header nor an inactive module:$pf_told"
+fi
+# Nor is a module whose policy cannot be read one the profile does not use:
+# it is named, its file is not called left as it is, and no ok is said, with
+# or without another file to tell.
+printf 'own\n' > "$perm_home/.gitconfig"
+sed 's/^section "files apply replaces"$/capability_value() { [[ "$2" != npmHardeningMode ]] || return 1; printf "true\\n"; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+printf 'own\n' > "$perm_home/.npmrc"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+rm -f "$perm_home/.gitconfig"
+pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+rm -f "$perm_home/.npmrc"
+pf_unread="[warn] whether profile personal uses these modules could not be read, so which of their files apply replaces is not checked: supply-chain-npm"
+if [[ "$pf_rc" -eq 0 ]] \
+  && expect_report "$pf_out" "$pf_unread" "~[warn] exists: $perm_home/.gitconfig — apply (git-profile) replaces it; " ! "left as they are" "$perm_home/.npmrc" "no file of your own" \
+  && expect_report "$pf_late_out" "$pf_unread" ! "left as they are" "$perm_home/.npmrc" "no file of your own"; then
+  pass "a module whose policy cannot be read is not called inactive, and leaves no ok"
+else
+  miss "a module whose policy cannot be read must be reported as not checked (exit $pf_rc)"
+fi
+# The sections on the global gitignore and the git hook gates say so too,
+# and do not call the module inactive or the gates off.
+sed 's/^section "files apply replaces"$/module_requires() { [[ "$1" != git-hook-gates ]] || return 1; }; &/; s/^git_ignore_rc=0$/module_requires() { return 1; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+sed 's/^hook_gates_module=0$/&; capability_value() { return 1; }/; s/^corepack_mode=.*/corepack_mode=""/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+pf_unread="[warn] whether apply arms the commit gates is not checked: what profile personal says about git-hook-gates could not be read"
+if [[ "$pf_rc" -eq 0 ]] \
+  && expect_report "$pf_out" "$pf_unread" \
+    "[warn] whether core.excludesFile leads git away from the managed $perm_home/.config/git/ignore is not checked: whether profile personal uses git-ignore could not be read" \
+    ! "dangling capability" "git hook gates disabled" "agent-tools deploy" \
+  && expect_report "$pf_late_out" "$pf_unread" ! "dangling capability" "git hook gates disabled" "agent-tools deploy"; then
+  pass "a policy that cannot be read is not checked in the sections on the gitignore and the git hook gates"
+else
+  miss "the sections on the gitignore and the git hook gates must say that the policy could not be read (exit $pf_rc)"
+fi
+rm -rf "$pf_late"
 # A file in a directory that cannot be entered is not "absent" (#767).
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   chmod 000 "$perm_home"
@@ -238,8 +327,10 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   chmod 700 "$perm_home"
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
     "[warn] whether $perm_home/.config exists cannot be told" \
-    "[warn] whether $perm_home/.gitconfig exists cannot be told" \
-    ! "$perm_home/.config absent" "absent: $perm_home/.gitconfig"; then
+    "[warn] whether $perm_home/.gitconfig exists cannot be told — apply (git-profile) replaces a file there" \
+    "[warn] whether these exist under $perm_home/.config/git-hook-gates cannot be told: $(hook_files_line) — apply (git-hook-gates) replaces a file there (see docs/git-hook-gates.md)" \
+    "[info] - paths apply manages for profile personal: $(profile_path_count personal), of which already placed by this repo: 0, not told: $(profile_path_count personal)" \
+    ! "$perm_home/.config absent" "no file of your own" "exists: $perm_home"; then
     pass "a ~/.config in a home that cannot be entered is not called absent"
   else
     miss "a ~/.config in a home that cannot be entered should be reported as unknown (exit $pf_rc)"
@@ -250,9 +341,10 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
     "[warn] whether $perm_home/.config/git/config exists cannot be told" \
-    "[warn] whether $perm_home/.config/git/ignore exists cannot be told" \
+    "[warn] whether $perm_home/.config/git/ignore exists cannot be told — apply (git-ignore) replaces a file there" \
     "[warn] whether the identity file $perm_home/.config/git/work.gitconfig exists cannot be told" \
-    "[ok] absent: $perm_home/.npmrc" ! "absent: $perm_home/.config/git/"; then
+    "[info] - paths apply manages for profile personal: $(profile_path_count personal), of which already placed by this repo: 0, not told: $(profile_paths personal | grep -c ' \.config/git/')" \
+    ! "absent: $perm_home/.config/git/" "no file of your own" "$perm_home/.npmrc"; then
     pass "files in a directory that cannot be entered are not called absent"
   else
     miss "files in a directory that cannot be entered must not be called absent (exit $pf_rc)"
@@ -261,7 +353,8 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   pf_rc=0
   pf_out="$(HOME="$perm_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
-    "[warn] whether $perm_home/.config/git/ignore exists cannot be told (not managed for profile work)"; then
+    "~[warn] whether these exist cannot be told (not managed for profile work): $perm_home/.config/git/ignore, " \
+    ! "no file of your own" "whether $perm_home/.config/git/ignore exists"; then
     pass "a gitignore this profile does not manage, in a directory that cannot be entered, is reported as unknown"
   else
     miss "work should report that it cannot tell whether the gitignore exists (exit $pf_rc)"
@@ -324,7 +417,7 @@ else
 fi
 rm -f "$gi_home/.gitconfig"
 if pf_out="$(env -i PATH="$PATH" HOME="$gi_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" work 2>&1)"; then
-  if grep -Fq "$gi_home/.config/git/ignore — not managed for profile work (left as-is)" <<< "$pf_out" \
+  if grep -Fxq "[info] - not managed for profile work, left as they are: $gi_home/.config/git/ignore" <<< "$pf_out" \
     && ! grep -Fq "apply (git-ignore) replaces it" <<< "$pf_out"; then
     pass "git-ignore: work leaves an existing global ignore as-is"
   else
@@ -335,193 +428,111 @@ else
   printf '%s\n' "$pf_out" >&2
   miss "preflight must exit 0 for work with an existing global gitignore"
 fi
-# The absent line on the empty home, under env -i like the other 5b runs (so
-# not folded into case 1, which runs in the suite's environment).
-if pf_out="$(env -i PATH="$PATH" HOME="$empty_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "absent: $empty_home/.config/git/ignore (apply creates the managed global gitignore)" <<< "$pf_out"; then
-  pass "git-ignore: absent global ignore is an ok line (apply creates it)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with no global ignore must report the absent/creates ok line"
-fi
 
-# 5c. herdr-config apply impact (#261): personal manages
-#     ~/.config/herdr/config.toml, so an existing one warns (herdr reads one
-#     file, no .local: fold host-only settings into the managed file); work
-#     does not list the module: left-as-is item; absent: ok line.
-hc_home="$fixture_home/herdr"
-mkdir -p "$hc_home/.config/herdr"
-printf '[ui]\nagent_panel_sort = "spaces"\n' > "$hc_home/.config/herdr/config.toml"
-if pf_out="$(HOME="$hc_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "exists: $hc_home/.config/herdr/config.toml — apply (herdr-config) replaces it; herdr reads one config file (no .local), so diff first and fold host-only settings into the managed file" <<< "$pf_out"; then
-  pass "herdr-config: an existing herdr config warns that apply replaces it (no .local)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with an existing herdr config must warn that apply replaces it"
-fi
-if pf_out="$(HOME="$hc_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
-  && grep -Fq "exists: $hc_home/.config/herdr/config.toml — not managed for profile work (left as-is)" <<< "$pf_out" \
-  && ! grep -Fq "apply (herdr-config) replaces it" <<< "$pf_out"; then
-  pass "herdr-config: work leaves an existing herdr config as-is"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "work must report the existing herdr config as left-as-is, not replaced"
-fi
-# The absent line on the empty home, in its own run after the earlier runs on
-# that home (so not folded into case 1, which runs on it first: a config
-# seeded into HOME by an earlier run fails here).
-if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "absent: $empty_home/.config/herdr/config.toml (apply creates the managed herdr config)" <<< "$pf_out"; then
-  pass "herdr-config: absent herdr config is an ok line (apply creates it)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with no herdr config must report the absent/creates ok line"
-fi
-
-# 5c1b. Lima override apply impact (#658): personal (otel-backend) manages
-#       ~/.colima/_lima/_config/override.yaml, so an existing one warns (Lima
-#       reads one override for every Colima VM: diff first); work does not
-#       list the module: left-as-is item; absent: ok line. Each line is
-#       matched with its kind ([warn] / [info] - / [ok]).
-lo_pf_home="$fixture_home/lima-override"
-mkdir -p "$lo_pf_home/.colima/_lima/_config"
-printf 'mounts: []\n' > "$lo_pf_home/.colima/_lima/_config/override.yaml"
-if pf_out="$(HOME="$lo_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "[warn] exists: $lo_pf_home/.colima/_lima/_config/override.yaml — apply (otel-backend) replaces it; Lima reads this one override for every Colima VM, so diff first" <<< "$pf_out"; then
-  pass "lima override: an existing Lima override warns that apply replaces it"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with an existing ~/.colima/_lima/_config/override.yaml must warn that apply replaces it"
-fi
-if pf_out="$(HOME="$lo_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
-  && grep -Fxq "[info] - exists: $lo_pf_home/.colima/_lima/_config/override.yaml — not managed for profile work (left as-is)" <<< "$pf_out" \
-  && ! grep -Fq "apply (otel-backend) replaces it" <<< "$pf_out"; then
-  pass "lima override: work leaves an existing Lima override as-is"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "work must report the existing ~/.colima/_lima/_config/override.yaml as left-as-is, not replaced"
-fi
-if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fxq "[ok] absent: $empty_home/.colima/_lima/_config/override.yaml (apply creates the managed Lima override)" <<< "$pf_out"; then
-  pass "lima override: an absent Lima override is an ok line (apply creates it)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with no ~/.colima/_lima/_config/override.yaml must report the absent/creates ok line"
-fi
-
-# 5c2. ci-runner-vm apply impact (#656): personal manages
-#      ~/.colima/ci/colima.yaml (the Colima profile ci), so an existing one
-#      warns (Colima reads that one file for the profile, no .local: diff
-#      first); work does not list the module: left-as-is item; absent: ok
-#      line.
-cv_pf_home="$fixture_home/ci-runner-vm"
-mkdir -p "$cv_pf_home/.colima/ci"
-printf 'cpu: 8\n' > "$cv_pf_home/.colima/ci/colima.yaml"
-if pf_out="$(HOME="$cv_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "exists: $cv_pf_home/.colima/ci/colima.yaml — apply (ci-runner-vm) replaces it; Colima reads this one file for the profile ci (no .local), so diff first" <<< "$pf_out"; then
-  pass "ci-runner-vm: an existing Colima profile ci warns that apply replaces it (no .local)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with an existing ~/.colima/ci/colima.yaml must warn that apply replaces it"
-fi
-if pf_out="$(HOME="$cv_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
-  && grep -Fq "exists: $cv_pf_home/.colima/ci/colima.yaml — not managed for profile work (left as-is)" <<< "$pf_out" \
-  && ! grep -Fq "apply (ci-runner-vm) replaces it" <<< "$pf_out"; then
-  pass "ci-runner-vm: work leaves an existing Colima profile ci as-is"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "work must report the existing ~/.colima/ci/colima.yaml as left-as-is, not replaced"
-fi
-if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "absent: $empty_home/.colima/ci/colima.yaml (apply creates the managed Colima profile ci)" <<< "$pf_out"; then
-  pass "ci-runner-vm: an absent Colima profile ci is an ok line (apply creates it)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with no ~/.colima/ci/colima.yaml must report the absent/creates ok line"
-fi
-
-# 5c3. The managed files of the launchd and CLI modules (#720): personal
-#      manages the plist and wrapper of ci-runner-autostart,
-#      private-backup-auto and streamdeck-heal, and the dev-tunnel command,
-#      so an existing file at any of them (a symlink to nothing included)
-#      warns that apply replaces it; work does not list these modules:
-#      left-as-is item; absent: an ok line naming the creation. Every run
-#      exits 0 (report-only).
-lm_pf_home="$fixture_home/launchd-modules"
-lm_pf_targets=(
-  "ci-runner-autostart|Library/LaunchAgents/local.dotfiles.ci-runner.plist|docs/ci-runner-autostart.md"
-  "ci-runner-autostart|.config/dotfiles/ci-runner-autostart|docs/ci-runner-autostart.md"
-  "private-backup-auto|Library/LaunchAgents/local.dotfiles.private-backup.plist|docs/private-backup.md"
-  "private-backup-auto|.config/dotfiles/private-backup-auto|docs/private-backup.md"
-  "streamdeck-heal|Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist|docs/streamdeck.md"
-  "streamdeck-heal|.config/dotfiles/streamdeck-heal|docs/streamdeck.md"
-  "dev-tunnel|.local/bin/dev-tunnel|docs/dev-tunnel.md"
-)
-mkdir -p "$lm_pf_home/Library/LaunchAgents" "$lm_pf_home/.config/dotfiles" "$lm_pf_home/.local/bin"
-for lm_pf_target in "${lm_pf_targets[@]}"; do
-  lm_pf_rel="${lm_pf_target#*|}"
-  lm_pf_rel="${lm_pf_rel%%|*}"
-  printf 'own\n' > "$lm_pf_home/$lm_pf_rel"
-done
-# The dev-tunnel command as a symlink to nothing: existence counts a link too.
-rm -f "$lm_pf_home/.local/bin/dev-tunnel"
-ln -s "$lm_pf_home/no-such-command" "$lm_pf_home/.local/bin/dev-tunnel"
-# Each run is report-only: exit 0 whatever exists (its status is kept and
-# checked with every target).
-lm_pf_rc_personal=0
-lm_pf_personal="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_rc_personal=$?
-lm_pf_rc_work=0
-lm_pf_work="$(HOME="$lm_pf_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" || lm_pf_rc_work=$?
-lm_pf_rc_empty=0
-lm_pf_empty="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || lm_pf_rc_empty=$?
-for lm_pf_target in "${lm_pf_targets[@]}"; do
-  lm_pf_module="${lm_pf_target%%|*}"
-  lm_pf_rel="${lm_pf_target#*|}"
-  lm_pf_doc="${lm_pf_rel#*|}"
-  lm_pf_rel="${lm_pf_rel%%|*}"
-  if [[ "$lm_pf_rc_personal $lm_pf_rc_work $lm_pf_rc_empty" == "0 0 0" ]] \
-    && grep -Fxq "[warn] exists: $lm_pf_home/$lm_pf_rel — apply ($lm_pf_module) replaces it, so diff first (see $lm_pf_doc)" <<< "$lm_pf_personal" \
-    && grep -Fxq "[info] - exists: $lm_pf_home/$lm_pf_rel — not managed for profile work (left as-is)" <<< "$lm_pf_work" \
-    && ! grep -Fq "apply ($lm_pf_module) replaces it" <<< "$lm_pf_work" \
-    && grep -Fq "[ok] absent: $empty_home/$lm_pf_rel (apply creates " <<< "$lm_pf_empty"; then
-    pass "$lm_pf_module: an existing ~/$lm_pf_rel warns that apply replaces it, work leaves it as-is, absent is an ok line"
+# 5c. Every path an active module declares (#768): a file of one's own at
+#     each is named once, with its module, on personal and on work, so a new
+#     module needs no code in preflight; the files of the git hook gates are
+#     one line that names each. A link to nothing counts as a file (dev-tunnel here).
+for rp_profile in personal work; do
+  rp_home="$fixture_home/replace-$rp_profile"
+  rp_paths="$(profile_paths "$rp_profile")"
+  while read -r rp_module rp_path; do
+    mkdir -p "$rp_home/$(dirname "$rp_path")"
+    if [[ "$rp_module" == dev-tunnel ]]; then
+      ln -s "$rp_home/no-such-command" "$rp_home/$rp_path"
+    else
+      printf 'own canary-5c\n' > "$rp_home/$rp_path"
+    fi
+  done <<< "$rp_paths"
+  if ! rp_out="$(HOME="$rp_home" "$SCRIPT_DIR/preflight.sh" "$rp_profile" 2>&1)"; then
+    printf '%s\n' "$rp_out" >&2
+    miss "$rp_profile: preflight must exit 0 with a file at every managed path"
+    continue
+  fi
+  rp_silent=""
+  rp_named=0
+  rp_shims=0
+  while read -r rp_module rp_path; do
+    rp_line="$(grep -F "[warn] exists: $rp_home/$rp_path — " <<< "$rp_out" || true)"
+    if [[ "$rp_module" == git-hook-gates ]]; then
+      rp_shims=$((rp_shims + 1))
+    elif [[ "$rp_line" == *"apply ($rp_module) replaces "* && "$rp_line" != *$'\n'* ]]; then
+      rp_named=$((rp_named + 1))
+    else
+      rp_silent="$rp_silent $rp_path"
+    fi
+  done <<< "$rp_paths"
+  if [[ "$rp_shims" -gt 0 ]] \
+    && ! grep -Fxq "[warn] exists under $rp_home/.config/git-hook-gates, without the managed-by header: $(hook_files_line) — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)" <<< "$rp_out"; then
+    rp_silent="$rp_silent (the $rp_shims git hook files, by name)"
+  fi
+  if [[ -z "$rp_silent" && "$rp_named" -gt 0 ]] && ! grep -Fq "canary-5c" <<< "$rp_out" \
+    && grep -Fxq "[info] - paths apply manages for profile $rp_profile: $((rp_named + rp_shims)), of which already placed by this repo: 0" <<< "$rp_out"; then
+    pass "$rp_profile: a file at each of the $((rp_named + rp_shims)) managed paths is named, and nothing of its contents"
   else
-    printf 'personal (exit %s):\n%s\nwork (exit %s):\n%s\nempty (exit %s):\n%s\n' "$lm_pf_rc_personal" "$lm_pf_personal" \
-      "$lm_pf_rc_work" "$lm_pf_work" "$lm_pf_rc_empty" "$lm_pf_empty" >&2
-    miss "$lm_pf_module: ~/$lm_pf_rel must warn on personal when it exists, be left as-is on work, and be an ok line when absent, every run exiting 0"
+    printf '%s\n' "$rp_out" >&2
+    miss "$rp_profile: not named, or named more than once:$rp_silent"
+  fi
+  [[ "$rp_profile" == personal ]] || continue
+  # The note of a file, none where there is nothing to add, and the wording
+  # for a file that cannot say whose it is.
+  if grep -Fxq "[warn] exists: $rp_home/.config/herdr/config.toml — apply (herdr-config) replaces it; herdr reads one config file (no .local): fold host-only settings into the managed file (see docs/herdr-config.md); diff first" <<< "$rp_out" \
+    && grep -Fxq "[warn] exists: $rp_home/.local/bin/dev-tunnel — apply (dev-tunnel) replaces it; diff first" <<< "$rp_out" \
+    && grep -Fxq "[warn] exists: $rp_home/.codex/rules/default.rules — this repo's file or your own (it cannot carry the managed-by header); apply (codex-settings) replaces your own; the approvals Codex saved there do not stay; diff first" <<< "$rp_out"; then
+    pass "personal: a line has the file's note, and says when the file cannot tell whose it is"
+  else
+    printf '%s\n' "$rp_out" >&2
+    miss "personal: the note of herdr, dev-tunnel or the Codex rules is wrong"
   fi
 done
 
-# 5d. agent-tools-usage-reader apply impact (#301): personal manages
-#     ~/.config/agent-tools/usage-reader.json, so an existing one warns
-#     (agent-tools reads that one file, no .local: diff first); work does not
-#     list the module: left-as-is item; absent: ok line.
-ur_home="$fixture_home/usage-reader"
-mkdir -p "$ur_home/.config/agent-tools"
-printf '{"argv": ["/usr/bin/true"]}\n' > "$ur_home/.config/agent-tools/usage-reader.json"
-if pf_out="$(HOME="$ur_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "exists: $ur_home/.config/agent-tools/usage-reader.json — apply (agent-tools-usage-reader) replaces it; agent-tools reads this one file (no .local), so diff first" <<< "$pf_out"; then
-  pass "agent-tools-usage-reader: an existing usage reader config warns that apply replaces it"
+# 5d. The same paths with this repo's header (on the second line, as in the
+#     shims) are counted, not warned about. Not this repo's: a link, even to
+#     a file with the header; the header of another repo, also one whose name
+#     starts like this one's; and text that quotes the header, in a comment or
+#     far down. A file that cannot carry one is asked about whatever it holds.
+#     Of the git hook files, the one without it is named alone. On work, what belongs to the modules it does not have is one line.
+pl_home="$fixture_home/placed"
+pl_count=0
+while read -r _ pl_path; do
+  pl_count=$((pl_count + 1))
+  mkdir -p "$pl_home/$(dirname "$pl_path")"
+  case "$pl_path" in
+    .zshrc)
+      printf '# Managed by chezmoi from kosako/dotfiles (test).\n' > "$pl_home/zshrc-elsewhere"
+      ln -s "$pl_home/zshrc-elsewhere" "$pl_home/$pl_path"
+      ;;
+    .zprofile) printf '# Managed by chezmoi from someone/dotfiles\n' > "$pl_home/$pl_path" ;;
+    .zshenv) printf '# Managed by chezmoi from kosako/dotfiles-old (test).\n' > "$pl_home/$pl_path" ;;
+    .npmrc) printf '# Managed by chezmoi from kosako/dotfiles.old\n' > "$pl_home/$pl_path" ;;
+    .gitconfig) printf '# once: # Managed by chezmoi from kosako/dotfiles (test).\n' > "$pl_home/$pl_path" ;;
+    .ssh/config) printf '#\n#\n#\n#\n#\n# Managed by chezmoi from kosako/dotfiles.\n' > "$pl_home/$pl_path" ;;
+    .config/git-hook-gates/hooks/pre-commit) printf '#!/bin/sh\n# own canary-5d\n' > "$pl_home/$pl_path" ;;
+    *) printf '#!/bin/sh\n# Managed by chezmoi from kosako/dotfiles (test).\n' > "$pl_home/$pl_path" ;;
+  esac
+done < <(profile_paths personal)
+if pl_out="$(HOME="$pl_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
+  && [[ "$(grep -F "[warn] exists: $pl_home/" <<< "$pl_out" | grep -Fv "this repo's file or your own (it cannot carry the managed-by header)" \
+    | sed "s|^.*exists: $pl_home/||; s| — .*||" | LC_ALL=C sort | tr '\n' ' ')" == ".gitconfig .npmrc .ssh/config .zprofile .zshenv .zshrc " ]] \
+  && [[ "$(grep -F "this repo's file or your own (it cannot carry the managed-by header)" <<< "$pl_out" | sed "s|^.*exists: $pl_home/||; s| — .*||" | LC_ALL=C sort | tr '\n' ' ')" \
+    == ".claude/settings.json .codex/hooks.json .codex/rules/default.rules .config/agent-tools/usage-reader.json .config/dotfiles/claude-launch-baseline .config/opencode/opencode.json " ]] \
+  && grep -Fxq "[warn] exists under $pl_home/.config/git-hook-gates, without the managed-by header: hooks/pre-commit — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)" <<< "$pl_out" \
+  && grep -Fxq "[info] - paths apply manages for profile personal: $pl_count, of which already placed by this repo: $((pl_count - 13))" <<< "$pl_out"; then
+  pass "a file with this repo's header is counted, not warned about; a link, another repo's header and a quoted one are one's own"
 else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with an existing usage reader config must warn that apply replaces it"
+  printf '%s\n' "${pl_out:-<no output>}" >&2
+  miss "the managed-by header must separate this repo's files from one's own"
 fi
-if pf_out="$(HOME="$ur_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
-  && grep -Fq "exists: $ur_home/.config/agent-tools/usage-reader.json — not managed for profile work (left as-is)" <<< "$pf_out" \
-  && ! grep -Fq "apply (agent-tools-usage-reader) replaces it" <<< "$pf_out"; then
-  pass "agent-tools-usage-reader: work leaves an existing usage reader config as-is"
+if pl_out="$(HOME="$pl_home" "$SCRIPT_DIR/preflight.sh" work 2>&1)" \
+  && pl_left="$(grep -F "[info] - not managed for profile work, left as they are: " <<< "$pl_out")" \
+  && [[ "$(tr ',' '\n' <<< "$pl_left" | wc -l | tr -d ' ')" -ge 50 ]] \
+  && grep -Fq "$pl_home/.config/herdr/config.toml, " <<< "$pl_left" \
+  && ! grep -Fq "$pl_home/.zshrc" <<< "$pl_left" \
+  && ! grep -Fq "apply (herdr-config)" <<< "$pl_out"; then
+  pass "work: files of the modules it does not have are left as they are, in one line"
 else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "work must report the existing usage reader config as left-as-is, not replaced"
-fi
-# The absent line on the empty home, in its own run after the earlier runs on
-# that home, as in 5c.
-if pf_out="$(HOME="$empty_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && grep -Fq "absent: $empty_home/.config/agent-tools/usage-reader.json (apply creates the managed usage reader config)" <<< "$pf_out"; then
-  pass "agent-tools-usage-reader: absent usage reader config is an ok line (apply creates it)"
-else
-  printf '%s\n' "${pf_out:-<no output>}" >&2
-  miss "personal with no usage reader config must report the absent/creates ok line"
+  printf '%s\n' "${pl_out:-<no output>}" >&2
+  miss "work: files of the modules it does not have must be one line, not warnings"
 fi
 
 # 5e. Arguments (#309): a dash-word reaches validate-policy as its own option
@@ -791,7 +802,7 @@ if [[ "$pf_rc" -eq 0 ]] && grep -Fxq "[warn] global user.name is set (value not 
   && grep -Fxq "[warn] global user.email is set (value not shown)" <<< "$pf_out" \
   && grep -Fxq "[warn] global core.hooksPath is set to something else (value not shown) — apply replaces ~/.gitconfig and the managed include takes over; diff first" <<< "$pf_out" \
   && grep -Fq "core.excludesFile is set (value not shown; global or system config)" <<< "$pf_out" \
-  && grep -Fq "exists: $pf_cv_home/.config/agent-tools/usage-reader.json — apply (agent-tools-usage-reader) replaces it" <<< "$pf_out" \
+  && grep -Fq "exists: $pf_cv_home/.config/agent-tools/usage-reader.json — this repo's file or your own" <<< "$pf_out" \
   && grep -Fq "exists: $pf_cv_home/.config/herdr/config.toml — apply (herdr-config) replaces it" <<< "$pf_out" \
   && ! grep -Fq "$pf_cv_canary" <<< "$pf_out"; then
   pass "values: identity / hooksPath / excludesFile / usage-reader / herdr config are reported without their values"
@@ -911,10 +922,8 @@ else
 fi
 
 # 7. report-only writes nothing into HOME: every run above on the empty home
-#    (the reports of case 1 / 5b / 5c / 5d, the arguments rejected in 5e and
-#    the failing policy validation of case 6) left it empty. A file written
-#    after the report escapes that run's own checks, and 5c / 5d look for two
-#    named files only; this sees any file.
+#    (the report of case 1, the arguments rejected in 5e and the failing
+#    policy validation of case 6) left it empty.
 if pf_left="$(find "$empty_home" -mindepth 1 -print 2>&1)" \
   && [[ -d "$empty_home" && -z "$pf_left" ]]; then
   pass "report-only: the runs on the empty home left nothing in it"

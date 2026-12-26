@@ -449,7 +449,7 @@ git は global excludes を 1 file しか読まないので `.local` は無く�
 - **module 列挙だけで gate**(capability 無し)。personal のみ列挙、work は非列挙(packet を書く運用が
   無く、会社 Mac の既存 global ignore を diff 無しで置換しないため。採用は preflight で既存を見てから)。
 - **doctor**: managed file の presence、git が実際に読む excludes path との一致、pattern 行の drift。
-  **preflight**: 既存 file の置換 warn(中身は読まない)と `core.excludesFile` 設定の warn(値は出さない)。
+  **preflight**: `core.excludesFile` 設定の warn(値は出さない)。
 - 実挙動(`.gitignore` の無い repo で `git status` に出ない)は `test-git-ignore.sh` が throwaway HOME で
   pin する。詳細は [git-ignore](git-ignore.md)。
 
@@ -464,7 +464,7 @@ herdr の実行時状態で管理しない。herdr は 1 file しか読まない
 - **module 列挙だけで gate**(capability 無し)。personal のみ列挙、work は非列挙(会社 Mac の既存 config を
   diff 無しで置換しないため。採用は preflight で既存を見てから)。
 - **doctor**: managed file の presence、環境変数による読み先のずれ、`herdr config check`(期限付き。parse error の
-  とき herdr は黙って全部既定値で動くため)。**preflight**: 既存 file の置換 warn(中身は読まない)。
+  とき herdr は黙って全部既定値で動くため)。
 - 設定値と apply の範囲(隣の file に触れない)は `test-herdr-config.sh` が pin する。詳細は
   [herdr-config](herdr-config.md)。
 
@@ -481,7 +481,6 @@ file の `argv` を shell を通さず起動する。file 名と key(`argv` / `t
 - strict な JSON で知らない key は不正なので、managed-by の見出しを置けない(managed-path orphans の対象外)。
 - **doctor**(読み取り口は実行しない): `XDG_CONFIG_HOME` による読み先のずれ、presence、契約に合うか(規則は
   写さず、`enableAgentToolsStatus=true` の opt-in の下で agent-tools の wrapper の `--check` に判定させる。#303)。
-  **preflight**: 既存 file の置換 warn(中身は読まない)。
 - 中身と apply の範囲は `test-agent-tools-usage-reader.sh` が pin する。詳細は
   [agent-tools-usage-reader](agent-tools-usage-reader.md)。
 
@@ -510,7 +509,7 @@ container runtime(Colima・docker の CLI・docker-compose)は software catalog 
 - VM の DNS の port 53 を host に転送しない(#658)。managed な Lima の全体の override
   `~/.colima/_lima/_config/override.yaml` が 53 番を無視する。無いと Lima は VM の `127.0.0.1:53` を、特権 port のため host の
   全 interface で待ち受ける。override は Colima のすべての VM に効き、VM の次の起動から読まれる。`test-otel-backend.sh` が
-  規則がこの 1 つだけであることを pin し、preflight は既にある override を apply が置き換えることを warn する。
+  規則がこの 1 つだけであることを pin する。
 - **保存期間は用途で決める**(#520、#528): dashboard が読む Loki と、生の telemetry を持つ保管の file は 1 年。dashboard が
   長い期間では読まない Prometheus と Tempo は 30 日。Pyroscope は自分の profile を送らない。backend は `*_EXTRA_ARGS` の
   指定で、保管の file は `max_days: 365` で。Loki は 1 回の問い合わせの上限も 1 年に広げる(#532)。`test-otel-backend.sh` が
@@ -537,8 +536,7 @@ agent-tools の `personal-ci-runner`(agent-tools#803)が private の repo の CI
   もう 1 つの provision の script が、起動のたびに VM の DNS を今の IP に合わせる(#710)。
   Colima 0.10.3 が書く key をすべて書く(書かない key は既定になる)。`test-ci-runner-vm.sh` が pin する。
 - **doctor**: file の presence。file があるときは、profile の状態と、動いている VM の host の共有と規則、名前を引けるかを読むだけで
-  確かめる(provision の script が失敗しても VM は起動するため)。答えが取れないときは「未確認」と書き、ok にはしない。**preflight**:
-  既存 file の置換 warn(中身は読まない)。
+  確かめる(provision の script が失敗しても VM は起動するため)。答えが取れないときは「未確認」と書き、ok にはしない。
 - 塞ぐのは host の gateway だけ。LAN の機器や host の全 interface の service には届きうる。初回の手順・実測・限界は
   [ci-runner-vm](ci-runner-vm.md)。
 
@@ -558,7 +556,7 @@ login のときに、launchd の user agent(`~/Library/LaunchAgents/local.dotfil
   `GH_HOST` を渡さない。`ExitTimeOut` と `AbandonProcessGroup` は試し用の job で測って決めた。`~/Library` の 0700 を保つため、
   source の directory は `private_` にする。
 - **doctor**: 2 つの file、runner の本体と設定の presence(設定の中身は読まない)、`launchctl print` での job の状態。module の無い
-  profile に plist が残っていれば action。**preflight**: 既存 file の置換 warn。値・手順・実測・限界は
+  profile に plist が残っていれば action。値・手順・実測・限界は
   [ci-runner-autostart](ci-runner-autostart.md)。
 
 ## private-backup の自動の取得(`private-backup-auto` module、#671)
@@ -574,7 +572,7 @@ wrapper(`~/.config/dotfiles/private-backup-auto`)を起動し、wrapper が期�
 - 置き場は一覧せず、古い archive を消さない(削除の口を持たない)。完全と数えるのは、共通の marker がその run の archive を
   指し、`capture_incomplete` が false の run だけ。
 - **doctor**: 2 つの file、置き場の file の有無と形(path は出さず、置き場に触れない)、wrapper の記録、`launchctl print` での
-  job の状態。**preflight**: 既存 file の置換 warn。値・手順・限界は [private-backup](private-backup.md) の「自動の backup」。
+  job の状態。値・手順・限界は [private-backup](private-backup.md) の「自動の backup」。
 
 ## dormant capability の扱い(残す基準)
 
@@ -641,7 +639,9 @@ CI が止めないもの(漏れたまま merge できるので、PR の前に 1 
    orphans の節がこれで見つける。見出しを置けない形式なら、機能の節で別に見つけるか、見つけられないことを機能の docs に書く。
 4. `scripts/doctor.sh` の節。file があるかに加えて、人の手順(組み立て、登録、設定の file)が済んだかを見る。行の意味と
    判定の書き方は `scripts/README.md` の「doctor と preflight の行の意味」。
-5. `scripts/preflight.sh` の警告。apply が、前からある file を置き換えるときに要る。
+5. `scripts/preflight.sh` の表。apply が置き換える file は、宣言した path を順に見るので、足さなくても警告される(#768)。
+   `.local` への移し先のように、その file だけの案内があれば `replace_note` に足す。managed-by の見出しを置けない
+   file なら、`scripts/lib-policy.sh` の `no_header_possible` に足す。
 6. `.chezmoidata/backup-paths.yaml`。人が手で書く home の file を使うときに、載せるかを
    [config-ownership](config-ownership.md) の「管理に乗せてはいけないファイル」の決まりで決める。
 7. 機能の docs、`README.md` の表と docs の一覧、[config-ownership](config-ownership.md) の表、`scripts/README.md` の節

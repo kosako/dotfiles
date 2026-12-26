@@ -294,7 +294,7 @@ config を **1 file しか読まず**(`HERDR_CONFIG_PATH` > `$XDG_CONFIG_HOME/he
 
 - host 固有の設定は managed file に入れるか、持たない。`HERDR_CONFIG_PATH` で別 file を読ませると managed
   file は丸ごと読まれなくなる(doctor が warn する)。
-- doctor / preflight は file の**存在**と `herdr config check` の結果しか見ない(中身は表示しない)。
+- doctor は file の**存在**と `herdr config check` の結果しか見ない(中身は表示しない)。
   詳細は [herdr-config](herdr-config.md)。
 
 ## agent-tools の残量の読み取り口: managed-only(local 無し、#301)
@@ -307,7 +307,7 @@ file が無い**。agent-tools の wrapper `personal-usage-reader` は `${XDG_CO
   managed file(template)を直す。
 - doctor は file の有無と、opt-in の下で wrapper の `--check` が契約どおりと判定するか(#303)だけを見て、読み取り口は
   実行しない(値も表示しない)。
-  preflight は存在だけを見る。詳細は [agent-tools-usage-reader](agent-tools-usage-reader.md)。
+  詳細は [agent-tools-usage-reader](agent-tools-usage-reader.md)。
 
 ## Git の credential helper: managed(capability、local 無し、#492)
 

@@ -184,8 +184,6 @@ CI の job は、電源につながっている間だけ受け付ける。持ち
 | job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。バッテリーで動いていれば、30 秒続いたら `serve` と VM を止めて待つことを item で加える(いま待っているかは見分けられない)。その前の run の終わり方が読めなければ、未確認の warn も出す。読み込まれていて running でない → warn(最後の run の終わり方と log の場所)。ほかの答えの読み方は、launchd の 3 つの job で共通([scripts/README.md](../scripts/README.md) の `doctor.sh`) |
 | module が列挙されていない profile | plist が残っていれば action(bootout と `rm -i`)。無ければ ok |
 
-preflight は、apply の前に 2 つの file のどちらかがあれば、apply が置き換えることを warn する(中身は読まない)。
-
 ## 限界
 
 - 本物の login からの起動は、PR の中では確かめていない。入れた後の最初の login の後に、doctor の節と log で確かめる。

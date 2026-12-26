@@ -177,8 +177,6 @@ action も同じ command で見分けて、どちらかの手順を出す。読�
 
 login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。
 
-preflight は、apply の前に `~/.colima/ci/colima.yaml` があれば、apply が置き換えることを warn する(中身は読まない)。
-
 ## 限界
 
 - 塞ぐのは host の gateway だけ(2026-11-29 に決めた)。自宅の LAN の機器や、host の全 interface で待ち受ける service には、
