@@ -1843,6 +1843,10 @@ case "\$1" in
         [ -e "\$d/env-out" ] && cat "\$d/env-out"
         exit "\$(cat "\$d/env-rc")"
         ;;
+      *.State.StartedAt*)
+        cat "\$d/started-out"
+        exit "\$(cat "\$d/started-rc")"
+        ;;
     esac
     [ -e "\$d/inspect-out" ] && cat "\$d/inspect-out"
     exit "\$(cat "\$d/inspect-rc")"
@@ -1896,6 +1900,7 @@ ob_df() {
 }
 ob_disk_ok="[ok] otel backend: the VM's docker disk is 50% full (14.1 GiB free)"
 ob_env_ok="[ok] otel backend: the container's environment matches the definition"
+ob_files_ok="[ok] otel backend: the container started after its configuration files last changed"
 # ob_healthy — the fakes answer as a working backend: the container
 # running on the pinned image with the definition's environment, every
 # binding on 127.0.0.1, a VM whose mount table shares exactly the config
@@ -1910,6 +1915,8 @@ ob_healthy() {
   printf '0' > "$ob_state/inspect-rc"
   printf '%s\n' 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' "$ob_env_want" 'OTEL_LGTM_IMAGE=1' > "$ob_state/env-out"
   printf '0' > "$ob_state/env-rc"
+  printf '2026-12-23T23:49:11.914945158Z\n' > "$ob_state/started-out"
+  printf '0' > "$ob_state/started-rc"
   printf '%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' "$ob_share_config" 'tmpfs on /run type tmpfs (rw,nosuid,nodev)' "$ob_share_archive" > "$ob_state/mount-out"
   printf '0' > "$ob_state/mount-rc"
   ob_df 14884168 50
@@ -1963,34 +1970,46 @@ ob_zstd_magic='\050\265\057\375'
 # shellcheck disable=SC2059  # the magic is a printf format of octal escapes
 printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/logs.jsonl.zst"
 cp "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml" "$ob_managed"
+# The two files the definition binds, as applied before the container
+# started: one in the same second.
+ob_conf_archive="$ob_config_dir/otelcol/archive.yaml"
+ob_conf_agents="$ob_config_dir/grafana/provisioning/agents.yaml"
+mkdir -p "${ob_conf_archive%/*}" "${ob_conf_agents%/*}" "$ob_config_dir/grafana/dashboards"
+ob_conf_applied() {
+  TZ=UTC touch -t 202612232349.11 "$ob_conf_archive"
+  TZ=UTC touch -t 202612010000 "$ob_conf_agents"
+}
+ob_conf_applied
 # OB-1) a working backend -> every check ok, the login service a neutral
-#       item, and doctor ran exactly its five read-only commands (docker
-#       inspect twice: the image and ports, then the environment).
+#       item, and doctor ran exactly its six read-only commands (docker
+#       inspect three times: the image and ports, the environment, then
+#       the start time).
 ob_healthy
 ob_expect "healthy -> ok for container, image, environment, ports, VM mounts and VM disk" -- \
-  "$ob_present" "$ob_running" "$ob_image_ok" "$ob_env_ok" "$ob_ports_ok" "$ob_mounts_ok" "$ob_disk_ok" "$ob_service_off" \
+  "$ob_present" "$ob_running" "$ob_image_ok" "$ob_env_ok" "$ob_files_ok" "$ob_ports_ok" "$ob_mounts_ok" "$ob_disk_ok" "$ob_service_off" \
   "~[info] - otel backend archive: 1 file(s), " \
   "[info] - Lima override: no Colima VM on this host yet (no instance under $ob_home/.colima/_lima), so none forwards its DNS port" \
   ! "otel backend down" "otel backend exposed" "otel backend runtime not checked" \
     "otel backend image" "otel backend ports not checked" "otel backend VM mounts not checked" \
-    "otel backend environment not checked" "environment differs" \
+    "otel backend environment not checked" "environment differs" "otel backend configuration file" \
     "publishes no port" "host shares are not the two" "VM disk not checked" \
     "archive directory missing" "not private" "from before #527" "Lima override not"
-# ob_only_reads — the last run called exactly the five read-only commands.
+# ob_only_reads — the last run called exactly the six read-only commands.
 ob_only_reads() {
-  [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "5" ]] \
+  [[ "$(wc -l < "$ob_state/calls" | tr -d ' ')" == "6" ]] \
     && grep -q '^docker ps ' "$ob_state/calls" \
-    && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "2" ]] \
+    && [[ "$(grep -c '^docker inspect .* otel-lgtm$' "$ob_state/calls")" == "3" ]] \
+    && grep -Fxq 'docker inspect --format {{.State.StartedAt}} otel-lgtm' "$ob_state/calls" \
     && grep -Fxq 'docker inspect --format {{range .Config.Env}}{{println .}}{{end}} otel-lgtm' "$ob_state/calls" \
     && grep -Fxq 'colima ssh -- mount' "$ob_state/calls" \
     && grep -Fxq 'colima ssh -- df -Pk /var/lib/docker' "$ob_state/calls" \
     && [[ ! -s "$ob_state/lsof-calls" ]]
 }
 if ob_only_reads; then
-  ok "test passed: otel backend runtime check runs only docker ps, docker inspect (twice), colima ssh -- mount and colima ssh -- df (no lsof without a Lima instance)"
+  ok "test passed: otel backend runtime check runs only docker ps, docker inspect (three times), colima ssh -- mount and colima ssh -- df (no lsof without a Lima instance)"
 else
   cat "$ob_state/calls" "$ob_state/lsof-calls" >&2
-  fail "test failed: otel backend runtime check must run exactly docker ps, docker inspect for the image and ports, docker inspect for the environment, colima ssh -- mount and colima ssh -- df, and no lsof without a Lima instance"
+  fail "test failed: otel backend runtime check must run exactly docker ps, docker inspect for the image and ports, for the environment and for the start time, colima ssh -- mount and colima ssh -- df, and no lsof without a Lima instance"
   status=1
 fi
 # OB-1b) the LaunchAgent under either name Homebrew has used -> registered.
@@ -2023,7 +2042,9 @@ cp "$DOTFILES_ROOT/private_dot_config/otel-lgtm/compose.yaml" "$ob_managed"
 #       archive directory, make it private and only then start Colima with
 #       both mounts and --ssh-config=false (the container resumes writing
 #       as soon as the VM is up, Codex review, PR #521); nothing is said
-#       about the container, and neither inspect nor colima is run.
+#       about the container, and neither inspect nor colima is run. This
+#       is a Mac with the default VM (its instance directory).
+mkdir -p "$ob_home/.colima/_lima/colima"
 ob_healthy
 printf '1' > "$ob_state/ps-rc"
 : > "$ob_state/ps-out"
@@ -2046,6 +2067,17 @@ if grep -q -e '^docker inspect' -e '^colima ' "$ob_state/calls"; then
 else
   ok "test passed: with the daemon unreachable doctor stops after docker ps"
 fi
+# OB-3b) the same without the default VM, with no VM at all or with only the
+#        CI runner's: those steps would create it in Colima's default size,
+#        so the step is the docs' first-time one (#817).
+rm -rf "$ob_home/.colima"
+ob_first_vm=("[warn] otel backend down: docker cannot reach its daemon (docker ps exit 1), and Colima's default VM does not exist yet — nothing receives telemetry on 127.0.0.1"
+  "        follow the first-time steps in docs/otel-backend.md (「初回の手順」, from step 2): they create the VM with its size and its two mounts"
+  ! "colima start --mount" "$ob_running")
+ob_expect "daemon unreachable, no VM -> the docs' first-time steps" -- "${ob_first_vm[@]}"
+mkdir -p "$ob_home/.colima/_lima/colima-ci"
+ob_expect "daemon unreachable, only the CI runner's VM -> the docs' first-time steps" -- "${ob_first_vm[@]}"
+rm -rf "$ob_home/.colima"
 # OB-4) the daemon answers but no such container -> action naming the
 #       compose command; the image and ports are not read, but the VM's
 #       mounts and the login service still are (Codex review, PR #521).
@@ -2155,6 +2187,41 @@ if grep -Fq '.Config.Env' "$ob_state/calls"; then
   fail "test failed: with an unreadable definition environment doctor must not inspect the container's"
   status=1
 fi
+cp "$ob_state/compose.keep" "$ob_managed"
+# OB-6d) a bound configuration file changed after the container started
+#        (#817): one second later -> action that names only that file and
+#        recreates the container (`up -d` alone would leave it). A changed
+#        dashboard is read again while the container runs. Any answer that
+#        is no time, an unreadable file time and a definition without a
+#        file bind -> not checked.
+ob_files_new="[warn] otel backend: otelcol/archive.yaml changed after the container started (2026-12-23T23:49:11Z), and the container reads it only when it starts, so it still runs on the old content"
+ob_healthy
+TZ=UTC touch -t 202612232349.12 "$ob_conf_archive"
+ob_expect "a configuration file changed after the start -> action to recreate" -- \
+  "$ob_files_new" "$ob_up_step --force-recreate" "$ob_env_ok" ! "$ob_files_ok" "agents.yaml changed"
+ob_conf_applied
+ob_healthy
+: > "$ob_config_dir/grafana/dashboards/output.json"
+ob_expect "a dashboard changed after the start -> ok" -- "$ob_files_ok" ! "--force-recreate"
+for ob_started in '' '2026-12-23 23:49:11' '2026-02-30T00:00:00Z' $'2026-12-23T23:49:11Z\n2026-12-23T23:49:11Z'; do
+  ob_healthy
+  printf '%s\n' "$ob_started" > "$ob_state/started-out"
+  ob_expect "a start time that is none ($(printf '%q' "$ob_started")) -> not checked" -- \
+    "[warn] otel backend configuration files not checked: the container's start time could not be read" ! "$ob_files_ok"
+done
+ob_healthy
+printf '1' > "$ob_state/started-rc"
+ob_expect "docker inspect fails for the start time -> not checked" -- \
+  "[warn] otel backend configuration files not checked: docker inspect gave no usable answer (exit 1)" "$ob_env_ok" ! "$ob_files_ok"
+ob_healthy
+mv "$ob_conf_agents" "$ob_conf_agents.keep"
+ob_expect "a bound configuration file is missing -> not checked" -- \
+  "[warn] otel backend configuration file not checked: the modification time of $ob_conf_agents could not be read" ! "$ob_files_ok"
+mv "$ob_conf_agents.keep" "$ob_conf_agents"
+yq -i 'del(.services.lgtm.volumes)' "$ob_managed"
+ob_healthy
+ob_expect "a definition without a file bind -> not checked" -- \
+  "[warn] otel backend configuration files not checked: no file bind could be read from $ob_managed" ! "$ob_files_ok"
 cp "$ob_state/compose.keep" "$ob_managed"
 # OB-7) a binding beyond 127.0.0.1 -> action, whichever way it is spelled:
 #       0.0.0.0, an empty HostIp (every interface) even as the ONLY
@@ -2287,7 +2354,7 @@ for ob_case in "84 ok" "85 warn" "94 warn" "95 action" "100 action"; do
   esac
   if ! ob_only_reads; then
     cat "$ob_state/calls" >&2
-    fail "test failed: at ${ob_case% *}% doctor must still run its five read-only commands and nothing else"
+    fail "test failed: at ${ob_case% *}% doctor must still run its six read-only commands and nothing else"
     status=1
   fi
 done
@@ -2446,9 +2513,9 @@ if [[ "$ob_rc" -eq 0 ]] \
   && ! grep -F "$ob_framed_msg" <<< "$ob_out" | grep -Fq 'logs.jsonl-2026-01-02' \
   && ! grep -Fq 'framed' <<< "$ob_out" \
   && steps_consecutive "$ob_out" "        \$ docker-compose -f $(printf '%q' "$ob_managed") stop" "        \$ mkdir -p $(printf '%q' "$ob_archive_dir/unreadable")" \
-  && steps_consecutive "$ob_out" "        \$ mkdir -p $(printf '%q' "$ob_archive_dir/unreadable")" "        \$ mv $(printf '%q' "$ob_archive_dir/metrics.jsonl-2026-01-01T00-00-00.000-size.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" \
-  && steps_consecutive "$ob_out" "        \$ mv $(printf '%q' "$ob_archive_dir/metrics.jsonl-2026-01-01T00-00-00.000-size.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" "        \$ mv $(printf '%q' "$ob_archive_dir/traces.jsonl.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" \
-  && steps_consecutive "$ob_out" "        \$ mv $(printf '%q' "$ob_archive_dir/traces.jsonl.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" "$ob_up_step"; then
+  && steps_consecutive "$ob_out" "        \$ mkdir -p $(printf '%q' "$ob_archive_dir/unreadable")" "        \$ mv -i $(printf '%q' "$ob_archive_dir/metrics.jsonl-2026-01-01T00-00-00.000-size.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" \
+  && steps_consecutive "$ob_out" "        \$ mv -i $(printf '%q' "$ob_archive_dir/metrics.jsonl-2026-01-01T00-00-00.000-size.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" "        \$ mv -i $(printf '%q' "$ob_archive_dir/traces.jsonl.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" \
+  && steps_consecutive "$ob_out" "        \$ mv -i $(printf '%q' "$ob_archive_dir/traces.jsonl.zst") $(printf '%q' "$ob_archive_dir/unreadable/")" "$ob_up_step"; then
   ok "test passed: otel backend zstd files without the frame magic -> action naming them, steps stop / mkdir / mv each / up in order, a short file not judged"
 else
   printf '%s\n' "$ob_out" >&2

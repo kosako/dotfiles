@@ -146,8 +146,10 @@ Colima の VM には、host の directory を次の 2 つだけ mount する(#51
 6. 常時起動にする(login のときに Colima が起動し、container は restart policy で戻る)。
 
    ```sh
-   brew services start colima     # 解除は brew services stop colima
+   brew services start colima     # 登録を外すのは brew services stop colima
    ```
+
+   `brew services stop` をしても VM は動いたまま残る。止めるのは `colima stop`。
 
 ### `--mount none` で作った VM を移す(#517 の前の手順で作ったとき)
 
@@ -185,12 +187,8 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
     `guestIP: "0.0.0.0"` の規則は `127.0.0.1:53` に当たらず、53 番は転送されたままだった(使い捨ての profile で実測)。
   - 効くのは VM の次の起動から。file を置いた・変えた後は、VM を起動し直す。`brew services` で常駐させた default の
     VM は、`brew services stop colima` → `colima stop` → `brew services start colima` の順。`brew services stop` だけでは
-    VM は動いたまま残る(2026-11-30 に実測)。手で起動した VM は `colima stop` の後に `colima start`(`ci` は
-    `--profile ci --save-config=false`)。CI の runner の自動起動([ci-runner-autostart](ci-runner-autostart.md))で動かして
-    いる `ci` の VM は、`launchctl bootout gui/$(id -u)/local.dotfiles.ci-runner` → `colima stop --profile ci` →
-    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.ci-runner.plist` の順にする(bootstrap で wrapper
-    が VM を起こし、守りを確かめる)。runner の下で VM だけを止めないため。bootout は走っている job も切るので、runner が
-    空いているときに行う。
+    VM は動いたまま残る(2026-11-30 に実測)。手で起動した default の VM は `colima stop` の後に `colima start`。`ci` の VM は
+    [ci-runner-vm](ci-runner-vm.md) の「VM を起動し直す」の手順で起動し直す。
   - doctor の otel backend の節も、host の TCP の待ち受けを `lsof` で読み、`limactl` が 53 番で待ち受けていれば、VM を名指しして
     起動し直す手順を出す(#676。VM は instance の `ha.pid` で見分ける)。止まっている VM は何も転送しないので、ok の行は
     「今 `limactl` が 53 番で待ち受けていない」ことだけを示す。
@@ -654,7 +652,7 @@ Collector は新しい file に書き始める(doctor の action の手順と同
 ```sh
 docker-compose -f ~/.config/otel-lgtm/compose.yaml stop
 mkdir -p ~/.local/share/otel-lgtm/archive/unreadable
-mv <doctor が挙げた file> ~/.local/share/otel-lgtm/archive/unreadable/
+mv -i <doctor が挙げた file> ~/.local/share/otel-lgtm/archive/unreadable/
 docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
 ```
 
@@ -802,9 +800,10 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
    (container が新しい image で作り直される。volume と保管の file は残る)。
 
 設定の file(保管の設定・provider)を変えたときは、`docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
---force-recreate` で作り直す(どちらも起動のときにだけ読まれる。file の bind は作成のときの file を指し続けるので、
-`restart` では新しい中身が見えないことがある)。保管の設定を変えるときは、apply の前に container を止める(上の
-「保管の設定を変えるとき」)。dashboard の JSON は作り直さなくても読み直される。
+--force-recreate` で作り直す。どちらも container の起動のときにだけ読まれ、中身の変更は定義の変更ではないので、`up -d` だけでは
+作り直されない。`chezmoi apply` は file を置き換えるので、動いている container からはその file が見えなくなり、`restart` か
+作り直しで新しい中身になる(2026-12-27 に使い捨ての container で実測)。保管の設定を変えるときは、apply の前に container を
+止める(上の「保管の設定を変えるとき」)。dashboard の JSON は作り直さなくても読み直される。
 
 ## data
 
@@ -828,29 +827,33 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
 ## doctor
 
 「otel backend」section(report-only)。module が active な profile で、まず compose file の presence を見る。無ければ
-action(`chezmoi apply` の手順)で、ほかは見ない。managed file の drift は managed drift section が
+action(`chezmoi apply` の手順)で、ほかは 53 番の転送だけを見る。managed file の drift は managed drift section が
 出す。
 
 compose file があるときは、実行時の状態と保管の directory を**読むだけ**で確かめる(何も起動せず、何も変えない)。
-使う command は `docker ps`・`docker inspect`(image と port、環境変数の 2 回)・`colima ssh -- mount`・`colima ssh -- df` で、どれも期限付き
-(`bounded_probe`)。
+使う command は `docker ps`・`docker inspect`(image と port、環境変数、起動の時刻の 3 回)・`colima ssh -- mount`・
+`colima ssh -- df`・`lsof` で、どれも期限付き(`bounded_probe`)。
 
 | 見ること | 結果 |
 | --- | --- |
 | docker が PATH にあるか | 無ければ「未確認」の item(catalog の section が未導入を出す) |
-| docker が daemon に届くか | 届かなければ action(保管の directory を作って `chmod 700` し、2 つの mount で `colima start`)で、container と VM の確認はしない。期限内に答えなければ「未確認」の warn |
+| docker が daemon に届くか | 届かなければ action(保管の directory を作って `chmod 700` し、2 つの mount で `colima start`)で、container と VM の確認はしない。default の VM がまだ無ければ、上の「初回の手順」を案内する(#817)。期限内に答えなければ「未確認」の warn |
 | container があり、running か | 無い・止まっているなら action(`docker-compose -f <file> up -d`)。image と port は見ないが、VM の mount と常駐の登録は続けて見る |
 | container の image が、定義の固定と同じか | 違えば action(managed file が進んだ後に作り直していない、など) |
 | container の環境変数に、定義の `environment` がすべて同じ値であるか(#527) | 違う・無い変数があれば、その名前だけを並べた action(`up -d`。値は出さない)。`OTELCOL_EXTRA_ARGS` が違うときは、保管が読めない形になりうることも書く。image の持つほかの変数はあってよい。答えが取れない、または定義の `environment` が 1 行の文字列の map でなければ「未確認」 |
+| 定義が bind する設定の file が、container の起動より前のものか(#817) | file の更新時刻を起動の時刻と比べる。起動より新しければ、その名前を並べた action(`up -d --force-recreate`)。dashboard の directory は、動いている間に読み直されるので見ない。どちらかの時刻を読めなければ「未確認」 |
 | 公開した port が、すべて `127.0.0.1` か | 1 つでも違えば action(`0.0.0.0`・空の address・IPv6 の any)。公開が 0 なら warn。port の JSON は、strict な 1 つの object と読めたときだけ使う(下の注) |
 | VM の host の share が、上の 2 つだけか | 2 つだけで設定が `ro`、保管が `rw` なら ok。ほかの share、設定が `rw`、保管が `ro`、2 つのどちらかが無い、のどれかなら、それを全部並べた 1 つの action(`colima stop` の後、保管の directory を作って `chmod 700` し、2 つの mount で起動し直す。`colima start --mount` は VM の mount を指定どおりに置き換えるので、どれもこの手順で直る)。share の行で形が読めないものがあれば「未確認」 |
 | VM の docker の disk の使用率(#748) | 85% 未満なら ok、85% から warn、95% から action(内訳を見る手順と、タグの無い image を消す手順。doctor は何も消さない)。mount の問い合わせに答えが無かったときは、同じ `colima ssh` を待ち直さず「未確認」。df の答えが 1024 byte 単位の見出しと 1 行でなければ「未確認」 |
+| Colima の VM が 53 番を host に転送していないか(#676) | `lsof` で host の TCP の待ち受けを読む。`limactl` が 53 番で待ち受けていれば、VM を名指しして起動し直す action(上の「Colima の動き」)。VM が 1 つも無ければ `lsof` を実行せずに item。VM の directory を一覧できない、`lsof` の答えが取れないときは「未確認」 |
 | Colima が login の常駐に登録されているか | どちらでも中立の item(常時起動にするかは選べる) |
 | 保管の directory | 無ければ action(`mkdir` と `chmod 700`)、0700 でなければ action(`chmod 700`)。一覧できなければ「未確認」。file が無ければ item、あれば数・大きさ・最後に書いた時刻の item(`du` が失敗したら大きさは「未確認」)。数えるのは `*.jsonl.zst`(回した `*.jsonl-*.zst` も)と、#527 より前の `*.jsonl`・`*.jsonl.gz` で、前の 2 つはその数を分けて出す(期間では消えないため)。zstd の file は先頭の 4 byte だけを読み(ほかは読まない)、zstd の frame の magic で始まらない file を、名前を並べた action にする(container を止め、`unreadable/` に移し、起動する手順。#529)。4 byte に満たない file は判定しない。読めない file は「未確認」 |
 
 - daemon に届かないときの手順に 2 つの mount と `--ssh-config=false` を付けているのは、VM が無い状態で裸の
   `colima start` を実行すると、既定の動作(`$HOME` の mount と `~/.ssh/config` の書き換え)で新しい VM が作られるため。
-  VM が既にあるときは、mount を指定どおりに置き換える(保存された設定と同じなら、その繰り返し)。
+  VM が既にあるときは、mount を指定どおりに置き換える(保存された設定と同じなら、その繰り返し)。VM が無いときに初回の手順を
+  案内するのは、この手順では VM が既定の大きさになり、disk は後から増やすことしかできないため。VM の有無を読めないときは、
+  VM があるときの手順を出す。
 - `chmod 700` を `colima start` より先にするのは、container が VM と一緒に戻って(restart policy)、すぐに保管に書き
   始めるため。
 - `docker-compose up` を手順に持つ action(container が無い・止まっている、image や環境変数の違い、広い port)は、section の最後に
