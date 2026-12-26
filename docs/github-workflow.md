@@ -32,10 +32,22 @@ main
 3. Issue 番号を含む branch を作る。
 4. 変更する。
 5. validation を実行する。
-6. PR を作る。
+6. PR を draft で作る。
 7. PR に検証結果と残リスクを書く(見出しは下記「PR に書くこと」)。
-8. PR を merge する。agent の制限を緩める PR は、下記のとおり人が merge する。
-9. 必要なら Notion worklog / handoff notes を更新する。
+8. review を受けて直す。`APPROVE` が出たら draft を外す(`gh pr ready`)。CI はここで初めて走る(下記「draft と CI」)。
+9. CI が通ったら merge する。agent の制限を緩める PR は、下記のとおり人が merge する。
+10. 必要なら Notion worklog / handoff notes を更新する。
+
+### draft と CI
+
+CI は draft の PR では走らない(#783)。macOS の runner は account 全体で同時に 5 個までで、この repo は 1 回に 6 個使う。review の
+指摘を直すたびに走らせると、途中の commit の CI が順番を埋めて、ほかの PR を待たせる。
+
+- draft の間は、手元で「最低限の validation」を回す。変えた部分に関係する test だけでもよい。
+- draft を外した後に push すると、その commit でも CI が走る。review をやり直すほど直すときは、先に draft に戻す
+  (`gh pr ready --undo`)。
+- draft を外した後の CI が落ちたら、直した差分の review を取り直す。
+- draft の間の実行は、`validate (draft, not run)` のような別の名前の check になり、必須の check には数えない。
 
 推奨 branch 名(`<種別>/<Issue 番号>-<要約>`。種別は `feat` / `fix` / `docs` / `chore` / `refactor` など):
 
@@ -108,15 +120,16 @@ AI agent に何を許し何を止めるかの設定は、agent 自身も書け�
 3. review の依頼に、`agent の制限: 緩める`(または `締める`・`中立`)の 1 行を理由つきで返すことを入れる。結果のコメントに
    その行を載せる。
 4. PR の本文と review の両方が「締める」か「中立」のときだけ、agent が draft を外し、ほかの PR と同じ条件で merge してよい。
-5. どちらかが「緩める」のとき、行が無いとき、見分けられないときは、draft のままにする。何が新しくできるようになるかを
-   1〜2 文で伝え、人に merge を頼む。
+5. どちらかが「緩める」のとき、行が無いとき、見分けられないときは、`APPROVE` の後に label `merge-hold` を付けてから、CI を
+   走らせるために draft を外す。CI が通ったら、何が新しくできるようになるかを 1〜2 文で伝え、人に merge を頼む。agent は、
+   label を付けられなければ draft を外さず、付けた label を自分で外さない。
 6. 差分が変わったら、PR の本文と review の両方の判定を取り直す。draft を外した後なら、draft に戻してから取り直す
    (`gh pr ready --undo`)。途中から対象の file に触れたときも同じ。
 
-draft の PR は、draft を外すまで GitHub が merge を受け付けない。agent が使う merge 前の検査(`personal-merge-preflight`)は
-draft かどうかも制限への影響も見ず、ほかの条件がそろえば ok を返す(#739 で確認)。検査の ok を、draft を外してよい根拠にしない。
-この決まりは手順の約束で、強制ではない。同じ account で動く agent は draft を外せる。守られなかった例が出たら、merge 前の検査で
-強制する。
+agent が使う merge 前の検査(`personal-merge-preflight`)は、label `merge-hold` の付いた PR を通さない。draft かどうかと、制限への
+影響は見ない(#739 で確認)。label が無いことや検査の ok を、merge してよい根拠にしない。GitHub が merge を受け付けないのは
+draft の間だけで、label では止まらない。この決まりは手順の約束で、強制ではない。同じ account で動く agent は、label も draft も
+外せる。
 
 ## main 直 commit の例外
 

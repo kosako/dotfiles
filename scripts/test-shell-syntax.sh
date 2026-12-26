@@ -349,9 +349,21 @@ fi
 # The checks this workflow reports are the required checks of
 # .github/repo-baseline.json (#487, #694): a job or bash32 group renamed or
 # dropped leaves a required check that never reports, which every later
-# merge then waits on, and a new one must be required as well.
+# merge then waits on, and a new one must be required as well. A job other
+# than bash32 is named after its key, and in a draft PR, where it is skipped,
+# differently (#783): a skipped check of the required name would count as a
+# pass on GitHub and as a failure in personal-merge-preflight. Any other name
+# is listed as it is written, so the compare fails on it.
 {
-  yq -r '.jobs | to_entries | .[] | select(.key != "bash32") | (.value.name // .key)' "$workflow"
+  # shellcheck disable=SC2016 # the literal job name template, not an expansion
+  yq -r '.jobs | to_entries | .[] | select(.key != "bash32") | .key + " " + (.value.name // .key)' "$workflow" \
+    | while read -r job name; do
+        if [[ "$name" == '${{ github.event.pull_request.draft && '"'$job (draft, not run)' || '$job'"' }}' ]]; then
+          printf '%s\n' "$job"
+        else
+          printf '%s named %s\n' "$job" "$name"
+        fi
+      done
   # shellcheck disable=SC2016 # the literal job name template, not an expansion
   if [[ "$(yq -r '.jobs.bash32.name' "$workflow")" == 'bash32 (${{ matrix.group }})' ]]; then
     yq -r '.jobs.bash32.strategy.matrix.include[].group | "bash32 (" + . + ")"' "$workflow"
@@ -361,6 +373,27 @@ fi
 } | LC_ALL=C sort > "$wiring/checks"
 yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline.json" | LC_ALL=C sort > "$wiring/required"
 same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
+
+# No job runs in a draft PR, and marking it ready starts them all (#783): a
+# job without the `if` takes a runner on every push to a draft, and without
+# ready_for_review the checks never run on the commit that was reviewed. The
+# default types, which naming any type replaces, must be listed with it.
+# shellcheck disable=SC2016 # the literal condition, not an expansion
+draft_jobs="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
+  | { grep -vxE '[a-z0-9-]+ \$\{\{ !github\.event\.pull_request\.draft \}\}' || true; } | sed 's/ .*//' | tr '\n' ' ')"
+if [[ -z "$draft_jobs" ]]; then
+  ok "CI wiring: no job runs in a draft PR"
+else
+  fail "CI wiring: jobs without exactly 'if: \${{ !github.event.pull_request.draft }}': ${draft_jobs% }"
+  wiring_failed=1
+fi
+pr_types="$(yq -r '.on.pull_request.types // [] | sort | join(" ")' "$workflow")"
+if [[ "$pr_types" == "opened ready_for_review reopened synchronize" ]]; then
+  ok "CI wiring: marking a draft PR ready starts the jobs, like opening, reopening and pushing"
+else
+  fail "CI wiring: the pull_request types are '$pr_types', want opened, ready_for_review, reopened and synchronize"
+  wiring_failed=1
+fi
 
 # A bash32 step gated on one group (`if: matrix.group == '<group>'`) runs in
 # no group once that group is renamed, and the compares above only tell the

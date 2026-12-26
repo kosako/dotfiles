@@ -1,7 +1,13 @@
 name: validate
 
+# A draft PR runs nothing (#783): the macOS jobs wait for the few runners the
+# account shares, and a review round would only throw the result away. Every
+# job runs once the PR is marked ready (ready_for_review), and on each push
+# after that. A push to main and a PR that never was a draft are as before
+# (no pull_request in the event, or draft is false).
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches:
       - main
@@ -41,7 +47,14 @@ env:
   CODEX_SHA256_DARWIN_ARM64: b293a0fcdd871900a44c0a4f40a1aa401b31e02854f790ebdb8bd5d1177fd1fe
 
 jobs:
+  # Every job has this `if`. A skipped job still leaves a check, on the very
+  # commit that is merged later, and GitHub takes a skipped check for a pass
+  # while personal-merge-preflight wants every check of a required name to be
+  # a success: so in a draft PR the name is another one. The bash32 job needs
+  # none: skipped, it has no group, so it reports no `bash32 (<group>)`.
   validate:
+    name: ${{ github.event.pull_request.draft && 'validate (draft, not run)' || 'validate' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # One suite at a time, runs took 24-44 minutes (test-doctor 25 of them);
     # the tests step now runs them side by side (#694). The limit stops a
@@ -136,6 +149,7 @@ jobs:
   # there with /bin/sh, tr and jq (#382).
   bash32:
     name: bash32 (${{ matrix.group }})
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     # test-doctor alone takes about 66 minutes here (each case is a full
     # doctor run, and process start-up is slow on the macOS runner), so the
@@ -281,6 +295,8 @@ jobs:
           exec ./scripts/ci-run-suites.sh --jobs "$PARALLEL" $SUITES
 
   render:
+    name: ${{ github.event.pull_request.draft && 'render (draft, not run)' || 'render' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # Recent runs took under a minute; the limit leaves room for slow
     # downloads but stops a hung test long before the 360-minute default.
