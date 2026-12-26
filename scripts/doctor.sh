@@ -175,7 +175,7 @@ if command -v chezmoi >/dev/null 2>&1; then
 else
   warn "chezmoi not found"
 fi
-ok "source directory: $(display_safe "$DOTFILES_ROOT")"
+item "this doctor runs from $(display_safe "$DOTFILES_ROOT") (what an apply writes from: managed drift, below)"
 
 # The commit gates' agent-tools deploy is read here, before any section can
 # name a chezmoi apply (the git hook gates section below reports it). Two
@@ -209,7 +209,7 @@ for hook_gates_script in "${hook_gates_scripts[@]}"; do
     || hook_gates_unrunnable+=" $hook_gates_script"
 done
 # When a chezmoi apply would arm (or may arm) the gates on scripts this user
-# cannot run, the fix comes first among the next actions: report_actions
+# cannot run, the fix comes before them among the next actions: report_actions
 # lists them in the order they are registered, and the sections below name a
 # whole chezmoi apply for other reasons (the signing file, the gh credential
 # helper, the hooksPath). An apply before the fix arms gates that block
@@ -711,10 +711,10 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     elif [[ "$hook_gates_setting" == unset ]]; then
       if [[ "$hook_gates_fix_first" -eq 1 ]]; then
         # --actions-only drops the warns that say this apply would arm
-        # scripts this user cannot run; the fix is the first next action
-        # (registered before the Git section), and the step says so.
+        # scripts this user cannot run; the fix is a next action before this
+        # one (registered before the Git section), and the step says so.
         action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
-          "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed first; docs/git-hook-gates.md)"
+          "\$ chezmoi apply   # only after the agent-tools deploy is fixed (the git hook gates deploy action, listed before every apply; docs/git-hook-gates.md)"
       else
         action "global core.hooksPath is not set (chezmoi apply arms it via the ~/.gitconfig include once the agent-tools deploy is complete)" \
           "\$ chezmoi apply   # after agent-tools has deployed the dispatcher + gates (docs/git-hook-gates.md)"
@@ -734,7 +734,7 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     fi
     # A script apply does not arm on: the next apply removes the wiring that
     # is there, or leaves the gates off, whatever it was run for. So the
-    # deploy comes first in the next actions, before every apply (#763).
+    # deploy comes before every apply in the next actions (#763).
     hook_gates_redeploy="deploy them again as this user (agent-tools' scripts/setup.sh --apply), or fix their owner and mode; not deployed, or without the owner-execute bit:$hook_gates_unarmable"
     # With only those fixed, an apply would arm the gates on the others.
     hook_gates_unrunnable_only=""
@@ -2011,10 +2011,38 @@ fi
 # relapses) with no signal. Report-only: chezmoi status is read-only and a
 # pending-intake drift is expected operation (docs/claude-settings.md), so
 # drift is a warn, never an exit-code change.
+# report_apply_source — the directory a chezmoi apply writes from and what is
+# checked out there (#764; the states are apply_source_state's): from another
+# branch than main, an apply writes work that is not merged, so the way back
+# is ahead of every apply in the next actions. Uncommitted changes are not
+# counted: to count them git can start other programs (a filter, an
+# fsmonitor), and what they change in this home is in the drift. Non-zero
+# when the state lock left it unread.
+report_apply_source() {
+  local dir dir_shown state commit branch
+  if ! chezmoi_ask source-path; then
+    [[ "$chezmoi_rc" != locked ]] || return 1
+    warn "apply source not checked: chezmoi source-path failed"
+    return 0
+  fi
+  dir="$chezmoi_out"
+  dir_shown="$(display_safe "$dir")"
+  read -r state commit branch <<< "$(apply_source_state "$dir")"
+  case "$state" in
+    main) ok "chezmoi apply writes from $dir_shown (main at $commit)" ;;
+    branch | detached)
+      action_first "chezmoi apply writes from $dir_shown ($(display_safe "${branch:-no branch}") at $commit), not from main — an apply writes what is checked out there, merged or not" \
+        "\$ env -i PATH=\"\$PATH\" HOME=\"\$HOME\" git -C $(shell_quote_safe "$dir") status   # go back to main before any chezmoi apply, unless you mean to try what is there"
+      ;;
+    absent) item "chezmoi has no source directory for this home yet: $dir_shown is not there" ;;
+    *) warn "apply source not checked: what is checked out${dir:+ in $dir_shown} could not be read (not a directory this user can read, not the work tree of a git repository, no commit there, or a git that fails or does not know --no-lazy-fetch)" ;;
+  esac
+}
+
 section "managed drift (report-only)"
 if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found; skipping drift check"
-elif ! chezmoi_ask status; then
+elif ! report_apply_source || ! chezmoi_ask status; then
   # Without a chezmoi config file this home is simply not initialized (test
   # fixtures, pre-bootstrap). With one, the failure is a config / template
   # error (a profile typo, a broken template) that also breaks apply, so it
@@ -2050,8 +2078,8 @@ else
     drift_lines=$((drift_lines + 1))
     # With the agent-tools deploy incomplete, an apply removes the wiring of
     # the commit gates ("D" in the second column). "Apply that target" would
-    # be the wrong advice, 24 times: the deploy is the first next action, and
-    # these are one line that points to it (#763).
+    # be the wrong advice, 24 times: the deploy is a next action before
+    # every apply, and these are one line that points to it (#763).
     if [[ "$hook_gates_deploy_listed" -eq 1 && "$line" == ?"D .config/git-hook-gates/"* ]]; then
       drift_gates=$((drift_gates + 1))
       continue
@@ -2073,7 +2101,7 @@ else
       "\$ $drift_diff   # then chezmoi apply that target (a directory, or one whose parent is missing: README.md), or absorb the live key into the template (docs/claude-settings.md)"
   done <<< "$chezmoi_out"
   if [[ "$drift_gates" -gt 0 ]]; then
-    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (first of the next actions)"
+    warn_listed "drift: $drift_gates files of the git hook gates, which the next chezmoi apply removes because the agent-tools deploy is incomplete; do not apply them, fix the deploy (its action is ahead of every apply in the next actions)"
   fi
   if [[ "$drift_lines" -eq 0 ]]; then
     ok "no drift: managed files match the source state"

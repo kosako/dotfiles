@@ -238,6 +238,129 @@ check_state "nor is one number" none version_seen 1
 check_state "nor is a message" none version_seen "no version is set for shim: corepack"
 check_state "also one that starts with a version" none version_seen "0.34.0 is not installed"
 
+section "unit: what an apply writes from (#764)"
+as_home="$step_dir/as-home"
+as_src="$step_dir/as src"
+mkdir -p "$as_home" "$as_src/below"
+# as_git — git in the repository, without the host's config and hooks.
+as_git() { env -i PATH="$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 git -C "$as_src" -c user.name=t -c user.email=t@example.invalid "$@"; }
+# as_says [VAR=value...] DIR — the state of DIR, with these variables.
+as_says() (
+  export HOME="$as_home"
+  while [[ $# -gt 1 ]]; do
+    export "${1?}"
+    shift
+  done
+  apply_source_state "$1"
+)
+as_git init -q --template= -b main
+check_state "a branch without a commit" unread as_says "$as_src"
+#   git reads the short name HEAD as a tag where the branch has no commit.
+as_git switch -q -c other
+as_git commit -q --allow-empty -m init
+as_git update-ref refs/tags/HEAD HEAD # git tag refuses the name
+as_git symbolic-ref HEAD refs/heads/main
+check_state "a tag HEAD is not the commit of a main without one" "unread refs/heads/main" \
+  eval 'echo "$(as_says "$as_src") $(as_git symbolic-ref HEAD)"'
+as_git update-ref -d refs/tags/HEAD
+as_git update-ref refs/heads/main refs/heads/other
+as_full="$(as_git rev-parse HEAD)"
+as_commit="${as_full:0:7}"
+as_git config core.abbrev no # git shows the whole id then
+check_state "main" "main $as_commit" as_says "$as_src"
+check_state "main, from a directory below the top" "main $as_commit" as_says "$as_src/below"
+as_git tag main
+check_state "main beside a tag of its name" "main $as_commit" as_says "$as_src"
+as_git tag -d main > /dev/null
+check_state "an exported GIT_DIR names no other repository" "main $as_commit" as_says GIT_DIR="$as_home/none" GIT_WORK_TREE="$as_home" "$as_src"
+as_git switch -q -c main-2
+check_state "another branch, although its name starts with main" "branch $as_commit main-2" as_says "$as_src"
+as_git switch -q -c team/main
+check_state "another branch, although its name ends with main" "branch $as_commit team/main" as_says "$as_src"
+as_git switch -q --detach
+check_state "no branch" "detached $as_commit" as_says "$as_src"
+as_git switch -q main
+#   Changes that are not committed do not count, and nothing git starts to
+#   compare a file runs. The last case is the control: git status starts both.
+printf 'f filter=ran\n' > "$as_src/.gitattributes"
+printf 'one\n' > "$as_src/f"
+as_git add .gitattributes f
+as_git commit -q -m f
+as_full="$(as_git rev-parse HEAD)"
+as_commit="${as_full:0:7}"
+as_ran="$step_dir/ran"
+printf '#!/bin/sh\ntouch %s\n' "$(shell_quote_safe "$as_ran-fsmonitor")" > "$step_dir/fsmonitor"
+chmod +x "$step_dir/fsmonitor"
+as_git config filter.ran.clean "touch $(shell_quote_safe "$as_ran-filter"); cat"
+as_git config core.fsmonitor "$step_dir/fsmonitor"
+printf 'two\n' > "$as_src/f" # of the same size: git tells another one without a look inside
+# as_started — which of the two ran since the last call.
+as_started() {
+  local name
+  for name in filter fsmonitor; do [[ ! -e "$as_ran-$name" ]] || printf '%s ' "$name"; done
+  rm -f "$as_ran-filter" "$as_ran-fsmonitor"
+}
+check_state "a changed file" "main $as_commit, started: " eval 'echo "$(as_says "$as_src"), started: $(as_started)"'
+as_git status --short > /dev/null 2>&1
+check_state "which git status compares, and starts both for" "filter fsmonitor " as_started
+as_git config --unset core.fsmonitor
+#   Where a ref main can be read, and yet it is not told what an apply writes.
+check_state "a git directory is no work tree" unread as_says "$as_src/.git"
+check_state "a directory that is no repository" unread as_says "$as_home"
+check_state "a file" unread as_says "$as_src/.git/HEAD"
+#   Inside this repository, one that git cannot read and passes over: .git
+#   without a HEAD, and a link to nothing. The one around it is on main.
+mkdir -p "$as_src/broken/.git" "$as_src/broken/sub/deeper" "$as_src/dangling"
+ln -s none "$as_src/dangling/.git"
+check_state "a repository git cannot read, in one that is on main" unread as_says "$as_src/broken"
+check_state "a directory in it" unread as_says "$as_src/broken/sub/deeper"
+check_state "a .git that is a link to nothing" unread as_says "$as_src/dangling"
+ln -s "$as_src/broken/sub" "$step_dir/as-link"
+check_state "a link that leads into it" unread as_says "$step_dir/as-link"
+check_state "no answer to where it is, although the current directory is a repository" unread eval 'cd "$as_src" && as_says ""'
+check_state "one that is not there" absent as_says "$as_home/none"
+if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
+  chmod 311 "$as_src"
+  check_state "a directory whose names cannot be read" unread as_says "$as_src"
+  chmod 600 "$as_src"
+  check_state "one behind a directory that cannot be searched is not one that is not there" unread as_says "$as_src/below"
+  chmod 755 "$as_src"
+fi
+#   A commit whose object is gone. git would fetch it from the remote of a
+#   partial clone, and starts what this one names for that: nothing may run.
+as_object="$as_src/.git/objects/${as_full:0:2}/${as_full:2}"
+mv "$as_object" "$step_dir/object"
+check_state "a commit that is gone" unread as_says "$as_src"
+printf '%s\n' "$as_full" > "$as_src/.git/HEAD"
+check_state "a commit that is gone, on no branch" unread as_says "$as_src"
+printf 'ref: refs/heads/main\n' > "$as_src/.git/HEAD"
+as_git config core.repositoryFormatVersion 1
+as_git config extensions.partialClone origin
+as_git config remote.origin.promisor true
+as_git config remote.origin.url "$as_home"
+as_git config remote.origin.uploadPack "touch $(shell_quote_safe "$step_dir/fetched"); false"
+check_state "nor one that a partial clone could fetch" "unread, nothing ran" \
+  eval 'echo "$(as_says "$as_src"), $([[ -e "$step_dir/fetched" ]] && echo fetched || echo nothing ran)"'
+mv "$step_dir/object" "$as_object"
+#   A git that fails one question, after it printed an answer. ASK names the
+#   question; an old git fails the option that keeps it from fetching.
+mkdir "$step_dir/as-bin"
+as_real="$(shell_quote_safe "$(command -v git)")"
+# as_fails WORD RC — git, but a call with WORD among its arguments ends with
+# RC after its answer.
+as_fails() {
+  printf '#!/bin/sh\ncase " $* " in *" %s "*) %s "$@"; exit %s ;; esac\nexec %s "$@"\n' "$1" "$as_real" "$2" "$as_real" > "$step_dir/as-bin/git"
+  chmod +x "$step_dir/as-bin/git"
+}
+as_fails no-such-word 1
+check_state "the git of the next cases answers as git does" "main $as_commit" as_says PATH="$step_dir/as-bin:$PATH" "$as_src"
+for as_ask in --is-inside-work-tree --show-cdup symbolic-ref show-ref --short=7 --no-lazy-fetch; do
+  as_fails "$as_ask" 129
+  check_state "a git that answers and then fails ($as_ask)" unread as_says PATH="$step_dir/as-bin:$PATH" "$as_src"
+done
+printf '#!/bin/sh\ncase "$*" in *--show-cdup) ;; *) echo true ;; esac\n' > "$step_dir/as-bin/git"
+check_state "what is on PATH as git is not git" unread as_says PATH="$step_dir/as-bin:$PATH" "$as_src"
+
 section "unit: git's configuration, as git reads it (#767)"
 git_home="$step_dir/git"
 # git_says [VAR=value...] FUNCTION [ARG...] — its answer in $git_home, with
