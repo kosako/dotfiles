@@ -939,12 +939,13 @@ for context in personal work client sandbox agent; do
         warn "identity file exists, but whether it is complete is not checked: $identity_file (git cannot read $identity_unread from it)"
       elif [[ -z "$identity_missing" ]]; then
         ok "identity file exists: $identity_file"
+      elif [[ "$identity_reset_present" -eq 2 && "$context" != "personal" ]]; then
+        # An explicitly empty key too: with a directory there git fails first.
+        action "identity file is partial: $identity_file has no $identity_missing, and whether the identity reset is in effect is not checked (see above), so what commits under $project_root get is not known${identity_unset:+ (the unset $identity_unset may come from the personal identity)}" \
+          "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md) and fix the identity reset (see above)"
       elif [[ "$identity_reset_present" -eq 1 || "$context" == "personal" || -z "$identity_unset" ]]; then
         action "identity file is partial: $identity_file has no $identity_missing — commits under $project_root get an empty ident (a missing name is refused; a missing email is accepted as <> and shows as no-identity in the prompt)" \
           "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md); until then a missing email is refused at commit time only where the git hook gates' git-identity gate is armed (#239)"
-      elif [[ "$identity_reset_present" -eq 2 ]]; then
-        action "identity file is partial: $identity_file has no $identity_missing, and whether the identity reset is in effect is not checked (see above) — commits under $project_root get an empty ident with it, and may take the unset $identity_unset from the personal identity without it" \
-          "set $identity_missing in $identity_file (local-only, never managed; docs/git-identity.md) and fix the identity reset (see above)"
       else
         # Inheritance and the commit outcome are separate facts: an unset
         # key inherits, but an explicitly empty NAME still refuses the commit

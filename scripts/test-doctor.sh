@@ -6339,6 +6339,7 @@ id_plant() {
     # Explicit EMPTY values (keys present, no value) — distinct from unset
     # keys once the identity reset is missing (#241 review F5).
     empty-values) printf '[user]\n\tname =\n\temail =\n' > "$f" ;;
+    email-empty) printf '[user]\n\tname = %s\n\temail =\n' "$id_canary_name" > "$f" ;;
     name-empty-email-unset) printf '[user]\n\tname =\n' > "$f" ;;
     # Keys with no `=` at all: git's boolean shorthand. `git config --get`
     # (untyped) prints an empty string with exit 0 for them, exactly like an
@@ -6476,17 +6477,19 @@ id_plant agent name-empty-email-unset; id_plant personal name-only
 id_run "reset not a regular file"
 id_expect work missing "[warn] identity reset is not a regular file: $id_reset — whether the fail-closed boundary of #202 is in place is not checked" "reset is a device -> not checked"
 id_expect work missing "[warn] project root exists but identity file missing: @F@, $id_reset_unknown — without it, a repo under @R@ whose remote matches the personal patterns takes the personal identity instead of being refused" "reset is a device -> neither refused nor inherited"
-id_expect client empty "[warn] identity file is partial: @F@ has no user.name user.email, $id_reset_unknown — commits under @R@ get an empty ident with it, and may take the unset user.name user.email from the personal identity without it" "reset is a device -> both keys, neither outcome"
-id_expect agent name-empty-email-unset "[warn] identity file is partial: @F@ has no user.name user.email, $id_reset_unknown — commits under @R@ get an empty ident with it, and may take the unset user.email from the personal identity without it" "reset is a device -> only the unset key may be inherited"
+id_expect client empty "[warn] identity file is partial: @F@ has no user.name user.email, $id_reset_unknown, so what commits under @R@ get is not known (the unset user.name user.email may come from the personal identity)" "reset is a device -> both keys, neither outcome"
+id_expect agent name-empty-email-unset "[warn] identity file is partial: @F@ has no user.name user.email, $id_reset_unknown, so what commits under @R@ get is not known (the unset user.email may come from the personal identity)" "reset is a device -> only the unset key may be inherited"
 id_expect sandbox complete "[ok] identity file exists: @F@" "reset is a device -> a complete file is still ok"
 id_expect personal name-only "[warn] identity file is partial: @F@ has no user.email $id_partial_tail" "reset is a device -> personal keeps its wording"
 rm -f "$id_reset"
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   chmod 000 "${id_reset%/*}"
+  id_plant client email-empty
   id_run "reset cannot be told to be there"
   chmod 755 "${id_reset%/*}"
   id_expect work missing "[warn] whether the identity reset file $id_reset exists cannot be told, so neither can whether the fail-closed boundary of #202 is in place" "reset not told -> not known"
   id_expect work missing "[warn] project root exists but identity file missing: @F@, $id_reset_unknown — without it, a repo under @R@ whose remote matches the personal patterns takes the personal identity instead of being refused" "reset not told -> neither refused nor inherited"
+  id_expect client email-empty "[warn] identity file is partial: @F@ has no user.email, $id_reset_unknown, so what commits under @R@ get is not known" "reset not told -> an explicitly empty email is not said to be accepted"
 fi
 # The steps on a fixture whose path contains a space: %q must make both the
 # expectation and the output agree.
@@ -7044,7 +7047,7 @@ hg_setup 1 "${hg_all[@]}"
 hg_expect "wired + complete deploy -> all ok" -- \
   "$hg_all_ok" \
   "[ok] global core.hooksPath -> managed shim directory" \
-  "$hg_complete" ! "deploy INCOMPLETE" "deploy incomplete (" "shim missing" "shim overwritten" "shim not readable"
+  "$hg_complete" ! "deploy INCOMPLETE" "deploy incomplete (" "shim missing" "shim overwritten" "shim that cannot be read"
 # HG-1b) the same with one pass-through shim (pre-push) gone -> that shim is
 #        named, and the all-present line is not claimed.
 hg_setup 1 "${hg_all[@]}"
@@ -7076,7 +7079,7 @@ hg_expect "wired + shims replaced by another tool's hooks -> one action naming t
   "        then put that tool's hook in each repo's own .git/hooks/<stage>, which the shim chains to, and never --force it into the shared directory (docs/git-hook-gates.md; the per-tool steps there are unverified)" \
   "[ok] global core.hooksPath -> managed shim directory" \
   "$hg_complete" \
-  ! "shims present, executable and managed" "shim missing" "shim not readable" "$hg_body_canary" "BLOCKED"
+  ! "shims present, executable and managed" "shim missing" "shim that cannot be read" "$hg_body_canary" "BLOCKED"
 # HG-1c2) a shim that keeps its exec line but exits before it is not the
 #         managed one either (#646): the gates no longer run, so it is named
 #         like a replaced one and the all-ok line is not claimed.
@@ -7085,7 +7088,7 @@ printf '#!/bin/sh\nexit 0\nexec "$HOME/.claude/agent-tools/scripts/personal-git-
 hg_expect "wired + a shim that exits before its exec line -> named as edited" -- \
   "~shim overwritten or edited (not just #!/bin/sh, comments and the one dispatcher exec line; body not shown): pre-commit in $hg_shims — " \
   "$hg_complete" \
-  ! "shims present, executable and managed" "shim missing" "shim not readable"
+  ! "shims present, executable and managed" "shim missing" "shim that cannot be read"
 # HG-1d) a shim doctor cannot read is reported as unknown, never as
 #        overwritten (its body may well be the managed one). Not as root:
 #        root reads it anyway.
