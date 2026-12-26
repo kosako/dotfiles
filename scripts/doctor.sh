@@ -3234,17 +3234,17 @@ section "Bridge One hook (report-only)"
 # work (#512) has no claude-settings module: its ~/.claude/settings.json is
 # unmanaged and the registration is made there by hand, outside dotfiles. So
 # on work the flag is the declared intent, and the section reads that file
-# for the one fact it can check: how many PermissionRequest commands name the
-# launcher (its absolute path, bare or single-quoted as the managed render and
-# Bridge One's deploy print it), and how many of those start with exec (#740):
-# without it /bin/sh stays as the hook's parent, and the hook, which ends itself
-# when its parent is gone, waits up to 590 seconds after a Claude Code that
-# crashed. The two counts are all it takes from the file; nothing else is
-# shown, and the async hooks are not looked for there. A file that is not a
-# readable regular file or not exactly one strict JSON object (read by jq), or
-# whose absence cannot be confirmed (absence_confirmed), is "not checked",
-# never "not registered". That decisions come only from inside the Mac is
-# Bridge One's session-host's limit; doctor neither checks nor enforces it.
+# for the one fact it can check: how many PermissionRequest hooks name the
+# launcher, and, for a single one, whether it has the form Bridge One's deploy
+# prints (permission_hooks_naming in lib-policy.sh). Without the exec of #740
+# /bin/sh stays as the hook's parent, and the hook, which ends itself when its
+# parent is gone, waits up to 590 seconds after a Claude Code that crashed.
+# Nothing else of the file is shown, and the async hooks are not looked for
+# there. A file that is not a readable regular file or not exactly one strict
+# JSON object, or whose absence cannot be confirmed (absence_confirmed), is
+# "not checked", never "not registered". That decisions come only from inside
+# the Mac is Bridge One's session-host's limit; doctor neither checks nor
+# enforces it.
 # Elsewhere a missing claude-settings stays dangling.
 bridge_launcher="$HOME/.local/share/bridge-one/hook/current/bin/permission-request"
 bridge_bodies=("${bridge_launcher#"$HOME/.local/share/"}" bridge-one/hook/current/bin/touch bridge-one/hook/current/bin/tool-end)
@@ -3268,9 +3268,6 @@ if [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
     fi
   elif [[ "$environment_kind" == work ]]; then
     bridge_settings="$HOME/.claude/settings.json"
-    # The single-quoted form, as .chezmoitemplates/shell-word renders a path
-    # with a quote in it (sed: bash 3.2 keeps the quotes of a ${//} replacement).
-    bridge_quoted="'$(printf '%s' "$bridge_launcher" | sed "s/'/'\\\\''/g")'"
     bridge_count=""
     if [[ ! -e "$bridge_settings" && ! -L "$bridge_settings" ]]; then
       # Both tests are false under a directory that cannot be entered too,
@@ -3278,28 +3275,10 @@ if [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
       # "no registration"; anything else stays "not checked" (Codex review,
       # PR #513).
       if absence_confirmed "$bridge_settings"; then
-        bridge_count="0 0"
+        bridge_count="0 none"
       fi
     elif [[ -f "$bridge_settings" && -r "$bridge_settings" ]]; then
-      # One strict JSON object (strict_json_def in lib-policy.sh), or "not
-      # checked": a lenient reader would turn a file Claude Code cannot load
-      # into "no registration" or "registered" (Codex review, PR #513). A
-      # failing or missing jq is "not checked" too. jq's error names part of
-      # the file, so stderr is dropped (2>/dev/null before the <, so a
-      # failing open is silent too).
-      bridge_count="$(jq -R -s -r --arg l "$bridge_launcher" --arg q "$bridge_quoted" "$strict_json_def"'
-        strict_json
-        | if type == "object" then
-            [.hooks | select(type == "object") | .PermissionRequest
-              | select(type == "array") | .[] | select(type == "object") | .hooks
-              | select(type == "array") | .[] | select(type == "object") | .command
-              | select(type == "string") | select(contains($l) or contains($q))]
-            | "\(length) \(map(select(test("\\A\\s*exec\\s"))) | length)"
-          else
-            error("not one JSON object")
-          end
-      ' 2>/dev/null < "$bridge_settings")" || bridge_count=""
-      [[ "$bridge_count" =~ ^[0-9]+\ [0-9]+$ ]] || bridge_count=""
+      bridge_count="$(permission_hooks_naming "$bridge_settings" "$bridge_launcher")" || bridge_count=""
     fi
     case "$bridge_count" in
       "")
@@ -3308,11 +3287,14 @@ if [[ "$(capability_value "$profile" enableBridgeOneHook)" == "true" ]]; then
       "0 "*)
         warn "enableBridgeOneHook=true (work) but the unmanaged ~/.claude/settings.json has no PermissionRequest command naming Bridge One's launcher ($bridge_launcher) — register it there by hand with the string Bridge One's tools/hook-deploy/deploy.mjs prints; prompts stay in the terminal until then"
         ;;
-      "1 1")
+      "1 exec")
         ok "enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json registers Bridge One's launcher on PermissionRequest (made by hand: claude-settings is not part of work)"
         ;;
-      "1 0")
+      "1 shell")
         warn "enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json registers Bridge One's launcher on PermissionRequest in a command that does not start with exec, so the hook may wait up to 590 seconds after a Claude Code that crashed — rewrite that command there by hand as Bridge One's tools/hook-deploy/deploy.mjs prints it"
+        ;;
+      "1 "*)
+        warn "enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json names Bridge One's launcher on PermissionRequest in a form doctor does not judge, so whether the hook runs is not checked — rewrite that entry there by hand as Bridge One's tools/hook-deploy/deploy.mjs prints it"
         ;;
       *)
         warn "enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json names Bridge One's launcher in ${bridge_count% *} PermissionRequest commands — keep exactly one"
@@ -3335,8 +3317,7 @@ fi
 section "Instruction update notice (report-only)"
 # enableInstructionUpdateNoticeHook (#547, agent-tools#688) registers, in the
 # managed ~/.claude/settings.json, agent-tools' personal-instruction-update-
-# notice on SessionStart (no matcher, after the herdr and record entries) and
-# UserPromptSubmit, timeout 10. SessionStart records the section hashes of the
+# notice on SessionStart and UserPromptSubmit, timeout 10. SessionStart records the section hashes of the
 # deployed ~/.claude/agent-tools/CLAUDE.md for the session; UserPromptSubmit
 # names the changed sections once the file changed after the session read it.
 # Exit 0 always, Claude only (Codex reads AGENTS.md per request). Report

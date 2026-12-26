@@ -4331,7 +4331,8 @@ fi
 #           says dangling or "managed". No file, or none naming the launcher
 #           -> the not-registered warn; one bare -> ok; one single-quoted in
 #           a home with a quote -> ok; one without exec -> the rewrite warn
-#           (#740); two -> the keep-one warn; invalid JSON
+#           (#740); one in another form -> the not-judged warn (the forms are
+#           in test-doctor-states.sh); two -> the keep-one warn; invalid JSON
 #           (a missing comma and two documents too, which yq -p json takes,
 #           and NaN or a leading zero, which jq's parser takes), an empty
 #           file, a failing jq, a directory in its place or an
@@ -4342,6 +4343,7 @@ copy_repo_fixture "$brw_root"
 flip_profile_capability "$brw_root" work enableBridgeOneHook true
 brw_reg_one="[ok] enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json registers Bridge One's launcher on PermissionRequest (made by hand: claude-settings is not part of work)"
 brw_reg_no_exec="[warn] enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json registers Bridge One's launcher on PermissionRequest in a command that does not start with exec, so the hook may wait up to 590 seconds after a Claude Code that crashed — rewrite that command there by hand as Bridge One's tools/hook-deploy/deploy.mjs prints it"
+brw_reg_other="[warn] enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json names Bridge One's launcher on PermissionRequest in a form doctor does not judge, so whether the hook runs is not checked — rewrite that entry there by hand as Bridge One's tools/hook-deploy/deploy.mjs prints it"
 brw_reg_two="[warn] enableBridgeOneHook=true (work); the unmanaged ~/.claude/settings.json names Bridge One's launcher in 2 PermissionRequest commands — keep exactly one"
 brw_reg_unread="[warn] enableBridgeOneHook=true (work); ~/.claude/settings.json could not be read as one strict JSON object (unreadable, not a regular file, not strict JSON, under a directory that cannot be entered, or jq unavailable), so whether it registers Bridge One's PermissionRequest hook is not checked"
 brw_scope="[info] - work (#512): decisions may come only from inside this Mac (its terminal dialog and the Bridge One TUI running on it); Bridge One's session-host must refuse decisions from the cloud, and dotfiles neither enforces nor checks that"
@@ -4376,7 +4378,7 @@ brw_case() {
   [[ "$want" == none ]] && want="$reg_none"
   if [[ "$launcher_state" == ok ]]; then want_l="$l_ok"; other_l="$l_warn"; else want_l="$l_warn"; other_l="$l_ok"; fi
   if out="$(HOME="$home" PATH="${path_prefix:+$path_prefix:}$PATH" "$brw_root/scripts/doctor.sh" work 2>&1)"; then
-    for line in "$reg_none" "$brw_reg_one" "$brw_reg_no_exec" "$brw_reg_two" "$brw_reg_unread"; do
+    for line in "$reg_none" "$brw_reg_one" "$brw_reg_no_exec" "$brw_reg_other" "$brw_reg_two" "$brw_reg_unread"; do
       if [[ "$line" != "$want" ]] && grep -Fxq "$line" <<< "$out"; then
         others="$others other-registration-line"
       fi
@@ -4416,8 +4418,8 @@ brw_settings "$brw_home" "/somewhere/else/permission-request 2>/dev/null" "exec 
 brw_case "with the launcher registered once (bare path) and deployed reports ok" "$brw_home" "$brw_reg_one" ok
 brw_settings "$brw_home" "$brw_launcher 2>/dev/null"
 brw_case "with the launcher registered without exec warns to rewrite it" "$brw_home" "$brw_reg_no_exec" ok
-brw_settings "$brw_home" "/bin/sh -c 'exec $brw_launcher'"
-brw_case "with exec inside another command warns to rewrite it" "$brw_home" "$brw_reg_no_exec" ok
+brw_settings "$brw_home" "exec echo '$brw_launcher'"
+brw_case "with a command that only names the launcher says not checked" "$brw_home" "$brw_reg_other" ok
 brw_settings "$brw_home" "$brw_launcher 2>/dev/null" "exec $brw_launcher 2>/dev/null"
 brw_case "with the launcher registered with and without exec warns keep one" "$brw_home" "$brw_reg_two" ok
 brw_settings "$brw_home" "exec $brw_launcher 2>/dev/null" "exec '$brw_launcher' 2>/dev/null"

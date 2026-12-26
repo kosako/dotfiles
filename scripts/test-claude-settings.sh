@@ -1400,8 +1400,9 @@ fi
 #     five events and tool-end on two (async, timeout 10). Each command is the
 #     exact string Bridge One's tools/hook-deploy/deploy.mjs prints: exec, the
 #     launcher path ALWAYS single-quoted, and the redirect. With the record
-#     hook off, and with all the other hook capabilities off, the same holds:
-#     the separator paths of every list, and an event of its own. Bridge One's
+#     hook off, with all the other hook capabilities off, and next to the record
+#     hook or the update notice alone, the same holds: the separator paths of
+#     every list, and an event of its own. Bridge One's
 #     design forbids a second decision-capable PermissionRequest hook, so in
 #     every render at most one PermissionRequest hook lacks "async": true, and
 #     that one is Bridge One's.
@@ -1410,6 +1411,19 @@ bridge_record_off_file="$flip_file"
 render_flip bridge-only enableBridgeOneHook=true enableGitHubIsolatedReader=false enableQualityLoopHooks=false \
   enableHerdrIntegration=false enableToolCallRecordHook=false enableJaReplyGuardHook=false enableInstructionUpdateNoticeHook=false
 bridge_only_file="$flip_file"
+# Next to one other hook each: the separators between two entries of a list.
+bridge_pair_files=()
+for bridge_pair in enableToolCallRecordHook enableInstructionUpdateNoticeHook; do
+  for bridge_value in true false; do
+    bridge_caps=(enableBridgeOneHook="$bridge_value")
+    for bridge_cap in enableGitHubIsolatedReader enableQualityLoopHooks enableHerdrIntegration \
+      enableToolCallRecordHook enableJaReplyGuardHook enableInstructionUpdateNoticeHook; do
+      if [[ "$bridge_cap" == "$bridge_pair" ]]; then bridge_caps+=("$bridge_cap=true"); else bridge_caps+=("$bridge_cap=false"); fi
+    done
+    render_flip "bridge-$bridge_value-$bridge_pair" "${bridge_caps[@]}"
+    bridge_pair_files+=("$flip_file")
+  done
+done
 # json_or_empty FILTER FILE — jq -S FILTER of FILE when FILE is one strict JSON
 # object, else empty (a broken render must fail the compare, not the suite).
 json_or_empty() {
@@ -1437,8 +1451,10 @@ check_bridge_on() {
 check_bridge_on "next to the other hooks" "$bridge_on_file" "$hook_base_file"
 check_bridge_on "with the record hook off" "$bridge_record_off_file" "$record_off_file"
 check_bridge_on "as the only hook capability" "$bridge_only_file" "$both_off_file"
+check_bridge_on "next to the record hook alone" "${bridge_pair_files[0]}" "${bridge_pair_files[1]}"
+check_bridge_on "next to the update notice alone" "${bridge_pair_files[2]}" "${bridge_pair_files[3]}"
 bridge_decision_misses=""
-for bridge_file in "$off_file" "$hook_base_file" "$bridge_on_file" "$bridge_record_off_file" "$bridge_only_file"; do
+for bridge_file in "$off_file" "$hook_base_file" "$bridge_on_file" "$bridge_record_off_file" "$bridge_only_file" "${bridge_pair_files[@]}"; do
   if ! strict_json_object "$bridge_file" \
     || ! jq -e --arg cmd "$expected_bridge_cmd" \
       '[.hooks.PermissionRequest[]?.hooks[] | select(.async != true)] | length <= 1 and all(.command == $cmd)' \

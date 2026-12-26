@@ -382,21 +382,68 @@ check_state "without jq a file that names the body is not judged" no-jq hook_lef
   '{"permissions": {"allow": ["Bash(/x/scripts/personal-a-hook)"]}}' "$hooks_dir/no-jq"
 check_state "nor is one that names none" no-jq hook_left '{"hooks": {}}' "$hooks_dir/no-jq"
 # A body whose file name is a common word (Bridge One's touch, #779).
-hook_word() (
-  printf '%s\n' "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}" > "$hooks_dir/settings.json"
+hook_left_word() (
+  printf '%s\n' "$1" > "$hooks_dir/settings.json"
   hook_registration_state "$hooks_dir/settings.json" one/bin/end-hook one/bin/touch
 )
+hook_word() { hook_left_word "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$1\"}]}]}}"; }
 check_state "a common word in its own place" registered hook_word "exec '/x/one/bin/touch' >/dev/null 2>&1"
 check_state "a common word with an argument" mentioned hook_word "/x/one/bin/touch now"
 check_state "a common word with a doubled slash" mentioned hook_word "/x/one/bin//touch"
 check_state "a common word on the line after its directory" mentioned hook_word 'cd /x/one/bin\n./touch'
 check_state "the same word of another tool is another file" none hook_word "/usr/bin/touch /x/done"
-check_state "also where it comes before the directory" none hook_word "/usr/bin/touch /x/one/bin/log"
+check_state "not judged where the text names the directory too" mentioned hook_word "/usr/bin/touch /x/one/bin/log"
+check_state "a common word looked up in its directory" mentioned hook_word "/usr/bin/env -P '/x/one/bin' touch"
+check_state "the same with the directory written onto the option" mentioned hook_word "env -P/x/one/bin touch"
+check_state "a common word after its directory without a slash" mentioned hook_word "env -C /x/one bin/touch"
+check_state "a common word with its directory in another field" mentioned hook_left_word \
+  '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "env", "args": ["-P", "/x/one/bin", "touch"]}]}]}}'
+check_state "a directory whose name goes on is another one" none hook_word "/x/one-tools/bin/touch"
+check_state "so is one whose name ends the same" none hook_word "/x/my-one/bin/touch"
+check_state "a word that ends the same is another file" none hook_word "/x/one/bin/retouch"
 check_state "but not judged where the text is not plain" unread hook_word 'touch \"$D\"'
 check_state "a longer name after its directory is another file" none hook_word "/x/one/bin/touch-local"
 check_state "the other name counts by itself" mentioned hook_word "end-hook"
+check_state "a name that ends the same is another file" none hook_word "/x/one/bin/my-end-hook"
+check_state "but not where it is written onto an option" mentioned hook_word "env -Send-hook"
+check_state "nor where the text is not plain" mentioned hook_word '$HOME/my-end-hook'
 check_state "a directory" unreadable hook_registration_state "$hooks_dir" scripts/personal-a-hook
 check_state "no file" unreadable hook_registration_state "$hooks_dir/none.json" scripts/personal-a-hook
+
+section "unit: permission hooks that name a launcher (#740)"
+# ask_file TEXT [LAUNCHER] — permission_hooks_naming of a file holding TEXT.
+ask_file() (
+  printf '%s\n' "$1" > "$hooks_dir/settings.json"
+  permission_hooks_naming "$hooks_dir/settings.json" "${2:-/x/bin/ask}" || printf 'failed\n'
+)
+# ask_hook FIELDS [LAUNCHER] — the same for one command hook with FIELDS.
+ask_hook() { ask_file "{\"hooks\": {\"PermissionRequest\": [{\"matcher\": \"*\", \"hooks\": [{\"type\": \"command\", $1}]}]}}" "${2:-}"; }
+ask_two='{"hooks": [{"type": "command", "command": "/x/bin/ask"}]}'
+check_state "as Bridge One prints it" "1 exec" ask_hook "\"command\": \"exec '/x/bin/ask' 2>/dev/null\", \"timeout\": 600"
+check_state "with its errors shown" "1 exec" ask_hook "\"command\": \"exec '/x/bin/ask'\""
+check_state "a bare path that needs no quotes" "1 exec" ask_hook '"command": "exec /x/bin/ask 2>/dev/null"'
+check_state "a home with a blank and a quote" "1 exec" ask_hook "\"command\": \"exec '/x y'\\\\''s/ask' 2>/dev/null\"" "/x y's/ask"
+check_state "async said to be off" "1 exec" ask_hook '"command": "exec /x/bin/ask", "async": false'
+check_state "without exec, as it was printed before" "1 shell" ask_hook "\"command\": \"'/x/bin/ask' 2>/dev/null\""
+check_state "without exec, and bare" "1 shell" ask_hook '"command": "/x/bin/ask"'
+check_state "a bare path with a blank is two words" "1 other" ask_hook '"command": "exec /x y/ask"' "/x y/ask"
+check_state "the path as what another command prints" "1 other" ask_hook "\"command\": \"exec echo '/x/bin/ask'\""
+check_state "exec alone on the line before" "1 other" ask_hook "\"command\": \"exec\\n'/x/bin/ask' 2>/dev/null\""
+check_state "a second line" "1 other" ask_hook "\"command\": \"exec '/x/bin/ask' 2>/dev/null\\ntrue\""
+check_state "in a script for a shell" "1 other" ask_hook "\"command\": \"/bin/sh -c 'exec /x/bin/ask'\""
+check_state "with its answer dropped" "1 other" ask_hook "\"command\": \"exec '/x/bin/ask' >/dev/null 2>&1\""
+check_state "a longer path" "1 other" ask_hook '"command": "exec /x/bin/ask-local"'
+check_state "with args, which run no shell" "1 other" ask_hook '"command": "/x/bin/ask", "args": []'
+check_state "an async hook decides nothing" "1 other" ask_hook '"command": "exec /x/bin/ask", "async": true'
+check_state "a hook of another type" "1 other" ask_file '{"hooks": {"PermissionRequest": [{"hooks": [{"type": "prompt", "command": "exec /x/bin/ask"}]}]}}'
+check_state "two hooks" "2 several" ask_file "{\"hooks\": {\"PermissionRequest\": [$ask_two, $ask_two]}}"
+check_state "another launcher" "0 none" ask_hook '"command": "exec /y/bin/ask"'
+check_state "on another event" "0 none" ask_file "{\"hooks\": {\"Stop\": [$ask_two]}}"
+check_state "no hooks" "0 none" ask_file '{}'
+check_state "hooks of another shape" "0 none" ask_file '{"hooks": {"PermissionRequest": ["/x/bin/ask", {"hooks": {"command": 1}}]}}'
+check_state "text that is no JSON" failed ask_file '{"hooks": '
+check_state "a value that is no object" failed ask_file '[]'
+check_state "null instead of an object" failed ask_file 'null'
 
 section "unit: whether a deployed script can run (#766)"
 # can_run PATH — deployed_executable's answer as a word.

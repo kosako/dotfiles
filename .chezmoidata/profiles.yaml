@@ -228,9 +228,8 @@ profiles:
       enableBridgeOneHook: true
       # #547 (agent-tools#688): register agent-tools'
       # personal-instruction-update-notice in the managed
-      # ~/.claude/settings.json on SessionStart (no matcher, after the herdr
-      # and record entries) and UserPromptSubmit (its only entry), timeout 10
-      # on both. SessionStart records the section hashes of the deployed
+      # ~/.claude/settings.json on SessionStart and UserPromptSubmit, timeout
+      # 10 on both (docs/policy-model.md). SessionStart records the section hashes of the deployed
       # ~/.claude/agent-tools/CLAUDE.md for the session and prints nothing;
       # UserPromptSubmit compares, and only when the file changed after the
       # session read it, names the changed sections so the session re-reads

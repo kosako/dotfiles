@@ -245,9 +245,8 @@
        there: the registration is made by hand. Claude only.
 
        enableInstructionUpdateNoticeHook (#547, agent-tools#688) registers
-       agent-tools' personal-instruction-update-notice on SessionStart (no
-       matcher, after the herdr and record entries) and UserPromptSubmit
-       (its only entry), timeout 10 on both. A session started before a
+       agent-tools' personal-instruction-update-notice on SessionStart and
+       UserPromptSubmit, timeout 10 on both (docs/policy-model.md). A session started before a
        deploy keeps the old operating instruction; the hook records the
        section hashes of the deployed ~/.claude/agent-tools/CLAUDE.md at
        SessionStart and, on the next prompt after that file changed, names
