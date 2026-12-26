@@ -23,10 +23,11 @@ launchd が読んで起動する。**module を personal の profile に列挙�
 ## wrapper の動き
 
 1. 出力を log に追記する形にする(開けないときは launchd の行き先のまま)。
-2. `~/.colima/ci/colima.yaml` が無ければ起動しない。無いまま `colima start --profile ci` を走らせると、Colima の既定(`$HOME` を
-   書き込み可で共有する)で VM ができてしまう。runner の本体か設定が無いときも起動しない。受け持つ repo の無い Mac で、VM だけが
-   動き続けないようにするため(#786)。
-3. 電源を見る。バッテリーで動いていれば、VM を止めて、電源がつながるまで待つ(下の「電源」)。
+2. 電源を見る。バッテリーで動いていれば、VM を止めて、電源がつながるまで待つ(下の「電源」)。次の検査より先に見る。起動に要る file が
+   無い Mac でも、動いている VM をバッテリーで残さないため。
+3. 起動に要る file を見る。`~/.colima/ci/colima.yaml` が無ければ起動しない。無いまま `colima start --profile ci` を走らせると、
+   Colima の既定(`$HOME` を書き込み可で共有する)で VM ができてしまう。runner の本体か設定が無いときも起動しない。受け持つ repo の
+   無い Mac で、VM だけが動き続けないようにするため(#786)。電源を待つ間に file が消えることもあるので、起動の直前に見る。
 4. `colima start --profile ci --save-config=false`。VM が動いていれば「already running」ですぐ戻る(実測)。
 5. VM の守りを読み戻す。doctor の「CI runner VM」の節と同じ 3 つの読み取りと、同じ期待で照合する。
    - `colima ssh --profile ci -- mount`: virtiofs・9p・sshfs の行が 1 つも無く、root の file system の行がある。
@@ -44,7 +45,9 @@ launchd が読んで起動する。**module を personal の profile に列挙�
    command と同じ判定を使い、`ci_vm_case` の表でそろえる。
 7. どれかを確かめられなければ、理由を log に 1 行書いて exit 1 で止まり、`serve` を起こさない。provision の script が失敗しても
    `colima start` は成功で終わり、自動起動では起動の出力を誰も読まないため(2026-11-29 に人が決めた)。
-8. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。バッテリーのある Mac では、
+8. バッテリーのある Mac では、`serve` の直前にもう一度電源を見る。VM の起動中に抜かれていれば、`serve` を起こさずに exit 0 で終わる。
+   launchd が wrapper を起動し直し、2 で VM を止めて待つ。
+9. 全部が通れば `exec personal-ci-runner serve`。launchd が止めるときの TERM は `serve` に直接届く。バッテリーのある Mac では、
    その前に電源の見張りと `caffeinate` を横に起こす。
 
 start と読み取りには期限を付ける(start は 600 秒、読み取りは 60 秒)。bash 3.2 と macOS には timeout が無いので、`/usr/bin/perl` の
@@ -80,14 +83,15 @@ CI の job は、電源につながっている間だけ受け付ける。持ち
 | バッテリーが無い | `serve` だけを動かす。#786 より前と同じ |
 | 電源につながっている | `serve` の横に、電源の見張りと `caffeinate -s -w <serve の pid>` を置く。`-s` は電源につながっている間だけスリープを止め、`-w` は `serve` と一緒に終わる |
 | バッテリーで動いている(起動のとき) | VM を止めて待つ。15 秒ごとに電源を見て、つながったら VM の起動に進む |
-| バッテリーに切り替わった(`serve` の途中) | 10 秒おきに続けて 4 回バッテリーなら(30 秒)、見張りが `serve` に TERM を 1 回送る。`serve` が後片付けをして終わると、launchd が wrapper を起動し直し、上の行の待ちに入る |
+| バッテリーに切り替わった(VM の起動中) | `serve` を起こさずに終わる。launchd が wrapper を起動し直し、上の行の待ちに入る |
+| バッテリーに切り替わった(`serve` の途中) | 10 秒おきに続けて 4 回バッテリーなら(30 秒)、見張りが `serve` に TERM を 1 回送る。`serve` が後片付けをして終わると、launchd が wrapper を起動し直し、同じ待ちに入る |
 
 - 途中の job も止まる。GitHub で失敗になるので、やり直す。終わるまで続ける形は、runner の本体に「新しい job だけを断る」機能が
   要るので入れていない。持ち出すときはふたを閉じることが多く、続けても終わらない見込みのため。
 - 止めるのは、`Battery Power` とはっきり読めたときだけ。読めなければ数え直し、動かし続ける。常時起動の Mac の CI を、読み取りの
   失敗で止めないため。待っている間は逆で、読めなければ待ち続ける。
-- 見張りは `serve` の子で、親が `serve` でなくなったら 1 秒以内に終わる。`serve` は自分が起こした子だけを待つので、後片付けを
-  妨げない。
+- 見張りは `serve` の子で、親が `serve` でなくなったら、`pmset` の答えを待つ途中でも 1 秒以内に終わる。
+  `serve` は自分が起こした子だけを待つので、後片付けを妨げない。
 - UPS で動いているときは `UPS Power` と出る。バッテリーとはみなさない。
 
 ## 2 台目の Mac に入れる
@@ -98,7 +102,8 @@ CI の job は、電源につながっている間だけ受け付ける。持ち
 3. VM `ci` を作る([ci-runner-vm](ci-runner-vm.md))。
 4. 下の「入れる手順」に進む。
 
-設定を書くまでは、apply しても VM も `serve` も起動しない。launchd は 60 秒ごとに wrapper を起こし、log に理由が 1 行ずつ残る。
+設定を書くまでは、apply しても VM も `serve` も起動しない。電源につながっている間は、launchd が 60 秒ごとに wrapper を起こし、log に
+理由が 1 行ずつ残る。
 
 ## launchd の値
 
@@ -176,7 +181,7 @@ CI の job は、電源につながっている間だけ受け付ける。持ち
 | ci-runner-vm module | 列挙されていなければ warn(wrapper が起動しない) |
 | runner の本体 | 無い・実行できない → warn |
 | runner の設定 | 無い → item(wrapper は VM も `serve` も起動しない)。regular file でない・dir を辿れない → warn。中身は読まない |
-| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。バッテリーで動いていれば、電源を待つことを item で加える。その前の run の終わり方が読めなければ、未確認の warn も出す。読み込まれていて running でない → warn(最後の run の終わり方と log の場所)。ほかの答えの読み方は、launchd の 3 つの job で共通([scripts/README.md](../scripts/README.md) の `doctor.sh`) |
+| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。バッテリーで動いていれば、30 秒続いたら `serve` と VM を止めて待つことを item で加える(いま待っているかは見分けられない)。その前の run の終わり方が読めなければ、未確認の warn も出す。読み込まれていて running でない → warn(最後の run の終わり方と log の場所)。ほかの答えの読み方は、launchd の 3 つの job で共通([scripts/README.md](../scripts/README.md) の `doctor.sh`) |
 | module が列挙されていない profile | plist が残っていれば action(bootout と `rm -i`)。無ければ ok |
 
 preflight は、apply の前に 2 つの file のどちらかがあれば、apply が置き換えることを warn する(中身は読まない)。
@@ -209,7 +214,7 @@ preflight は、apply の前に 2 つの file のどちらかがあれば、appl
   wrapper から取り出した trap の関数が、pid を変数に持たない job を止めることも確かめる)、孫が出力を持ったまま残る読み取りで
   待たずに先へ進み孫も止まること(TERM を無視する孫は KILL で止まる)、一時 directory を残さないことを見る。perl の待ちの
   区切りは、外から時間で狙っても戻りを捕まえられない(区切らない形に戻しても時間の case は通った)ので、`select` が 0.1 秒で区切って
-  あることを code の上でも確かめる。電源は、偽の `pmset` と `caffeinate` で、上の「電源」の表の各行、見張りの数え方、見張りが
+  あることを code の上でも確かめる。電源は、テスト用の `pmset` と `caffeinate` で、上の「電源」の表の各行、見張りの数え方、見張りが
   `serve` より長く残らないことを見る。VM の答えは doctor の test と同じもの
   (`test-lib.sh`)で、規則の table は managed の provision の script から取ったものでも通す。
 - `scripts/test-doctor.sh` の CA の case: 偽の launchctl で、上の doctor の表の分岐と、決まった `launchctl print` だけを走らせる

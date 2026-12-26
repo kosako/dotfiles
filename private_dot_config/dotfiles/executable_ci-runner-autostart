@@ -145,24 +145,32 @@ bounded_pl='
 # child of, with one TERM once TIMES reads in a row, SECONDS apart, say
 # "Battery Power". Any other answer, and a read that fails or takes 10s,
 # starts the count again: only a clear answer stops a job. It ends within a
-# second of serve, whatever ended it: a process whose parent is gone has
-# another getppid, so it never signals a pid that was taken again.
+# second of serve, whatever ended it, also in the middle of a read: a process
+# whose parent is gone has another getppid, so it never signals a pid that
+# was taken again.
 watch_pl='
     use POSIX ();
     my ($serve, $every, $times) = @ARGV;
     my $seen = 0;
     while (getppid() == $serve) {
-      my $answer = "";
+      my ($answer, $ended) = ("", 0);
       my $pid = open(my $read, "-|");
       if (defined $pid && $pid == 0) {
-        alarm 10;
         exec { "pmset" } "pmset", "-g", "ps";
         POSIX::_exit(127);
       }
       if (defined $pid) {
-        local $/;
-        $answer = <$read>;
-        $answer = "" unless close($read) && defined $answer;
+        my $want = "";
+        vec($want, fileno($read), 1) = 1;
+        for (my $tick = 0; $tick < 100 && getppid() == $serve; $tick += 1) {
+          my $ready = $want;
+          next unless select($ready, undef, undef, 0.1) > 0;
+          my $got = sysread($read, $answer, 4096, length $answer);
+          next if !defined $got;
+          if ($got == 0) { $ended = 1; last; }
+        }
+        kill("KILL", $pid) unless $ended;
+        $answer = "" unless close($read) && $ended;
       }
       $seen = $answer =~ /\ANow drawing from \x27Battery Power\x27/ ? $seen + 1 : 0;
       if ($seen >= $times) {
@@ -248,28 +256,16 @@ read_power() {
   esac
 }
 
-if [[ ! -f "$config" ]]; then
-  say "not starting: the managed VM file $config is missing (colima start --profile $profile without it makes a VM on Colima's defaults, which share \$HOME writable); run chezmoi apply"
-  exit 1
-fi
-if [[ ! -x "$runner" ]]; then
-  say "not starting: the runner $runner is missing or not executable (agent-tools sync deploys it)"
-  exit 1
-fi
-
-if [[ ! -f "$runner_config" ]]; then
-  say "not starting: the runner's config $runner_config is missing (a person writes it with the repos this Mac serves; agent-tools docs/ci-runner.md)"
-  exit 1
-fi
-
 if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart.XXXXXX")"; then
   tmp=""
   say "not starting: no temporary directory for the VM's answers"
   exit 1
 fi
 
-# On battery nothing runs: the VM goes down, and this waits for power. Once
-# the Mac is known to be on battery, a read that fails is no power either.
+# On battery nothing runs: the VM goes down, and this waits for power. It
+# comes before any refusal, or a VM left running would stay up on battery.
+# Once the Mac is known to be on battery, a read that fails is no power
+# either.
 read_power
 if [[ "$power" == battery ]]; then
   say "on battery: stopping VM $profile and waiting for power"
@@ -285,6 +281,21 @@ if [[ "$power" == battery ]]; then
     read_power
   done
   say "on power again"
+fi
+
+# The files the start needs, looked at right before it: the wait above has no
+# limit, and a file can go away meanwhile (Codex review, PR #788).
+if [[ ! -f "$config" ]]; then
+  say "not starting: the managed VM file $config is missing (colima start --profile $profile without it makes a VM on Colima's defaults, which share \$HOME writable); run chezmoi apply"
+  exit 1
+fi
+if [[ ! -x "$runner" ]]; then
+  say "not starting: the runner $runner is missing or not executable (agent-tools sync deploys it)"
+  exit 1
+fi
+if [[ ! -f "$runner_config" ]]; then
+  say "not starting: the runner's config $runner_config is missing (a person writes it with the repos this Mac serves; agent-tools docs/ci-runner.md)"
+  exit 1
 fi
 
 rc=0
@@ -385,6 +396,16 @@ case "$(grep . <<< "$answer")" in
     exit 1
     ;;
 esac
+
+# The plug may have been pulled while the VM started: no serve then, or it
+# would take a job. launchd starts this again, which stops the VM and waits.
+if [[ "$power" != none ]]; then
+  read_power
+  if [[ "$power" == battery ]]; then
+    say "not starting serve: on battery since the VM was started"
+    exit 0
+  fi
+fi
 
 say "VM $profile is up with no host share, its guard and working DNS; starting personal-ci-runner serve"
 # On a Mac with a battery (or when that could not be read) two children go

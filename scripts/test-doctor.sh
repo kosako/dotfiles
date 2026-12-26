@@ -2777,7 +2777,7 @@ ca_wrapper_ok="[ok] CI runner autostart: managed wrapper $ca_wrapper present and
 ca_runner_ok="[ok] CI runner autostart: runner body $ca_runner present"
 ca_config_ok="[ok] CI runner autostart: runner config $ca_config present (contents never read; it names the repos a person approved)"
 ca_running="[ok] CI runner autostart: job $ca_label is loaded and running"
-ca_on_battery="[info] - CI runner autostart: this Mac is on battery, so the job takes no CI jobs: it stops serve and the VM within a few minutes and waits for power (docs/ci-runner-autostart.md)"
+ca_on_battery="[info] - CI runner autostart: this Mac is on battery, and once that has lasted 30s the job stops serve with any CI job it runs, then the VM, and waits for power (docs/ci-runner-autostart.md)"
 ca_print_call="launchctl print $ca_domain/$ca_label"
 ca_calls_are() {
   [[ "$(cat "$ca_state/calls")" == "$(printf '%s\n' "$@" | sed '/^$/d')" ]]
@@ -2796,10 +2796,10 @@ else
   fail "test failed: CI runner autostart check must run exactly launchctl print $ca_domain/$ca_label"
   status=1
 fi
-# CA-1b) on battery the job runs too, but waits for power (#786).
+# CA-1b) on battery the job runs too, and what it does then is said (#786).
 ca_healthy
 printf "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%%; discharging\n" > "$ca_state/power"
-ca_expect "running on battery -> ok, and that it waits for power" -- "$ca_running" "$ca_on_battery"
+ca_expect "running on battery -> ok, and what the job does then" -- "$ca_running" "$ca_on_battery"
 # CA-2) not loaded (exit 113) -> item naming the bootstrap.
 ca_healthy
 : > "$ca_state/print-out"
