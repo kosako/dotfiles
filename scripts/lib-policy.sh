@@ -1190,10 +1190,9 @@ deployed_executable() {
 # (personal-*, $A$B, a quote inside quotes as in ruby -e 'exec "a" "b"'), so a
 # name not found there says nothing. The status message, matcher and type of a
 # known hook run nothing and are left out.
-#   registered  a command hook without "args" whose command is a BODY's
-#               absolute path, bare or in single quotes (a quote in it as
-#               '\''), with at most `exec ` before it and one of the two
-#               redirects after it
+#   registered  a known hook whose command is a BODY's absolute path, bare or
+#               in single quotes (a quote in it as '\''), with at most `exec `
+#               before it and one of the two redirects after it
 #   mentioned   anything else under "hooks", whatever its shape, holds the
 #               file name of a BODY: it may run it, or not. Quotes,
 #               backslashes and line continuations are taken off for the
@@ -1232,24 +1231,23 @@ hook_registration_state() {
           | "(?: 2>/dev/null| >/dev/null 2>&1)?\\z" as $quiet
           | "[A-Za-z0-9 \\t/._~-]" as $char
         | def fields($known): type == "object" and keys - $known == [];
-          def is($name): type | . == $name or . == "null";
-          def unknown: {text: "", plain: false}, (.. | strings, (objects | keys[]) | {text: ., plain: false});
+          def may($key; $kind): (has($key) | not) or (.[$key] | type == $kind);
+          def unknown: {text: ""}, (.. | strings, (objects | keys[]) | {text: .});
           def of_hook:
             if fields(["async", "command", "statusMessage", "timeout", "type"])
               and .type == "command" and (.command | type == "string")
-              and (.async | is("boolean")) and (.timeout | is("number")) and (.statusMessage | is("string"))
+              and may("async"; "boolean") and may("timeout"; "number") and may("statusMessage"; "string")
             then .command
-              | {text: ., plain: test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)}
+              | {text: ., known: true, plain: test("\\A(?:" + $char + "|\"" + $char + "*\"|\u0027" + $char + "*\u0027)*" + $quiet)}
             else unknown end;
           def of_group:
-            if fields(["hooks", "matcher"]) and (.matcher | is("string")) and (.hooks | type == "array")
+            if fields(["hooks", "matcher"]) and may("matcher"; "string") and (.hooks | type == "array")
             then .hooks[] | of_hook else unknown end;
           def of_event:
             if (.key | test("\\A[A-Za-z]+\\z")) and (.value | type == "array")
             then .value[] | of_group else unknown end;
-          [.hooks | if type == "object" then to_entries[] | of_event elif . == null then empty else unknown end] as $texts
-        | if any(.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects
-              | select(.type == "command" and (has("args") | not)) | .command | strings;
+          [if has("hooks") then .hooks | if type == "object" then to_entries[] | of_event else unknown end else empty end] as $texts
+        | if any($texts[] | select(.known) | .text;
               test("\\A(?:exec )?/(?:[^\\s\"\u0027\u0060\\\\;&|<>()$#*?!\\[\\]{}]*/)?" + $body + $quiet)
               or test("\\A(?:exec )?\u0027/(?:(?:[^\u0027]|\u0027\\\\\u0027\u0027)*/)?" + $body + "\u0027" + $quiet))
           then "registered"
