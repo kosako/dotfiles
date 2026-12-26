@@ -122,6 +122,20 @@ if ! grep -Fq "$render_home" "$dt_on" && ! grep -Fq "$personal_root" "$dt_on" &&
 else
   failed "the rendered command holds the render's home path, its destination or template text"
 fi
+# The CI step that runs shellcheck cannot read a template, so the rendered
+# command is checked here (#818). The Linux runner has shellcheck; there it
+# must not be skipped.
+if command -v shellcheck >/dev/null 2>&1; then
+  if shellcheck -S warning "$dt_on" >&2; then
+    pass "shellcheck has no warning about the rendered command"
+  else
+    failed "shellcheck warns about the rendered command (above)"
+  fi
+elif [[ "${CI:-}" == true && "$(uname -s)" == Linux ]]; then
+  failed "shellcheck not found on the Linux CI runner: the rendered command must be checked there"
+else
+  item "shellcheck not installed here; the rendered command is not checked with it"
+fi
 off_parent="$base/off"
 mkdir -p "$off_parent"
 make_flipped_source "$off_parent"

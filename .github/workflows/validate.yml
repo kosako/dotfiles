@@ -64,10 +64,11 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'validate (draft, not run)' || 'validate' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
-    # One suite at a time, runs took 24-44 minutes (test-doctor 25 of them);
-    # the tests step now runs them side by side (#694). The limit stops a
-    # hung test long before the 360-minute default.
-    timeout-minutes: 60
+    # The limits of the three jobs stop a hung test long before the
+    # 360-minute default. Each is about twice the longest successful run of
+    # 2026-12-23 to 26 or more: 16.7 minutes here (82 jobs, median 10.5),
+    # 11.0 in a bash32 group (345, 6.0), 6.0 in render (106, 3.5) (#818).
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -113,8 +114,10 @@ jobs:
             zsh -n "$file"
           done
 
+      # The commands applied to the home as well as the repo's scripts;
+      # dev-tunnel, a template, is checked rendered by test-dev-tunnel.sh.
       - name: shellcheck (warning and above)
-        run: shellcheck -S warning scripts/*.sh
+        run: shellcheck -S warning scripts/*.sh private_dot_config/dotfiles/executable_*
 
       - name: validate policy
         run: ./scripts/validate-policy.sh --all
@@ -159,24 +162,23 @@ jobs:
     name: bash32 (${{ matrix.group }})
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
-    # test-doctor alone takes about 66 minutes here (each case is a full
-    # doctor run, and process start-up is slow on the macOS runner), so the
-    # tests run as parallel groups (#456), and inside a group up to
-    # matrix.parallel suites side by side (scripts/ci-run-suites.sh, #694):
-    # test-doctor as its six parts (TEST_DOCTOR_PART, 9-12 minutes each
-    # alone), two per doctor group, and test-policy as its two parts
-    # (TEST_POLICY_PART) in others. The wait is the slowest group's. The
-    # account runs at most five macOS jobs at once, so one of the six waits
-    # for the first to end: private-backup and render stay short.
-    timeout-minutes: 60
+    # The parts of test-doctor add up to 40-46 minutes here (five runs of
+    # 2026-12-26; each case is a full doctor run, and process start-up is slow
+    # on the macOS runner), so the tests run as parallel groups (#456), and inside a
+    # group up to matrix.parallel suites side by side
+    # (scripts/ci-run-suites.sh, #694): test-doctor as its six parts
+    # (TEST_DOCTOR_PART), two per doctor group, and test-policy as its two
+    # parts (TEST_POLICY_PART) in others. The wait is the slowest group's.
+    # The account runs at most five macOS jobs at once, so one of the six
+    # waits for the first to end: private-backup and render stay short.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           # suites: SUITE or SUITE@PART (scripts/ci-run-suites.sh), the
           # longest first; parallel: how many run at a time (the runner has
-          # three CPUs). The doctor parts are paired by their time here
-          # (parts 3, 5 and 4 are the longest).
+          # three CPUs). The doctor parts are paired by their time here.
           - group: doctor-1
             suites: test-doctor.sh@3 test-doctor.sh@1
             parallel: 2
@@ -306,9 +308,7 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'render (draft, not run)' || 'render' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
-    # Recent runs took under a minute; the limit leaves room for slow
-    # downloads but stops a hung test long before the 360-minute default.
-    timeout-minutes: 10
+    timeout-minutes: 15 # measured with the other two, see validate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
