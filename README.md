@@ -110,7 +110,8 @@ environmentKind は飾りラベルではない。`validate-policy.sh` が、環�
 # 1. profile を選んで init(default は無いので明示する)
 chezmoi init --source ~/dotfiles --promptString profile=personal
 
-# 2. 何が適用されるかを全て確認する
+# 2. 置き換わる自分の file を見てから、何が適用されるかを全て確認する
+./scripts/preflight.sh personal
 chezmoi diff --source ~/dotfiles
 
 # 3. 初回は target を絞って適用する(例: Git の最小セット)
@@ -122,10 +123,12 @@ chezmoi diff --source ~/dotfiles
 mkdir -p ~/.config
 chezmoi apply --source ~/dotfiles --less-interactive ~/.gitconfig ~/.config/git-profile ~/.config/git-profile/identity-reset.gitconfig
 
-# 4. 残りを適用する。置き換わる自分の file は、先に preflight で見る
-./scripts/preflight.sh personal
+# 4. 残りを適用する
 chezmoi apply --source ~/dotfiles --less-interactive
 ```
+
+`preflight` が `~/.npmrc` を挙げたときは、`chezmoi diff` の前に file を開いて見る。registry の認証情報の行があると、diff がそのまま
+画面に出すため。移し方は [supply-chain-npm](docs/supply-chain-npm.md) にある。
 
 `--less-interactive` を付けると、前からある file を 1 つずつ、置き換えてよいか聞く。付けないと、chezmoi がまだ書いたことの
 ない path では、手で書いた file も聞かずに置き換える。一度書いた file が手元で変わったときは、付けなくても聞く。

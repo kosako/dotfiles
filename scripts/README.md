@@ -164,10 +164,11 @@ batch の式には yq 4.54.1 以降が要る(式の `if` / `elif` / `else` / `en
 
 - system: arch、macOS version、Xcode Command Line Tools。
 - apply が置き換える file: 有効な module が宣言した path を、`.chezmoidata/modules.yaml` から順に見る(#768)。既にあり、この repo の
-  managed-by の見出しが無い file と、symlink を 1 件ずつ warn にし、`.local` への移し先などの案内を添える。git hook の shim は件数の
-  1 行にまとめる。見出しを置けない file(strict な JSON など 6 つ)は、この repo が置いたものかを見分けられないと書く。有効でない
-  module の path にある file は、触らないものとして 1 行に並べる。まだ無い file は出さない(`chezmoi diff` で見る)。有無が分からない path と、
-  path の一覧を読めないときは warn にし、ok は出さない。`~/.npmrc` は、diff が認証情報の行を見せるので、diff でなく file を自分で開くよう書く(#767)。
+  managed-by の見出しが先頭の 5 行に無い file と、symlink を 1 件ずつ warn にし、`.local` への移し先などの案内を添える。git hook の
+  file は、名前を並べた 1 行にまとめる。見出しを置けない file(strict な JSON など 6 つ)は、中身によらず、この repo が置いたものかを
+  見分けられないと書く。有効でない
+  module の path にある file は、触らないものとして 1 行に並べる。まだ無い file は出さない(`chezmoi diff` で見る)。有無が分からない path、
+  使うかどうかを読めない module、path の一覧を読めないときは warn にし、ok は出さない。`~/.npmrc` は、diff が認証情報の行を見せるので、diff でなく file を自分で開くよう書く(#767)。
 - `~/.config` の権限: 0700 でなければ、apply が変えることを warn にする。
 - 既存の Git config: `~/.config/git/config` と context 別の identity file の有無、global の identity の設定の有無、`core.excludesFile` が
   managed な global gitignore を読ませない状態か([git-ignore](../docs/git-ignore.md))。

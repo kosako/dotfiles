@@ -2300,6 +2300,28 @@ module_paths() {
   m="$module" yq '.modules[strenv(m)].paths[]?' "$MODULES_FILE"
 }
 
+# no_header_possible PATH — whether the managed file at PATH (under $HOME)
+# carries no managed-by header (strict JSON, or a format its reader checks):
+# it and one's own look alike, whatever they hold. test-render.sh checks this
+# list against what apply writes.
+no_header_possible() {
+  case "$1" in
+    .claude/settings.json | .codex/hooks.json | .codex/rules/default.rules | .config/opencode/opencode.json \
+      | .config/agent-tools/usage-reader.json | .config/dotfiles/claude-launch-baseline) return 0 ;;
+  esac
+  return 1
+}
+
+# placed_by_this_repo FILE — whether FILE opens with the managed-by header the
+# templates of this repo write (#768): within its first 5 lines, as a comment
+# of its own or as the description of a dashboard, and with the name of this
+# repo whole. Text that quotes the header, or that names another repo, is no
+# header. A FILE that cannot be read has none.
+placed_by_this_repo() {
+  [[ -n "$(head -n 5 -- "$1" 2>/dev/null \
+    | LC_ALL=C grep -aE '^[[:space:]]*(#|<!--|"description": ")[[:space:]]*Managed by chezmoi from kosako/dotfiles( \(|\.[[:space:]]|\.$)' || true)" ]]
+}
+
 # managed_module_paths — "MODULE<tab>PATH" for every path of every module. It
 # fails when one of the lists cannot be read to its end; what it printed by
 # then is no answer (#767). Nor is a list without a path: yq gives that, and
@@ -2400,23 +2422,25 @@ module_requires_is_bool() {
 
 # A module's paths are managed for a profile when the profile lists the
 # module and every requires: condition matches the profile's value.
-# Mirrors the .chezmoiignore generation logic.
+# Mirrors the .chezmoiignore generation logic. Returns 1 when it is not
+# active, and 2 when the policy could not be read to tell (#768).
 module_active_for_profile() {
   local profile="$1"
   local module="$2"
-  local capability value modules requires
+  local capability value has modules requires
 
   # Capture, then test against a here-string. A `yq | grep -q` pipe
   # would make yq exit with SIGPIPE once grep -q closes it early, which
   # trips callers running under `set -o pipefail` (e.g. doctor.sh).
-  modules="$(profile_modules "$profile")"
+  modules="$(profile_modules "$profile")" || return 2
   grep -Fxq -- "$module" <<< "$modules" || return 1
 
   # Process substitution hides a failed read and can make a module active.
-  requires="$(module_requires "$module")" || return 1
+  requires="$(module_requires "$module")" || return 2
   while read -r capability value; do
     [[ -z "$capability" ]] && continue
-    [[ "$(capability_value "$profile" "$capability")" == "$value" ]] || return 1
+    has="$(capability_value "$profile" "$capability")" || return 2
+    [[ "$has" == "$value" ]] || return 1
   done <<< "$requires"
   return 0
 }

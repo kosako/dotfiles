@@ -117,6 +117,24 @@ while IFS= read -r profile; do
     status=1
   fi
 
+  # preflight tells a file this repo placed from one's own by the header
+  # apply writes (#768): every file has it where placed_by_this_repo looks,
+  # but for the ones no_header_possible names, which have none.
+  header_wrong=""
+  while IFS= read -r header_path; do
+    if no_header_possible "$header_path"; then
+      ! placed_by_this_repo "$root/home/$header_path" || header_wrong="$header_wrong $header_path"
+    else
+      placed_by_this_repo "$root/home/$header_path" || header_wrong="$header_wrong $header_path"
+    fi
+  done < <(cd "$root/home" && find . -type f | sed 's|^\./||')
+  if [[ -z "$header_wrong" ]]; then
+    ok "test passed: the managed-by header is where preflight looks for it, for $profile"
+  else
+    fail "test failed: managed-by header not as preflight expects for $profile:$header_wrong"
+    status=1
+  fi
+
   # #305: the managed mise config leaves GOBIN unset, so `go install` (the
   # catalog's go_install) lands in ~/go/bin, where the statusLine and the
   # usage reader run tacho; ~/.zshenv appends ~/go/bin to PATH. Checked

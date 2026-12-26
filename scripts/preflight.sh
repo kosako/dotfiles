@@ -59,9 +59,10 @@ section "files apply replaces"
 # nothing. A module needs no code of its own here (#720 and #768 were modules
 # without it); replace_note holds what is worth knowing about one
 # file. Whether this repo placed a file is read from its managed-by header
-# only (a file that cannot be read counts as one's own): nothing of a file is
-# shown, and none is run. A path that cannot be told to be missing is said to
-# be so, and leaves no ok.
+# only (placed_by_this_repo; a file that cannot be read counts as one's own):
+# nothing of a file is shown, and none is run. A path that cannot be told to
+# be missing, and a module that cannot be told to be active, is said to be so
+# and leaves no ok.
 #
 # replace_note PATH — what to do about PATH before apply, or nothing.
 replace_note() {
@@ -69,9 +70,9 @@ replace_note() {
     .gitconfig) printf '%s' "per-context name and email go to ~/.config/git/<context>.gitconfig (see docs/git-identity.md)" ;;
     .npmrc) printf '%s' "registry credentials and settings of your own do not stay (see docs/supply-chain-npm.md); open the file yourself rather than its diff, which shows them" ;;
     # .zshenv has no ~/.zshenv.local: it must stay minimal.
-    .zshenv) printf '%s' ".zshenv has no ~/.zshenv.local: move interactive lines to ~/.zshrc.local; non-interactive needs must go into managed .zshenv (see docs/shell.md)" ;;
+    .zshenv) printf '%s' "back it up first: .zshenv has no ~/.zshenv.local: move interactive lines to ~/.zshrc.local; non-interactive needs must go into managed .zshenv (see docs/shell.md)" ;;
     .zshrc | .zprofile) printf '%s' "move machine-specific lines to ~/$1.local first (see docs/shell.md)" ;;
-    .config/starship.toml) printf '%s' "starship has no local override: fold custom prompt config into the managed file (see docs/shell.md)" ;;
+    .config/starship.toml) printf '%s' "back it up first: starship has no local override: fold custom prompt config into the managed file (see docs/shell.md)" ;;
     .ssh/config) printf '%s' "move machine-specific hosts to ~/.ssh/config.local first (see docs/ssh.md)" ;;
     .config/git/ignore) printf '%s' "git reads one global excludes file (no .local), so move host-specific patterns to each repo's .git/info/exclude first (see docs/git-ignore.md)" ;;
     .config/herdr/config.toml) printf '%s' "herdr reads one config file (no .local): fold host-only settings into the managed file (see docs/herdr-config.md)" ;;
@@ -84,33 +85,33 @@ replace_note() {
     .config/mise/config.toml) printf '%s' "global tool versions of your own do not stay (see docs/runtime.md)" ;;
   esac
 }
-# These carry no managed-by header (strict JSON, or a format its reader
-# checks), so the managed file and one's own look alike here.
-no_header_possible() {
-  case "$1" in
-    .claude/settings.json | .codex/hooks.json | .codex/rules/default.rules | .config/opencode/opencode.json \
-      | .config/agent-tools/usage-reader.json | .config/dotfiles/claude-launch-baseline) return 0 ;;
-  esac
-  return 1
-}
 replace_paths=0
 replace_placed=0
 replace_found=0
-replace_shims=0
-replace_shims_unknown=0
+replace_shims=""
+replace_shims_unknown=""
+replace_unread=""
 replace_unknown=0
 replace_left=""
 replace_left_unknown=""
 replace_module=""
 module_active=0
+module_rc=0
 replace_list="$(managed_module_paths)" || replace_list=""
 while IFS=$'\t' read -r module managed_path; do
   [[ -n "$managed_path" ]] || continue
   if [[ "$module" != "$replace_module" ]]; then
     replace_module="$module"
     module_active=0
-    if module_active_for_profile "$profile" "$module"; then module_active=1; fi
+    module_rc=0
+    module_active_for_profile "$profile" "$module" || module_rc=$?
+    case "$module_rc" in
+      0) module_active=1 ;;
+      1) ;;
+      *) replace_unread="$replace_unread, $module" ;;
+    esac
   fi
+  [[ "$module_rc" -le 1 ]] || continue
   replace_paths=$((replace_paths + module_active))
   target="$HOME/$managed_path"
   target_state="$(entry_state "$target")"
@@ -126,21 +127,21 @@ while IFS=$'\t' read -r module managed_path; do
   if [[ "$target_state" == unknown ]]; then
     replace_unknown=$((replace_unknown + 1))
     if [[ "$module" == git-hook-gates ]]; then
-      replace_shims_unknown=$((replace_shims_unknown + 1))
+      replace_shims_unknown="$replace_shims_unknown, ${managed_path#.config/git-hook-gates/}"
     else
       warn "whether $target exists cannot be told — apply ($module) replaces a file there"
     fi
     continue
   fi
-  if [[ "$target_state" == file ]] \
-    && grep -Fq "Managed by chezmoi from kosako/dotfiles" "$target" 2>/dev/null; then
+  if [[ "$target_state" == file ]] && ! no_header_possible "$managed_path" \
+    && placed_by_this_repo "$target"; then
     replace_placed=$((replace_placed + 1))
     continue
   fi
   replace_found=$((replace_found + 1))
   if [[ "$module" == git-hook-gates ]]; then
-    # Two dozen shims with one answer: one line, below.
-    replace_shims=$((replace_shims + 1))
+    # Two dozen files with one answer: one line, below, with their names.
+    replace_shims="$replace_shims, ${managed_path#.config/git-hook-gates/}"
     continue
   fi
   note="$(replace_note "$managed_path")"
@@ -152,17 +153,20 @@ while IFS=$'\t' read -r module managed_path; do
     warn "exists: $target — apply ($module) replaces it; $note"
   fi
 done <<< "$replace_list"
-if [[ "$replace_shims" -gt 0 ]]; then
-  warn "exists: $replace_shims file(s) under $HOME/.config/git-hook-gates without the managed-by header — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)"
+if [[ -n "$replace_shims" ]]; then
+  warn "exists under $HOME/.config/git-hook-gates, without the managed-by header: ${replace_shims#, } — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)"
 fi
-if [[ "$replace_shims_unknown" -gt 0 ]]; then
-  warn "whether $replace_shims_unknown file(s) under $HOME/.config/git-hook-gates exist cannot be told — apply (git-hook-gates) replaces a file there (see docs/git-hook-gates.md)"
+if [[ -n "$replace_shims_unknown" ]]; then
+  warn "whether these exist under $HOME/.config/git-hook-gates cannot be told: ${replace_shims_unknown#, } — apply (git-hook-gates) replaces a file there (see docs/git-hook-gates.md)"
+fi
+if [[ -n "$replace_unread" ]]; then
+  warn "whether profile $profile uses these modules could not be read, so which of their files apply replaces is not checked: ${replace_unread#, }"
 fi
 replace_untold=""
 [[ "$replace_unknown" -eq 0 ]] || replace_untold=", not told: $replace_unknown"
 if [[ -z "$replace_list" ]]; then
   warn "the list of the paths apply manages could not be read, so which files it replaces is not checked"
-elif [[ "$replace_found" -eq 0 && "$replace_unknown" -eq 0 ]]; then
+elif [[ "$replace_found" -eq 0 && "$replace_unknown" -eq 0 && -z "$replace_unread" ]]; then
   ok "no file of your own at the $replace_paths paths apply manages for profile $profile ($replace_placed already placed by this repo)"
 else
   item "paths apply manages for profile $profile: $replace_paths, of which already placed by this repo: $replace_placed$replace_untold"

@@ -34,6 +34,10 @@ profile_paths() {
 profile_path_count() {
   profile_paths "$1" | wc -l | tr -d ' '
 }
+# hook_files_line — the files of git-hook-gates, as preflight lists them.
+hook_files_line() {
+  module_paths git-hook-gates | sed 's|^\.config/git-hook-gates/||' | paste -s -d , - | sed 's/,/, /g'
+}
 
 # 1. An empty home stays report-only: exit 0, no apply-impact warnings, and
 #    ~/.config itself is reported absent (apply creates it at 0700). Case 7
@@ -254,6 +258,25 @@ if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
 else
   miss "a list of the managed paths that cannot be read must be reported as not checked (exit $pf_rc)"
 fi
+# Nor is a module whose policy cannot be read one the profile does not use:
+# it is named, its file is not called left as it is, and no ok is said, with
+# or without another file to tell.
+printf 'own\n' > "$perm_home/.gitconfig"
+sed 's/^section "files apply replaces"$/capability_value() { [[ "$2" != npmHardeningMode ]] || return 1; printf "true\\n"; }; &/' "$SCRIPT_DIR/preflight.sh" > "$pf_late/scripts/preflight.sh"
+printf 'own\n' > "$perm_home/.npmrc"
+pf_rc=0
+pf_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+rm -f "$perm_home/.gitconfig"
+pf_late_out="$(HOME="$perm_home" "$pf_late/scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
+rm -f "$perm_home/.npmrc"
+pf_unread="[warn] whether profile personal uses these modules could not be read, so which of their files apply replaces is not checked: supply-chain-npm"
+if [[ "$pf_rc" -eq 0 ]] \
+  && expect_report "$pf_out" "$pf_unread" "~[warn] exists: $perm_home/.gitconfig — apply (git-profile) replaces it; " ! "left as they are" "$perm_home/.npmrc" "no file of your own" \
+  && expect_report "$pf_late_out" "$pf_unread" ! "left as they are" "$perm_home/.npmrc" "no file of your own"; then
+  pass "a module whose policy cannot be read is not called inactive, and leaves no ok"
+else
+  miss "a module whose policy cannot be read must be reported as not checked (exit $pf_rc)"
+fi
 rm -rf "$pf_late"
 # A file in a directory that cannot be entered is not "absent" (#767).
 if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
@@ -264,7 +287,7 @@ if [[ "$(id -u)" != "0" ]]; then # root enters it anyway
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
     "[warn] whether $perm_home/.config exists cannot be told" \
     "[warn] whether $perm_home/.gitconfig exists cannot be told — apply (git-profile) replaces a file there" \
-    "[warn] whether $(profile_paths personal | grep -c '^git-hook-gates ') file(s) under $perm_home/.config/git-hook-gates exist cannot be told — apply (git-hook-gates) replaces a file there (see docs/git-hook-gates.md)" \
+    "[warn] whether these exist under $perm_home/.config/git-hook-gates cannot be told: $(hook_files_line) — apply (git-hook-gates) replaces a file there (see docs/git-hook-gates.md)" \
     "[info] - paths apply manages for profile personal: $(profile_path_count personal), of which already placed by this repo: 0, not told: $(profile_path_count personal)" \
     ! "$perm_home/.config absent" "no file of your own" "exists: $perm_home"; then
     pass "a ~/.config in a home that cannot be entered is not called absent"
@@ -367,8 +390,8 @@ fi
 
 # 5c. Every path an active module declares (#768): a file of one's own at
 #     each is named once, with its module, on personal and on work, so a new
-#     module needs no code in preflight; the git hook shims are one line with
-#     their number. A link to nothing counts as a file (dev-tunnel here).
+#     module needs no code in preflight; the files of the git hook gates are
+#     one line that names each. A link to nothing counts as a file (dev-tunnel here).
 for rp_profile in personal work; do
   rp_home="$fixture_home/replace-$rp_profile"
   rp_paths="$(profile_paths "$rp_profile")"
@@ -399,8 +422,8 @@ for rp_profile in personal work; do
     fi
   done <<< "$rp_paths"
   if [[ "$rp_shims" -gt 0 ]] \
-    && ! grep -Fxq "[warn] exists: $rp_shims file(s) under $rp_home/.config/git-hook-gates without the managed-by header — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)" <<< "$rp_out"; then
-    rp_silent="$rp_silent (the $rp_shims git hook files)"
+    && ! grep -Fxq "[warn] exists under $rp_home/.config/git-hook-gates, without the managed-by header: $(hook_files_line) — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)" <<< "$rp_out"; then
+    rp_silent="$rp_silent (the $rp_shims git hook files, by name)"
   fi
   if [[ -z "$rp_silent" && "$rp_named" -gt 0 ]] && ! grep -Fq "canary-5c" <<< "$rp_out" \
     && grep -Fxq "[info] - paths apply manages for profile $rp_profile: $((rp_named + rp_shims)), of which already placed by this repo: 0" <<< "$rp_out"; then
@@ -424,8 +447,10 @@ done
 
 # 5d. The same paths with this repo's header (on the second line, as in the
 #     shims) are counted, not warned about. Not this repo's: a link, even to
-#     a file with the header, and the header of another chezmoi repo. On
-#     work, what belongs to the modules it does not have is one line.
+#     a file with the header; the header of another repo, also one whose name
+#     starts like this one's; and text that quotes the header, in a comment or
+#     far down. A file that cannot carry one is asked about whatever it holds.
+#     Of the git hook files, the one without it is named alone. On work, what belongs to the modules it does not have is one line.
 pl_home="$fixture_home/placed"
 pl_count=0
 while read -r _ pl_path; do
@@ -437,13 +462,22 @@ while read -r _ pl_path; do
       ln -s "$pl_home/zshrc-elsewhere" "$pl_home/$pl_path"
       ;;
     .zprofile) printf '# Managed by chezmoi from someone/dotfiles\n' > "$pl_home/$pl_path" ;;
+    .zshenv) printf '# Managed by chezmoi from kosako/dotfiles-old (test).\n' > "$pl_home/$pl_path" ;;
+    .npmrc) printf '# Managed by chezmoi from kosako/dotfiles.old\n' > "$pl_home/$pl_path" ;;
+    .gitconfig) printf '# once: # Managed by chezmoi from kosako/dotfiles (test).\n' > "$pl_home/$pl_path" ;;
+    .ssh/config) printf '#\n#\n#\n#\n#\n# Managed by chezmoi from kosako/dotfiles.\n' > "$pl_home/$pl_path" ;;
+    .config/git-hook-gates/hooks/pre-commit) printf '#!/bin/sh\n# own canary-5d\n' > "$pl_home/$pl_path" ;;
     *) printf '#!/bin/sh\n# Managed by chezmoi from kosako/dotfiles (test).\n' > "$pl_home/$pl_path" ;;
   esac
 done < <(profile_paths personal)
 if pl_out="$(HOME="$pl_home" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" \
-  && [[ "$(grep -F "[warn] exists: $pl_home/" <<< "$pl_out" | sed "s|^.*exists: $pl_home/||; s| — .*||" | LC_ALL=C sort | tr '\n' ' ')" == ".zprofile .zshrc " ]] \
-  && grep -Fxq "[info] - paths apply manages for profile personal: $pl_count, of which already placed by this repo: $((pl_count - 2))" <<< "$pl_out"; then
-  pass "a file with this repo's header is counted, not warned about; a link and another repo's header are one's own"
+  && [[ "$(grep -F "[warn] exists: $pl_home/" <<< "$pl_out" | grep -Fv "this repo's file or your own (it cannot carry the managed-by header)" \
+    | sed "s|^.*exists: $pl_home/||; s| — .*||" | LC_ALL=C sort | tr '\n' ' ')" == ".gitconfig .npmrc .ssh/config .zprofile .zshenv .zshrc " ]] \
+  && [[ "$(grep -F "this repo's file or your own (it cannot carry the managed-by header)" <<< "$pl_out" | sed "s|^.*exists: $pl_home/||; s| — .*||" | LC_ALL=C sort | tr '\n' ' ')" \
+    == ".claude/settings.json .codex/hooks.json .codex/rules/default.rules .config/agent-tools/usage-reader.json .config/dotfiles/claude-launch-baseline .config/opencode/opencode.json " ]] \
+  && grep -Fxq "[warn] exists under $pl_home/.config/git-hook-gates, without the managed-by header: hooks/pre-commit — apply (git-hook-gates) replaces them; diff first (see docs/git-hook-gates.md)" <<< "$pl_out" \
+  && grep -Fxq "[info] - paths apply manages for profile personal: $pl_count, of which already placed by this repo: $((pl_count - 13))" <<< "$pl_out"; then
+  pass "a file with this repo's header is counted, not warned about; a link, another repo's header and a quoted one are one's own"
 else
   printf '%s\n' "${pl_out:-<no output>}" >&2
   miss "the managed-by header must separate this repo's files from one's own"
