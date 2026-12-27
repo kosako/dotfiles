@@ -4077,7 +4077,8 @@ section "otel backend (report-only)"
 # 127.0.0.1, in a VM that mounts exactly the two host
 # directories the binds need (the config directory read-only, the archive
 # writable), with room left on its docker disk (#748) — whether Colima is registered as a login service, and the
-# archive directory on the host. Whether a Colima VM still forwards its DNS
+# archive directory on the host. A configuration file changed after the
+# container started is not in use yet (#817). Whether a Colima VM still forwards its DNS
 # port 53 to the host (the module's Lima override not yet read, #676) is
 # read with or without the definition. It only reads: `docker ps` / `docker
 # inspect` / `colima ssh -- mount` / `colima ssh -- df` / `lsof`, each
@@ -4088,6 +4089,11 @@ otel_compose="$HOME/.config/otel-lgtm/compose.yaml"
 otel_config_dir="$HOME/.config/otel-lgtm"
 otel_archive_dir="$HOME/.local/share/otel-lgtm/archive"
 otel_container="otel-lgtm"
+# The files the definition binds that the container reads only when it starts
+# (the Collector's archive configuration and Grafana's dashboard provider).
+# test-doctor.sh compares them with the definition's file binds.
+otel_config_files=(otelcol/archive.yaml grafana/provisioning/agents.yaml)
+otel_lima_home="$HOME/.colima/_lima"
 # The steps that (re)start Colima with the two mounts the binds need. On an
 # existing VM `colima start` with --mount replaces the saved mounts (and
 # keeps the disk); on a new one the flags avoid Colima's defaults ($HOME
@@ -4102,6 +4108,13 @@ otel_colima_steps=(
   "\$ colima start --mount $(shell_quote_safe "$otel_config_dir") --mount $(shell_quote_safe "$otel_archive_dir:w") --ssh-config=false"
 )
 otel_up_step="\$ docker-compose -f $(shell_quote_safe "$otel_compose") up -d"
+# The command stands in one item only, the last: with --force-recreate each
+# run ends the container, and telemetry sent meanwhile is lost (Codex review,
+# PR #825). The items before it that need it say so.
+otel_up_later="then the docker-compose up of the last otel backend item below, which is needed only once"
+# Without the VM those steps create it, in Colima's default size, and a disk
+# only grows (#817): the first start is docs/otel-backend.md's.
+otel_first_vm_step="follow the first-time steps in docs/otel-backend.md (「初回の手順」, from step 2): they create the VM with its size and its two mounts"
 # Reasons for an action whose step is `docker-compose up`, emitted after
 # every other otel backend action (report_otel_backend_up_actions): the
 # container is (re)created from binds that need the VM's two mounts and a
@@ -4128,7 +4141,6 @@ colima_login_service_registered() {
 # it opens no file and raised no privacy prompt (measured, 2026-12-06). The
 # CI runner's VM restarts through its autostart job when that job's plist
 # is there (the plist path the CI runner autostart section reads too).
-otel_lima_home="$HOME/.colima/_lima"
 otel_lima_override="$otel_lima_home/_config/override.yaml"
 otel_ci_autostart_plist="$HOME/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
 report_otel_backend_dns_forward() {
@@ -4182,7 +4194,14 @@ report_otel_backend_runtime() {
       # A bare `colima start` is right for an existing VM (it reuses the
       # saved settings) but would create a new one with Colima's defaults;
       # the steps carry the mounts and --ssh-config=false, which on an
-      # existing VM repeat what is saved.
+      # existing VM repeat what is saved. Only a directory of instances that
+      # can be listed says that the default VM is not there: the CI runner's
+      # VM is another instance.
+      if [[ "$(lima_instance_presence "$otel_lima_home")" != unchecked && ! -d "$otel_lima_home/colima" ]]; then
+        action "otel backend down: docker cannot reach its daemon (docker ps exit $probe_rc), and Colima's default VM does not exist yet — nothing receives telemetry on 127.0.0.1" \
+          "$otel_first_vm_step"
+        return 0
+      fi
       action "otel backend down: docker cannot reach its daemon (docker ps exit $probe_rc) — Colima is not running, so nothing receives telemetry on 127.0.0.1" \
         "${otel_colima_steps[@]}"
       return 0
@@ -4259,6 +4278,7 @@ report_otel_backend_runtime() {
   # the image / ports read above keeps its exact two-line shape.
   if [[ "$running" -eq 1 ]]; then
     report_otel_backend_env
+    report_otel_backend_config_age
   fi
 
   # The VM must mount exactly the two host directories the binds need: the
@@ -4340,6 +4360,62 @@ report_otel_backend_env() {
     otel_up_reasons+=("otel backend: the container's environment differs from the definition ($differ) — it was created before the managed file changed, or from another definition$gate_hint")
   else
     ok "otel backend: the container's environment matches the definition"
+  fi
+}
+# report_otel_backend_config_age — the files of otel_config_files are read
+# when the container starts, and a change of their content is no change of the
+# definition, so neither `up -d` nor the reads above notice a file applied
+# after the start (#817). Each is compared by its modification time, which
+# chezmoi apply sets, with the container's start, in whole seconds: the start
+# is of the VM's clock, so what comes first within a second cannot be told.
+# chezmoi writes a regular file; a symlink there is not checked, since the
+# time read would be the link's own (Codex review, PR #825). Only names and
+# times are shown.
+report_otel_backend_config_age() {
+  local text started="" started_epoch="" name file mtime newer="" same="" unread="" iso_re
+  iso_re='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
+  if ! bounded_probe docker inspect --format '{{.State.StartedAt}}' "$otel_container" || [[ "$probe_rc" != "0" ]]; then
+    warn "otel backend configuration files not checked: docker inspect gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
+    return 0
+  fi
+  # One line and nothing else: its own newline and the one before the
+  # probe's status line go, and a blank line left over is no time.
+  text="${probe_text%$'\n'}"
+  text="${text%$'\n'}"
+  if [[ "$text" =~ $iso_re ]]; then
+    started="${BASH_REMATCH[1]}Z"
+    started_epoch="$(utc_epoch_of "$started")"
+  fi
+  if [[ -z "$started_epoch" ]]; then
+    warn "otel backend configuration files not checked: the container's start time could not be read"
+    return 0
+  fi
+  for name in "${otel_config_files[@]}"; do
+    file="$otel_config_dir/$name"
+    mtime=""
+    if [[ -f "$file" && ! -L "$file" ]]; then
+      mtime="$(file_mtime "$file" 2>/dev/null)" || mtime=""
+    fi
+    if ! [[ "$mtime" =~ ^[0-9]+$ ]]; then
+      unread+="${unread:+, }$name"
+    elif [[ "$mtime" -gt "$started_epoch" ]]; then
+      newer+="${newer:+, }$name"
+    elif [[ "$mtime" -eq "$started_epoch" ]]; then
+      same+="${same:+, }$name"
+    fi
+  done
+  if [[ -n "$newer" ]]; then
+    otel_up_step+=" --force-recreate"
+    otel_up_reasons+=("otel backend: $newer changed after the container started ($started), and the container reads it only when it starts, so it still runs on the old content")
+  fi
+  if [[ -n "$unread" ]]; then
+    warn "otel backend configuration not checked: $unread in $(display_safe "$otel_config_dir") is no regular file, or its modification time could not be read"
+  fi
+  if [[ -n "$same" ]]; then
+    warn "otel backend configuration not checked: $same changed in the second the container started ($started), so which came first cannot be told"
+  fi
+  if [[ -z "$newer$unread$same" ]]; then
+    ok "otel backend: the container started after its configuration files last changed"
   fi
 }
 # report_otel_backend_mounts MOUNT_TABLE — judge the VM's host shares
@@ -4517,9 +4593,13 @@ report_otel_backend_archive() {
     framed_steps=("\$ docker-compose -f $(shell_quote_safe "$otel_compose") stop" "\$ mkdir -p $(shell_quote_safe "$otel_archive_dir/unreadable")")
     for f in "${framed[@]}"; do
       name+="${name:+, }$(display_safe "${f##*/}")"
-      framed_steps+=("\$ mv $(shell_quote_safe "$f") $(shell_quote_safe "$otel_archive_dir/unreadable/")")
+      framed_steps+=("\$ mv -i $(shell_quote_safe "$f") $(shell_quote_safe "$otel_archive_dir/unreadable/")")
     done
-    framed_steps+=("$otel_up_step")
+    if [[ "${#otel_up_reasons[@]}" -gt 0 ]]; then
+      framed_steps+=("$otel_up_later")
+    else
+      framed_steps+=("$otel_up_step")
+    fi
     action "otel backend archive: ${#framed[@]} zstd file(s) do not start with the zstd frame magic, so zstd -d cannot read them back (written by a Collector without the exporter.file.nativeCompression gate?): $name — stop the container, move them aside (kept for a hand-made recovery), then start it so the Collector begins new files" \
       "${framed_steps[@]}"
   fi
@@ -4542,11 +4622,16 @@ report_otel_backend_archive() {
   item "otel backend archive: $files file(s)$legacy_note, $kb in $otel_archive_dir, newest written $newest_at"
 }
 # report_otel_backend_up_actions — the actions whose step is `docker-compose
-# up`, last (see otel_up_reasons).
+# up`, last (see otel_up_reasons), with the command in the last of them.
 report_otel_backend_up_actions() {
-  local reason
+  local reason left="${#otel_up_reasons[@]}"
   for reason in ${otel_up_reasons[@]+"${otel_up_reasons[@]}"}; do
-    action "$reason" "$otel_up_step"
+    left=$((left - 1))
+    if [[ "$left" -gt 0 ]]; then
+      action "$reason" "$otel_up_later"
+    else
+      action "$reason" "$otel_up_step"
+    fi
   done
 }
 if module_active_for_profile "$profile" otel-backend; then

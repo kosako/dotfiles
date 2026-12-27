@@ -1505,7 +1505,7 @@ check_history "the last record is shown without its epoch" \
 printf 'something else\n' >> "$hdir/log"
 check_history "a last line this job does not write is an action to move the history aside" \
   "[warn] Stream Deck heal history has a line this job does not write, so the wrapper re-enumerates nothing (a broken line could hide an attempt): look at $hdir/log, then move it aside" \
-  "[info] == next actions (1) ==" "        \$ mv $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" ! "last record"
+  "[info] == next actions (1) ==" "        \$ mv -i $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" ! "last record"
 printf '1765000000 2026-12-06T03:00:00Z reenumerate before=0x100\ngarbled\n1765000100 2026-12-06T03:01:40Z no-device -\n' > "$hdir/log"
 check_history "a broken line in the middle is an action too, not the last record" \
   "[info] == next actions (1) ==" ! "last record"
@@ -1559,7 +1559,7 @@ else
   chmod 444 "$hdir/log"
   check_history "a history that cannot be written and has a bad line is the move aside alone" \
     "~[warn] Stream Deck heal history has a line this job does not write" \
-    "[info] == next actions (1) ==" "        \$ mv $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" \
+    "[info] == next actions (1) ==" "        \$ mv -i $(shell_quote_safe "$hdir/log") $(shell_quote_safe "$hdir/log.bad")" \
     ! "cannot be written by this user" "Stream Deck heal: last record"
   : > "$hdir/log.empty"
   chmod 444 "$hdir/log.empty"

@@ -768,6 +768,8 @@ check_state "a directory" no can_run "$hooks_dir"
 check_state "nothing there" no can_run "$hooks_dir/none"
 
 section "unit: how old a recorded UTC time is (#765)"
+check_state "a UTC time as its epoch" 1781827200 utc_epoch_of 2026-06-19T00:00:00Z
+check_state "a day the month does not have has no epoch" "" utc_epoch_of 2026-02-30T00:00:00Z
 check_state "three days and a bit" ", 3 days ago" utc_time_age 2026-06-19T00:00:00Z 1782090000
 check_state "under a day" ", 0 days ago" utc_time_age 2026-06-19T00:00:00Z 1781827200
 check_state "later than now" ", dated in the future" utc_time_age 2026-06-19T00:00:00Z 1781827199

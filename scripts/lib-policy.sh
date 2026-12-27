@@ -496,15 +496,24 @@ utc_time_of() {
   date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
 }
 
-# utc_time_age TIME NOW — how old TIME, a UTC time in that form, is at the
-# epoch NOW: ", N days ago" or ", dated in the future"; nothing for any other
-# text. BSD date turns a day the month does not have into one of the next
-# month, so the epoch must give TIME back.
-utc_time_age() {
+# utc_epoch_of TIME — the epoch of TIME, a UTC time in that form; nothing for
+# any other text. BSD date turns a day the month does not have into one of the
+# next month, so the epoch must give TIME back.
+utc_epoch_of() {
   local epoch
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 0
   epoch="$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null)" || return 0
   [[ "$(utc_time_of "$epoch" 2>/dev/null)" == "$1" ]] || return 0
+  printf '%s' "$epoch"
+}
+
+# utc_time_age TIME NOW — how old TIME, a UTC time in that form, is at the
+# epoch NOW: ", N days ago" or ", dated in the future"; nothing for any other
+# text.
+utc_time_age() {
+  local epoch
+  epoch="$(utc_epoch_of "$1")"
+  [[ -n "$epoch" ]] || return 0
   if [[ "$2" -lt "$epoch" ]]; then
     printf ', dated in the future'
   else
@@ -1487,7 +1496,7 @@ report_streamdeck_heal_history() {
   if [[ "$bad" -eq 1 ]]; then
     # Moving it aside also leaves the wrapper a history it can write.
     action "Stream Deck heal history has a line this job does not write, so the wrapper re-enumerates nothing (a broken line could hide an attempt): look at $history, then move it aside" \
-      "\$ mv $(shell_quote_safe "$history") $(shell_quote_safe "$history.bad")"
+      "\$ mv -i $(shell_quote_safe "$history") $(shell_quote_safe "$history.bad")"
     return 0
   fi
   # Whole lines the wrapper cannot append to: its lines are kept, so the
