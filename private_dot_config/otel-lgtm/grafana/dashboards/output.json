@@ -42,7 +42,7 @@
       "title": "",
       "options": {
         "mode": "markdown",
-        "content": "**見ること**: token を使って何を作ったか。編集・commit・PR・変えた行・Codex の run の数の推移。\n\n- 編集は Claude Code の Edit と Write の成功 (一時 file への書き込みを含み、Bash で書き換えた分は含まない)、commit と PR は Bash で成功した `git commit` / `gh pr create` / `gh pr merge` の数です (log から。1 年分を見られます)。人が画面で merge したものは入りません。\n- 長い command (512 文字超) の中の commit と PR は、2026-12 の修正 (#741) より前の data では数えられていないことがあります。その期間の数は実際より少なく出ます。\n- 変えた行と編集した file の言語は Claude Code の metric (Prometheus、30 日分) で、**目安**です。系列の最初の値を増えた分に数えないので、変えた行は実際より 1〜2 割少なく出ます。\n- Codex は review と委譲の worker が中心なので、生産は「回した run の数」で見ます。棒は日本時間の 1 日ごとです。既定の期間は 29 日前の 0 時から今日の終わりまでで、今日の棒は今の時刻までの分です。期間の終わりを「now」にすると、0 時から 9 時の間は今日の棒が出ません。"
+        "content": "**見ること**: token を使って何を作ったか。編集・commit・PR・変えた行・Codex の run の数の推移。\n\n- 編集は Claude Code の Edit と Write の成功 (一時 file への書き込みを含み、Bash で書き換えた分は含まない)、commit と PR は Bash で成功した `git commit` / `gh pr create` / `gh pr merge` の数です (log から。1 年分を見られます)。人が画面で merge したものは入りません。\n- 長い command (512 文字超) の中の commit と PR は、2026-12 の修正 (#741) より前の data では数えられていないことがあります。その期間の数は実際より少なく出ます。\n- 変えた行と編集した file の言語は Claude Code の metric (Prometheus、30 日分) で、**目安**です。系列の最初の値を増えた分に数えないので、変えた行は実際より少なく出ます。2026-12-27 に 30 日の合計を手元の session の記録と比べると、足した行は約 9 割、消した行は約 8 割でした。1 日ごとの値は、短い系列の多い日に、差がもっと大きくなることがあります。\n- Codex は review と委譲の worker が中心なので、生産は「回した run の数」で見ます。棒は日本時間の 1 日ごとです。既定の期間は 29 日前の 0 時から今日の終わりまでで、今日の棒は今の時刻までの分です。期間の終わりを「now」にすると、0 時から 9 時の間は今日の棒が出ません。"
       },
       "transparent": true,
       "id": 1,
@@ -317,7 +317,7 @@
     {
       "type": "stat",
       "title": "足した行 (目安)",
-      "description": "Claude Code の metric の lines_of_code (added) の増えた分。30 日まで。実際より 1〜2 割少なく出る目安",
+      "description": "Claude Code の metric の lines_of_code (added) の増えた分。30 日まで。実際より少なく出る目安 (2026-12-27 に測った 30 日の合計で約 9 割)",
       "targets": [
         {
           "refId": "A",
@@ -649,7 +649,7 @@
     {
       "type": "timeseries",
       "title": "Claude Code: 1 日に変えた行 (目安)",
-      "description": "metric の lines_of_code の、その日に増えた分。実際より 1〜2 割少なく出る目安",
+      "description": "metric の lines_of_code の、その日に増えた分。実際より少なく出る目安で、短い系列の多い日は差が大きくなることがある",
       "targets": [
         {
           "refId": "A",

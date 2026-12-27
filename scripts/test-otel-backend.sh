@@ -762,7 +762,8 @@ fi
 #    A counter of Claude Code's metrics is read only as increase(): the
 #    collector restarts a series' count when it loses its state, so the
 #    largest value of a series dropped what came before a restart, and the
-#    lines of 30 days showed 78,827 of 304,553 (#816). And Codex's outer
+#    lines of 30 days showed 78,827 of 304,553 (#816). A total is over the
+#    range shown; a daily panel's window is checked above. And Codex's outer
 #    exec is left out wherever its tools are put into kinds: the tools it
 #    runs arrive as events of their own.
 count_bad=""
@@ -771,9 +772,11 @@ kinds=0
 for dash_case in "${dashboard_cases[@]}"; do
   dash_file="$personal_root/home/$dashboards_rel/${dash_case%% *}"
   read -r n bad kind kind_bad <<< "$(jq -r '[.panels[] | .targets[]? | (.expr // "")] as $e
-    | [$e[] | select(contains("claude_code_"))] as $c
+    | [.panels[] | (.interval == "1d") as $daily | .targets[]? | (.expr // "")
+        | select(contains("claude_code_")) | {expr: ., daily: $daily}] as $c
     | [$e[] | select(contains("codex.tool_result") and contains("label_format kind="))] as $k
-    | "\($c | length) \([$c[] | select(test("^sum( by \\([a-z_]+\\) )?\\(increase\\(claude_code_[a-z_]+(\\{[^{}]*\\})?\\[[^\\]]+\\]( offset -15h)?\\)\\)$") | not)] | length) \($k | length) \([$k[] | select(contains("| tool_name!=\"exec\" |") | not)] | length)"' \
+    | "\($c | length) \([$c[] | (if .daily then "1d\\] offset -15h" else "\\$__range\\]" end) as $window
+        | select(.expr | test("^sum( by \\([a-z_]+\\) )?\\(increase\\(claude_code_[a-z_]+(\\{[^{}]*\\})?\\[" + $window + "\\)\\)$") | not)] | length) \($k | length) \([$k[] | select(contains("| tool_name!=\"exec\" |") | not)] | length)"' \
     "$dash_file" 2>/dev/null || echo 'x x x x')"
   if [[ "$bad" != 0 || "$kind_bad" != 0 ]]; then
     count_bad+="${dash_case%% *} "
@@ -783,9 +786,9 @@ for dash_case in "${dashboard_cases[@]}"; do
   fi
 done
 if [[ -z "$count_bad" && "$counters" -gt 0 && "$kinds" -gt 0 ]]; then
-  ok "test passed: every panel on Claude Code's metrics ($counters) sums increase(), and Codex's tools put into kinds ($kinds) leave the outer exec out"
+  ok "test passed: every panel on Claude Code's metrics ($counters) sums increase() over the range shown or its day, and Codex's tools put into kinds ($kinds) leave the outer exec out"
 else
-  fail "test failed: a panel on Claude Code's metrics must sum increase() of one counter, and Codex's tools put into kinds must leave the outer exec out (offending: ${count_bad:-none}; found: $counters counters, $kinds kinds)"
+  fail "test failed: a panel on Claude Code's metrics must sum increase() of one counter, over \$__range or its day, and Codex's tools put into kinds must leave the outer exec out (offending: ${count_bad:-none}; found: $counters counters, $kinds kinds)"
   status=1
 fi
 
