@@ -581,12 +581,60 @@ w_healthy
 mv "$w_runner" "$w_state/runner.aside"
 w_refuses "without the runner" "not starting: the runner"
 mv "$w_state/runner.aside" "$w_runner"
-# 6d2) No runner config -> nothing started: the VM of a Mac that serves no
-#      repo stays down (#786).
+# 6d2) No runner config -> nothing started, exit 0 and not a line in the log:
+#      the VM of a Mac that serves no repo stays down (#786), and launchd
+#      starts the wrapper every 60s there (#815). The same when the other two
+#      files, or the config's directory, are missing as well. A config that is
+#      no regular file, or whose directory cannot be searched or is a file,
+#      is refused with a reason (Codex review, PR #824).
+w_config="$w_home/.config/agent-tools/ci-runner.json"
+mv "$w_config" "$w_state/config.aside"
+for w_label in alone "with the managed VM file and the runner gone too" "with its directory gone too"; do
+  w_healthy
+  case "$w_label" in
+    *"the runner"*)
+      mv "$w_home/.colima/ci/colima.yaml" "$w_state/colima.yaml.aside"
+      mv "$w_runner" "$w_state/runner.aside"
+      ;;
+    *directory*) mv "${w_config%/*}" "$w_state/config-dir.aside" ;;
+  esac
+  w_rc=0
+  w_run || w_rc=$?
+  case "$w_label" in
+    *"the runner"*)
+      mv "$w_state/colima.yaml.aside" "$w_home/.colima/ci/colima.yaml"
+      mv "$w_state/runner.aside" "$w_runner"
+      ;;
+    *directory*) mv "$w_state/config-dir.aside" "${w_config%/*}" ;;
+  esac
+  if [[ "$w_rc" -eq 0 && ! -e "$w_state/runner-argv" && ! -s "$w_log" ]] && w_calls_are ""; then
+    ok "test passed: wrapper without the runner's config, $w_label -> exit 0, nothing started, nothing logged"
+  else
+    printf 'rc=%s\ncalls:\n%s\nlog:\n%s\n' "$w_rc" "$(cat "$w_state/calls")" "$(cat "$w_log" 2>/dev/null)" >&2
+    fail "test failed: wrapper without the runner's config, $w_label, must exit 0 without a start or a log line"
+    status=1
+  fi
+done
+w_unreachable="not starting: the runner's config $w_config is not a regular file this user can reach"
+for w_label in directory "dangling symlink"; do
+  w_healthy
+  if [[ "$w_label" == directory ]]; then mkdir "$w_config"; else ln -s "$w_state/nowhere" "$w_config"; fi
+  w_refuses "with a $w_label for the runner's config" "$w_unreachable"
+  if [[ "$w_label" == directory ]]; then rmdir "$w_config"; else rm -f "$w_config"; fi
+done
 w_healthy
-mv "$w_home/.config/agent-tools/ci-runner.json" "$w_state/config.aside"
-w_refuses "without the runner's config" "not starting: the runner's config"
-mv "$w_state/config.aside" "$w_home/.config/agent-tools/ci-runner.json"
+mv "${w_config%/*}" "$w_state/config-dir.aside"
+: > "${w_config%/*}"
+w_refuses "with a file where the config's directory belongs" "$w_unreachable"
+rm -f "${w_config%/*}"
+mv "$w_state/config-dir.aside" "${w_config%/*}"
+if [[ "$(id -u)" != 0 ]]; then # root searches it anyway
+  w_healthy
+  chmod 000 "${w_config%/*}"
+  w_refuses "with a config directory it cannot search" "$w_unreachable"
+  chmod 755 "${w_config%/*}"
+fi
+mv "$w_state/config.aside" "$w_config"
 # 6e) colima start fails -> no read, no serve.
 w_healthy
 printf '1' > "$w_state/start-rc"
@@ -995,7 +1043,8 @@ fi
 # 7d3) A file the start needs is missing, from the beginning or gone while
 #      the wrapper waits for power -> on battery the VM is stopped all the
 #      same, and on power the VM is not started (without colima.yaml it would
-#      share $HOME). The wait's 15s are cut to 0.2s here.
+#      share $HOME). The wait's 15s are cut to 0.2s here. Without the
+#      runner's config that is no failure, and no file is named (#815).
 mkdir -p "$personal_root/fastbin"
 cat > "$personal_root/fastbin/sleep" <<'SH'
 #!/bin/sh
@@ -1017,9 +1066,15 @@ for w_when in before while; do
     w_power "$w_power_ac"
     w_watch 60
     mv "$w_file.away" "$w_file"
-    [[ "$w_rc" == 1 && ! -e "$w_state/runner-argv" ]] || w_why+=" rc $w_rc;"
+    w_want_rc=1
+    [[ "$w_file" != "$w_config" ]] || w_want_rc=0
+    [[ "$w_rc" == "$w_want_rc" && ! -e "$w_state/runner-argv" ]] || w_why+=" rc $w_rc;"
     w_calls_are "$w_stop_call" || w_why+=" the calls are not one colima stop;"
-    grep -F 'ci-runner-autostart: not starting: ' "$w_log" 2>/dev/null | grep -Fq "$w_file" || w_why+=" the file is not named;"
+    if [[ "$w_want_rc" -eq 0 ]]; then
+      ! grep -Fq 'not starting' "$w_log" 2>/dev/null || w_why+=" a reason is logged;"
+    else
+      grep -F 'ci-runner-autostart: not starting: ' "$w_log" 2>/dev/null | grep -Fq "$w_file" || w_why+=" the file is not named;"
+    fi
     if [[ -z "$w_why" ]]; then
       ok "test passed: ${w_file##*/} missing ($w_when the wait for power) -> the VM stopped on battery, not started on power"
     else

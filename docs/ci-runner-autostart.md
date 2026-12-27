@@ -25,9 +25,10 @@ launchd が読んで起動する。**module を personal の profile に列挙�
 1. 出力を log に追記する形にする(開けないときは launchd の行き先のまま)。
 2. 電源を見る。バッテリーで動いていれば、VM を止めて、電源がつながるまで待つ(下の「電源」)。次の検査より先に見る。起動に要る file が
    無い Mac でも、動いている VM をバッテリーで残さないため。
-3. 起動に要る file を見る。`~/.colima/ci/colima.yaml` が無ければ起動しない。無いまま `colima start --profile ci` を走らせると、
-   Colima の既定(`$HOME` を書き込み可で共有する)で VM ができてしまう。runner の本体か設定が無いときも起動しない。受け持つ repo の
-   無い Mac で、VM だけが動き続けないようにするため(#786)。電源を待つ間に file が消えることもあるので、起動の直前に見る。
+3. 起動に要る file を見る。runner の設定が無ければ、受け持つ repo の無い Mac なので、VM を起動せずに exit 0 で終わる(#786)。
+   故障ではなく、launchd が 60 秒ごとに起こし直すので、log には書かない(#815)。`~/.colima/ci/colima.yaml` が無いときも起動しない。
+   無いまま `colima start --profile ci` を走らせると、Colima の既定(`$HOME` を書き込み可で共有する)で VM ができてしまう。runner の
+   本体が無いとき、設定が regular file でないか、その directory を辿れないときも起動しない。電源を待つ間に file が消えることもあるので、起動の直前に見る。
 4. `colima start --profile ci --save-config=false`。VM が動いていれば「already running」ですぐ戻る(実測)。
 5. VM の守りを読み戻す。doctor の「CI runner VM」の節と同じ 3 つの読み取りと、同じ期待で照合する。
    - `colima ssh --profile ci -- mount`: virtiofs・9p・sshfs の行が 1 つも無く、root の file system の行がある。
@@ -102,8 +103,8 @@ CI の job は、電源につながっている間だけ受け付ける。持ち
 3. VM `ci` を作る([ci-runner-vm](ci-runner-vm.md))。
 4. 下の「入れる手順」に進む。
 
-設定を書くまでは、apply しても VM も `serve` も起動しない。電源につながっている間は、launchd が 60 秒ごとに wrapper を起こし、log に
-理由が 1 行ずつ残る。
+設定を書くまでは、apply しても VM も `serve` も起動しない。電源につながっている間は、launchd が 60 秒ごとに wrapper を起こし、wrapper は
+何もせずに終わる。設定を書けば、次の回から起動する。
 
 ## launchd の値
 
@@ -181,12 +182,13 @@ CI の job は、電源につながっている間だけ受け付ける。持ち
 | ci-runner-vm module | 列挙されていなければ warn(wrapper が起動しない) |
 | runner の本体 | 無い・実行できない → warn |
 | runner の設定 | 無い → item(wrapper は VM も `serve` も起動しない)。regular file でない・dir を辿れない → warn。中身は読まない |
-| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。バッテリーで動いていれば、30 秒続いたら `serve` と VM を止めて待つことを item で加える(いま待っているかは見分けられない)。その前の run の終わり方が読めなければ、未確認の warn も出す。読み込まれていて running でない → warn(最後の run の終わり方と log の場所)。ほかの答えの読み方は、launchd の 3 つの job で共通([scripts/README.md](../scripts/README.md) の `doctor.sh`) |
+| job の状態(`launchctl print gui/<uid>/local.dotfiles.ci-runner`) | running → ok。バッテリーで動いていれば、30 秒続いたら `serve` と VM を止めて待つことを item で加える(いま待っているかは見分けられない)。その前の run の終わり方が読めなければ、未確認の warn も出す。読み込まれていて running でない → warn(最後の run の終わり方と log の場所)。ただし、runner の設定が無く、最後の run が exit 0 なら、することが無いだけなので item。ほかの答えの読み方は、launchd の 3 つの job で共通([scripts/README.md](../scripts/README.md) の `doctor.sh`) |
 | module が列挙されていない profile | plist が残っていれば action(bootout と `rm -i`)。無ければ ok |
 
 ## 限界
 
-- 本物の login からの起動は、PR の中では確かめていない。入れた後の最初の login の後に、doctor の節と log で確かめる。
+- 本物の login からの起動は、2026-12-16 の再起動の後の 1 回だけ確かめた。login の後に wrapper が VM を起動し、`serve` が始まった
+  ことが log に残っている。このとき VM の DNS は止まっていて、#710 で直した。直した後の login はまだ無い。
 - launchd が止めるまでに待つのは、bootout では約 60 秒(実測)。job を流している最中の `once` は、TERM から container を止めて
   登録を消すまでに最大約 60 秒かかるので、`serve` が子の終わりを待つ途中で止められうる。そのときも子は止められずに残って
   後片付けを続け、記録は残るので、次の `cleanup` が続きをする(agent-tools の不変条件)。`serve` の「終わっていない子を出す」約束
