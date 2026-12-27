@@ -413,8 +413,11 @@ Grafana の「AI agents」folder に、「AI agents (Codex)」(uid `ai-agents-co
   `codex.api_request` は HTTP の request で、手元の data では model の一覧(`/models`)の取得だけだった(2026-11-17 に
   直近 7 日で確かめた。`codex_exec` が 431 件、`codex-app-server` が 493 件で、どれも `/models`)。そのため「model の応答」は
   `response.completed` で数え、「request の失敗」は websocket の 2 つと `api_request` のうち `success="false"` を数える(#542)。
-- `codex-app-server` は `codex.api_request` しか出さず、`codex.sse_event` を出さない。その service の応答と token は、
-  この dashboard にも下の 5 つにも入らない。
+- `codex-app-server` も `codex.sse_event` を出すので、応答と token に入る(2026-11-17 には `codex.api_request` しか
+  出していなかった。2026-11-23 からの約 1 か月で、応答が 1,200 件ほど届いた)。
+- Codex の `exec` は、model が出す外側の呼び出し。中で呼んだ tool(`exec_command`・`write_stdin`・`apply_patch` など)も
+  1 件ずつ届くので、種類の割合と run ごとの数では `exec` を除く。7 日で `exec` が 30,308 件、`exec_command` が 29,735 件
+  だった(2026-12-27)。`run` は web の検索で、「調べる」に数える。
 
 ### Claude Code
 
@@ -430,7 +433,7 @@ Grafana の「AI agents」folder に、「AI agents (Codex)」(uid `ai-agents-co
 - 数は Codex と同じく log から数える。cost は Claude Code が見積もった API の料金で、plan で使うときは請求額ではない。
 - session の数は、`user_prompt` の `session_id` の種類の数(prompt を 1 つも送らない session は数えない)。
 - trace は送っていない(beta。[claude-settings](claude-settings.md) の「telemetry」)ので、trace の panel は無い。
-- Claude Code の event と attribute(LogQL で使うもの。2.1.322 で実測。`api_error` はまだ届いていないので Claude Code の docs による): `user_prompt`(session_id・prompt_length)、
+- Claude Code の event と attribute(LogQL で使うもの。2.1.322 で実測。`api_error` は 2026-11-16〜23 に届いた 28 件で見た。429 と 529 など): `user_prompt`(session_id・prompt_length)、
   `api_request`(model・input / output / cache_read / cache_creation_tokens・cost_usd・duration_ms・ttft_ms)、
   `api_error`(model・status_code・attempt・error)、`tool_result`(tool_name・success・duration_ms・error_type と、
   Collector が付ける `command_*`。上の「tool の中身を落とす」)、
@@ -485,10 +488,16 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
   付けたもの(上の「tool の中身を落とす」。#564・#741)。印より前の data は、`tool_input` に `git commit`・`gh pr create`・
   `gh pr merge` を含むもので数える(`OTEL_LOG_TOOL_DETAILS=1` で command が入る。[claude-settings](claude-settings.md) の
   「telemetry」)。すべての repo の分を数え、人が画面で merge したものは入らない。Codex は review と委譲の worker が中心なので、生産は `codex.conversation_starts` の数(run)で見る。
+- `user_prompt` は、人が送った prompt だけではない。バックグラウンドの作業が終わったときの通知なども 1 件に数える。手元の
+  session の記録では、7 日の 3,393 件のうち、通知が 1,960 件、人が送ったと分かるものが 678 件、出どころの書かれていないものが 755 件
+  だった(2026-12-27)。Loki の event には出どころが無いので、dashboard では分けられない。
+- 編集の数には、repo の file のほか、作業用の一時 file への書き込みも入る。手元の session の記録では、30 日の 7,940 件の
+  うち 3,943 件が一時 file だった(2026-12-27)。Bash で書き換えた分は入らない。
 - 変えた行と編集した file の言語は、Claude Code の metric(`claude_code_lines_of_code_count_total` と
-  `claude_code_code_edit_tool_decision_total`。Prometheus なので 30 日まで)で、目安として出す。metric は session ごとの
-  短い系列で、delta を cumulative に直す状態が途中で切れて数え直しが起きる。30 日の足した行は、系列ごとの最大の和で 3113、
-  `increase()` で 6305 と、数え方で 2 倍ほど違った。日ごとの値は、系列ごとにその日の最大から前の日の最大を引く。
+  `claude_code_code_edit_tool_decision_total`。Prometheus なので 30 日まで)の `increase()` で、目安として出す。session ごとの
+  短い系列で、最初の値を増えた分に数えないので、少なく出る。30 日の足した行は、手元の session の記録で 304,553 行、
+  この式で 274,329 行(約 9 割)、消した行は 14,994 行と 12,212 行(約 8 割)だった(2026-12-27)。前に使っていた系列ごとの最大は、
+  delta を cumulative に直す状態が切れて数え直しが起きるたびにそれまでの分を失い、足した行が 78,827 行(約 3 割)だった(#816)。
 - session は、Claude Code は `session_id`、Codex は `conversation_id` ごと。session_id で Explore を絞ると中身を読める。
 
 ## 保存期間

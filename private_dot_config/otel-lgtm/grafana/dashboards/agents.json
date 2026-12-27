@@ -138,7 +138,7 @@
       "id": 3,
       "type": "stat",
       "title": "model の応答",
-      "description": "codex.sse_event の event_kind=response.completed の数 (model への request 1 回に 1 つ)。codex-app-server はこの event を出さないので、その分は入らない。codex.api_request は model の一覧 (/models) の取得なので数えない (#542)",
+      "description": "codex.sse_event の event_kind=response.completed の数 (model への request 1 回に 1 つ)。codex.api_request は model の一覧 (/models) の取得なので数えない (#542)",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -546,7 +546,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "model の応答 (model ごと)",
-      "description": "codex.sse_event の event_kind=response.completed の数を、model ごとに数えたもの。codex-app-server の分は入らない (#542)",
+      "description": "codex.sse_event の event_kind=response.completed の数を、model ごとに数えたもの (#542)",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -762,7 +762,7 @@
       "id": 15,
       "type": "table",
       "title": "tool の呼び出し (tool と成否ごと)",
-      "description": "codex.tool_result の数を、tool の名前と成否ごとに数えたもの (表示している期間の合計)",
+      "description": "codex.tool_result の数を、tool の名前と成否ごとに数えたもの (表示している期間の合計)。exec は、ほかの tool を中で呼ぶ外側の呼び出し",
       "datasource": {
         "type": "loki",
         "uid": "loki"

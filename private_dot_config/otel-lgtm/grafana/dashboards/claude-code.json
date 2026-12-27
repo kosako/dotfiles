@@ -138,7 +138,7 @@
       "id": 3,
       "type": "stat",
       "title": "prompt",
-      "description": "user_prompt の数 (送った prompt の数。本文は送っていない)",
+      "description": "user_prompt の数。人が送ったものだけでなく、バックグラウンドの作業の終わりの通知なども 1 件に数える (本文は送っていない)",
       "datasource": {
         "type": "loki",
         "uid": "loki"
