@@ -946,6 +946,36 @@ run_fail_contains \
   "unknown package source: chezmoi: bogus_source" \
   "$fixture/scripts/validate-policy.sh" personal
 
+# An entry without its name or its source. The second runs under --all too
+# (#819): no profile is at fault there, so only the exit code of the checks
+# of the shared data can fail the run; the cases with a profile name hold
+# each of those checks.
+make_fixture
+replace_once "$fixture/.chezmoidata/packages.yaml" \
+  "  - { name: chezmoi, source: brew_formula }" \
+  "  - { source: brew_formula }"
+run_fail_contains \
+  "rejects a package without a name" \
+  "package missing name (source=brew_formula)" \
+  "$fixture/scripts/validate-policy.sh" personal
+
+make_fixture
+replace_once "$fixture/.chezmoidata/packages.yaml" \
+  "  - { name: chezmoi, source: brew_formula }" \
+  "  - { name: chezmoi }"
+run_fail_contains \
+  "rejects a package without a source" \
+  "package missing source: chezmoi" \
+  "$fixture/scripts/validate-policy.sh" personal
+run_fail_contains \
+  "all profiles rejects invalid data every profile shares" \
+  "package missing source: chezmoi" \
+  "$fixture/scripts/validate-policy.sh" --all
+run_fail_contains \
+  "all profiles still validates each profile after invalid shared data" \
+  "validating profile: work" \
+  "$fixture/scripts/validate-policy.sh" --all
+
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" \
   '  - { name: tacho, source: go_install, pkg: "github.com/kosako/tachograph/cmd/tacho" }' \

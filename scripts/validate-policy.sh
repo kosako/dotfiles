@@ -707,17 +707,29 @@ fi
 policy_memo_load_modules "$known_modules_list"
 policy_memo_load_caps "$known_caps_list"
 
+# validate_shared_data HEADING — the checks of the data every profile shares,
+# for --all and for one profile alike: written once, so that a check whose
+# failure is dropped fails the cases of both (#819). HEADING is the command
+# that prints the line before each: section, or : for none. A line that
+# cannot be written ends the run, as set -e would outside the `||` this is
+# called with.
+validate_shared_data() {
+  local heading="$1" status=0
+  "$heading" "validating modules" || exit
+  validate_modules || status=1
+  "$heading" "validating capability registry" || exit
+  validate_capability_registry || status=1
+  "$heading" "validating packages" || exit
+  validate_packages || status=1
+  "$heading" "validating backup paths" || exit
+  validate_backup_paths || status=1
+  return "$status"
+}
+
 case "$command" in
   --all)
     status=0
-    section "validating modules"
-    validate_modules || status=1
-    section "validating capability registry"
-    validate_capability_registry || status=1
-    section "validating packages"
-    validate_packages || status=1
-    section "validating backup paths"
-    validate_backup_paths || status=1
+    validate_shared_data section || status=1
     # Read the list first: a process substitution drops yq's exit status, so
     # a failure after printing some profiles would validate only those and
     # still pass (#718). The module list and requires check theirs the same way.
@@ -745,10 +757,7 @@ case "$command" in
     ;;
   *)
     status=0
-    validate_modules || status=1
-    validate_capability_registry || status=1
-    validate_packages || status=1
-    validate_backup_paths || status=1
+    validate_shared_data : || status=1
     validate_profile "$command" || status=1
     exit "$status"
     ;;
