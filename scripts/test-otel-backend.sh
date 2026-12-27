@@ -686,7 +686,7 @@ codex_tokens="sum by (conversation_id) (sum_over_time($codex_run | label_format 
 runs_want="(label_replace($codex_tokens, \"col\", \"token\", \"\", \"\")"
 runs_want+=" or label_replace(sum by (conversation_id) (sum_over_time($codex_run | unwrap output_token_count [\$__range])), \"col\", \"output\", \"\", \"\")"
 runs_want+=" or label_replace(sum by (conversation_id) (count_over_time($codex_run [\$__range])), \"col\", \"responses\", \"\", \"\")"
-runs_want+=" or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" [\$__range])), \"col\", \"tools\", \"\", \"\"))"
+runs_want+=" or label_replace(sum by (conversation_id) (count_over_time({service_name=~\"codex.*\"} | event_name=\"codex.tool_result\" | tool_name!=\"exec\" [\$__range])), \"col\", \"tools\", \"\", \"\"))"
 runs_want+=" and on (conversation_id) topk(50, $codex_tokens)"
 runs_bad=""
 runs_panel="$(jq -c '[.panels[] | select(any(.targets[]?; (.expr // "") | contains("conversation_id")))]' \
@@ -728,15 +728,12 @@ fi
 #    (Codex review, PR #543). There must be daily panels to check, so the
 #    rule cannot pass by losing them.
 #    Every range window of a daily expr is checked, not just one (#589): a
-#    ratio or a counter delta has several, and one missing offset left the
-#    others to pass the old "contains [1d] offset -15h" test. The windows
-#    are the [...] outside the quoted strings (double, single or backtick,
-#    removed in one left-to-right pass so a quote inside another kind of
-#    string is not taken as a delimiter: a regex such as "git( -C [^ ]+)?"
-#    has brackets too). Each is [1d],
-#    with offset exactly -15h (the day of the point) or 9h (the day before:
-#    a Prometheus counter's delta subtracts it; -15h30m is neither), and at
-#    least one is -15h.
+#    ratio has several, and one missing offset left the others to pass the
+#    old "contains [1d] offset -15h" test. The windows are the [...] outside
+#    the quoted strings (double, single or backtick, removed in one
+#    left-to-right pass so a quote inside another kind of string is not
+#    taken as a delimiter: a regex such as "git( -C [^ ]+)?" has brackets
+#    too). Each is [1d] with offset exactly -15h (-15h30m is not).
 daily_panels=0
 daily_bad=""
 for dash_case in "${dashboard_cases[@]}"; do
@@ -746,9 +743,8 @@ for dash_case in "${dashboard_cases[@]}"; do
       | gsub("\"(\\\\.|[^\"\\\\])*\"|\u0027(\\\\.|[^\u0027\\\\])*\u0027|`[^`]*`"; "\"\"") as $s
       | select(test("\\$__interval")
         or (([$s | match("\\[[^\\]]*\\]"; "g")] | length) as $windows
-          | ([$s | match("\\[1d\\] offset (-15h|9h)(?![0-9A-Za-z])"; "g")] | length) as $daily
-          | ([$s | match("\\[1d\\] offset -15h(?![0-9A-Za-z])"; "g")] | length) as $today
-          | $windows == 0 or $windows != $daily or $today == 0))] | length' "$dash_file" 2>/dev/null || echo x)"
+          | ([$s | match("\\[1d\\] offset -15h(?![0-9A-Za-z])"; "g")] | length) as $daily
+          | $windows == 0 or $windows != $daily))] | length' "$dash_file" 2>/dev/null || echo x)"
   zone_end="$(jq -r '"\(.timezone) \(.time.to)"' "$dash_file" 2>/dev/null || echo x)"
   if [[ "$n" == x || "$bad" != 0 ]] || [[ "$n" != 0 && "$zone_end" != "Asia/Tokyo now/d" ]]; then
     daily_bad+="${dash_case%% *} "
@@ -757,9 +753,42 @@ for dash_case in "${dashboard_cases[@]}"; do
   fi
 done
 if [[ -z "$daily_bad" && "$daily_panels" -gt 0 ]]; then
-  ok "test passed: every daily panel ($daily_panels) counts Japan-time days: each range window is [1d] offset -15h (or offset 9h, the day before), at least one -15h, on dashboards in Asia/Tokyo that end at now/d"
+  ok "test passed: every daily panel ($daily_panels) counts Japan-time days: each range window is [1d] offset -15h, on dashboards in Asia/Tokyo that end at now/d"
 else
-  fail "test failed: every range window of a daily panel must be [1d] offset -15h (or offset 9h for the day before, with at least one -15h), never \$__interval, on a dashboard in Asia/Tokyo ending at now/d (offending: ${daily_bad:-none}; daily panels found: $daily_panels)"
+  fail "test failed: every range window of a daily panel must be [1d] offset -15h, never \$__interval, on a dashboard in Asia/Tokyo ending at now/d (offending: ${daily_bad:-none}; daily panels found: $daily_panels)"
+  status=1
+fi
+
+#    A counter of Claude Code's metrics is read only as increase(): the
+#    collector restarts a series' count when it loses its state, so the
+#    largest value of a series dropped what came before a restart, and the
+#    lines of 30 days showed 78,827 of 304,553 (#816). A total is over the
+#    range shown; a daily panel's window is checked above. And Codex's outer
+#    exec is left out wherever its tools are put into kinds: the tools it
+#    runs arrive as events of their own.
+count_bad=""
+counters=0
+kinds=0
+for dash_case in "${dashboard_cases[@]}"; do
+  dash_file="$personal_root/home/$dashboards_rel/${dash_case%% *}"
+  read -r n bad kind kind_bad <<< "$(jq -r '[.panels[] | .targets[]? | (.expr // "")] as $e
+    | [.panels[] | (.interval == "1d") as $daily | .targets[]? | (.expr // "")
+        | select(contains("claude_code_")) | {expr: ., daily: $daily}] as $c
+    | [$e[] | select(contains("codex.tool_result") and contains("label_format kind="))] as $k
+    | "\($c | length) \([$c[] | (if .daily then "1d\\] offset -15h" else "\\$__range\\]" end) as $window
+        | select(.expr | test("^sum( by \\([a-z_]+\\) )?\\(increase\\(claude_code_[a-z_]+(\\{[^{}]*\\})?\\[" + $window + "\\)\\)$") | not)] | length) \($k | length) \([$k[] | select(contains("| tool_name!=\"exec\" |") | not)] | length)"' \
+    "$dash_file" 2>/dev/null || echo 'x x x x')"
+  if [[ "$bad" != 0 || "$kind_bad" != 0 ]]; then
+    count_bad+="${dash_case%% *} "
+  else
+    counters=$((counters + n))
+    kinds=$((kinds + kind))
+  fi
+done
+if [[ -z "$count_bad" && "$counters" -gt 0 && "$kinds" -gt 0 ]]; then
+  ok "test passed: every panel on Claude Code's metrics ($counters) sums increase() over the range shown or its day, and Codex's tools put into kinds ($kinds) leave the outer exec out"
+else
+  fail "test failed: a panel on Claude Code's metrics must sum increase() of one counter, over \$__range or its day, and Codex's tools put into kinds must leave the outer exec out (offending: ${count_bad:-none}; found: $counters counters, $kinds kinds)"
   status=1
 fi
 
