@@ -845,7 +845,7 @@ compose file があるときは、実行時の状態と保管の directory を**
 | container があり、running か | 無い・止まっているなら action(`docker-compose -f <file> up -d`)。image と port は見ないが、VM の mount と常駐の登録は続けて見る |
 | container の image が、定義の固定と同じか | 違えば action(managed file が進んだ後に作り直していない、など) |
 | container の環境変数に、定義の `environment` がすべて同じ値であるか(#527) | 違う・無い変数があれば、その名前だけを並べた action(`up -d`。値は出さない)。`OTELCOL_EXTRA_ARGS` が違うときは、保管が読めない形になりうることも書く。image の持つほかの変数はあってよい。答えが取れない、または定義の `environment` が 1 行の文字列の map でなければ「未確認」 |
-| 起動のときに読む設定の file(保管の設定・provider)が、container の起動より前のものか(#817) | file の更新時刻を起動の時刻と、秒の単位で比べる。起動より新しければ、その名前を並べた action(`up -d --force-recreate`)。同じ秒なら前後が分からないので「未確認」。dashboard の directory は、動いている間に読み直されるので見ない。どちらかの時刻を読めないとき、file の場所に regular file が無いときも「未確認」 |
+| 起動のときに読む設定の file(保管の設定・provider)が、container の起動より前のものか(#817) | file の更新時刻を起動の時刻と、秒の単位で比べる。起動より新しければ、その名前を並べた action(`up -d --force-recreate`)。同じ秒なら前後が分からないので「未確認」。dashboard の directory は、動いている間に読み直されるので見ない。どちらかの時刻を読めないとき、file の場所に regular file が無い(symlink を含む)ときも「未確認」 |
 | 公開した port が、すべて `127.0.0.1` か | 1 つでも違えば action(`0.0.0.0`・空の address・IPv6 の any)。公開が 0 なら warn。port の JSON は、strict な 1 つの object と読めたときだけ使う(下の注) |
 | VM の host の share が、上の 2 つだけか | 2 つだけで設定が `ro`、保管が `rw` なら ok。ほかの share、設定が `rw`、保管が `ro`、2 つのどちらかが無い、のどれかなら、それを全部並べた 1 つの action(`colima stop` の後、保管の directory を作って `chmod 700` し、2 つの mount で起動し直す。`colima start --mount` は VM の mount を指定どおりに置き換えるので、どれもこの手順で直る)。share の行で形が読めないものがあれば「未確認」 |
 | VM の docker の disk の使用率(#748) | 85% 未満なら ok、85% から warn、95% から action(内訳を見る手順と、タグの無い image を消す手順。doctor は何も消さない)。mount の問い合わせに答えが無かったときは、同じ `colima ssh` を待ち直さず「未確認」。df の答えが 1024 byte 単位の見出しと 1 行でなければ「未確認」 |

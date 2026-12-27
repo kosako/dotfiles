@@ -4368,7 +4368,9 @@ report_otel_backend_env() {
 # after the start (#817). Each is compared by its modification time, which
 # chezmoi apply sets, with the container's start, in whole seconds: the start
 # is of the VM's clock, so what comes first within a second cannot be told.
-# Only names and times are shown.
+# chezmoi writes a regular file; a symlink there is not checked, since the
+# time read would be the link's own (Codex review, PR #825). Only names and
+# times are shown.
 report_otel_backend_config_age() {
   local text started="" started_epoch="" name file mtime newer="" same="" unread="" iso_re
   iso_re='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
@@ -4391,7 +4393,7 @@ report_otel_backend_config_age() {
   for name in "${otel_config_files[@]}"; do
     file="$otel_config_dir/$name"
     mtime=""
-    if [[ -f "$file" ]]; then
+    if [[ -f "$file" && ! -L "$file" ]]; then
       mtime="$(file_mtime "$file" 2>/dev/null)" || mtime=""
     fi
     if ! [[ "$mtime" =~ ^[0-9]+$ ]]; then

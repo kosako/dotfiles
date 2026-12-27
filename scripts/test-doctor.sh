@@ -2194,8 +2194,9 @@ cp "$ob_state/compose.keep" "$ob_managed"
 #        definition binds: a new one must be in doctor's list too. A changed
 #        dashboard is read again while the container runs. In the same
 #        second, a file or a start time that cannot be read (a blank line
-#        around the time too) -> not checked, and a changed file is reported
-#        next to one that cannot be read (Codex review, PR #825).
+#        around the time too), or a symlink in the file's place -> not
+#        checked, and a changed file is reported next to one that cannot be
+#        read (Codex review, PR #825).
 ob_binds=0
 while IFS= read -r ob_bind; do
   [[ "$ob_bind" == ./* && ! -d "$DOTFILES_ROOT/private_dot_config/otel-lgtm/${ob_bind#./}" ]] || continue
@@ -2242,6 +2243,14 @@ ob_healthy
 ob_expect "a directory in the place of one file, the other changed after the start -> not checked, and the action" -- \
   "$ob_files_unread" "$ob_up_step --force-recreate" ! "$ob_files_ok"
 rmdir "$ob_conf_agents"
+ob_conf_applied
+rm -f "$ob_conf_agents"
+ln -s agents.yaml.keep "$ob_conf_agents"
+TZ=UTC touch -h -t 202612010000 "$ob_conf_agents"
+TZ=UTC touch -t 202612232349.12 "$ob_conf_agents.keep"
+ob_healthy
+ob_expect "a symlink older than the start, to a file changed after it -> not checked" -- "$ob_files_unread" ! "$ob_files_ok"
+rm -f "$ob_conf_agents"
 mv "$ob_conf_agents.keep" "$ob_conf_agents"
 ob_conf_applied
 # OB-7) a binding beyond 127.0.0.1 -> action, whichever way it is spelled:
