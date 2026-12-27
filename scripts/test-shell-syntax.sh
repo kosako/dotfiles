@@ -449,23 +449,26 @@ same_list "the checks CI reports and the required_checks of .github/repo-baselin
 # job without the `if` takes a runner on every push to a draft. A macOS job
 # runs in a PR only (#829), and a Linux job on a push to main as well: with
 # the other `if` it would leave main unchecked. So would `needs`: a job that
-# needs a skipped one is skipped too. validate and render are the two that
-# check main, so they stay on Linux.
+# needs a skipped one is skipped too. The three jobs of today stay on their
+# system, or a changed runner and `if` together would pass.
 #
 # job_problems — from lines of `job|runs-on|needs|if`, what is wrong with each.
 # A function, since bash 3.2 cannot parse a case inside $( ).
 # shellcheck disable=SC2016 # the literal conditions, not expansions
 job_problems() {
-  local job runner needs condition want
+  local job runner needs condition system want
   while IFS='|' read -r job runner needs condition; do
-    case "$runner" in
-      ubuntu-*) want='${{ !github.event.pull_request.draft }}' ;;
-      macos-*) want='${{ github.event_name == '"'pull_request'"' && !github.event.pull_request.draft }}' ;;
+    case "$job" in
+      validate | render) system=ubuntu ;;
+      bash32) system=macos ;;
+      *) system="${runner%%-*}" ;;
+    esac
+    [[ "$runner" == "$system"-* ]] || printf '%s runs on %s, want %s-*; ' "$job" "$runner" "$system"
+    case "$system" in
+      ubuntu) want='${{ !github.event.pull_request.draft }}' ;;
+      macos) want='${{ github.event_name == '"'pull_request'"' && !github.event.pull_request.draft }}' ;;
       *) printf '%s runs on %s, neither ubuntu-* nor macos-*; ' "$job" "$runner"; continue ;;
     esac
-    if [[ "$job" == validate || "$job" == render ]] && [[ "$runner" != ubuntu-* ]]; then
-      printf '%s runs on %s, want ubuntu-*; ' "$job" "$runner"
-    fi
     [[ "$condition" == "$want" ]] || printf '%s has the if %s, want %s; ' "$job" "$condition" "$want"
     [[ "$needs" == none ]] || printf '%s needs %s; ' "$job" "$needs"
   done
