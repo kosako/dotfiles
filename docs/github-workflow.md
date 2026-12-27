@@ -213,7 +213,7 @@ SIGHUP は直す前が 20 回、直した後は 0 回だった。runner の喪�
 ./scripts/test-ci-run-suites.sh
 bash -ec 'for file in scripts/*.sh; do bash -n "$file"; done'
 bash -ec 'for file in dot_zshenv dot_zshrc dot_zprofile; do zsh -n "$file"; done'
-shellcheck -S warning scripts/*.sh
+shellcheck -S warning scripts/*.sh private_dot_config/dotfiles/executable_*
 git diff --check
 ```
 
@@ -248,7 +248,7 @@ render job の test も、同じ job の render group で、macOS 用の chezmoi
 CI は suite を `scripts/ci-run-suites.sh` で並べて回す(#694)。validate job は 1 つの step で 4 つまで同時に回し、
 bash32 job は group ごとに matrix の `parallel` の数まで同時に回す。各 suite の出力は log の 1 つの group にまとまる。
 1 つが落ちても残りは走り、最後に落ちた suite の名前が出る。
-macOS の runner では `test-doctor.sh` だけで約 66 分かかるので、test-doctor は `TEST_DOCTOR_PART` で 6 つの part に分け、
+macOS の runner では `test-doctor.sh` の時間が長いので(実測は workflow のコメント)、test-doctor は `TEST_DOCTOR_PART` で 6 つの part に分け、
 doctor-1〜3 の group で 2 つずつ並べる(#456、#694。part の組み合わせは、macOS の runner での時間が揃うように選ぶ)。
 test-policy は `TEST_POLICY_PART` で 2 つの part に分け、others group で並べる。validate job も test-doctor を part ごとに回す
 (test-policy は丸ごと)。others group は 2 つずつ、private-backup と render の group は 1 つずつ回す(test-policy の EINTR の

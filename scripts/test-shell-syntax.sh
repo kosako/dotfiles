@@ -70,15 +70,14 @@ wiring="$fixture/wiring"
 mkdir -p "$wiring"
 wiring_failed=0
 
-# suites_of_job JOB [WORKFLOW] — the ./scripts/test-*.sh the job's run steps
-# call: a run line whose command is the suite. A commented-out call does not
-# run, so it must not count (the compares below would pass while CI skips it).
-# Nor does a step with an `if:`: it may not run (#722), and the runner step
-# below is held to no `if:` the same way.
+# suites_of_job JOB [WORKFLOW] — the ./scripts/test-*.sh the job's steps run:
+# a step whose whole run is the one call. Anything more can drop the suite or
+# its failure (a comment sign, `|| true`, `set +e` or an `if` around it), so
+# such a call does not count, and the compares below miss the suite (#818).
+# Nor does a step with an `if:`: it may not run (#722).
 suites_of_job() {
-  J="$1" yq -r '.jobs[strenv(J)].steps[] | select(has("if") | not) | .run // ""' "${2:-$workflow}" \
-    | awk '$1 ~ /^\.\/scripts\/test-[a-z0-9-]+\.sh$/ { print $1 }' \
-    | sed 's|^\./scripts/||' | LC_ALL=C sort
+  J="$1" yq -o json -I 0 '.jobs[strenv(J)].steps[] | select(has("if") | not) | .run // ""' "${2:-$workflow}" \
+    | sed -n 's|^"\./scripts/\(test-[a-z0-9-]*\.sh\)\(\\n\)\{0,1\}"$|\1|p' | LC_ALL=C sort
 }
 
 # spec_words — the words of a suite list on stdin (a step's env.SUITES, a
@@ -158,15 +157,16 @@ runs_once() {
 
 # The readers above against inputs that must not count or must not pass.
 printf '%s\n' 'jobs:' '  j:' '    steps:' '      - run: |' '          ./scripts/test-a.sh' \
-  '          # ./scripts/test-b.sh' "      - run: '# ./scripts/test-c.sh'" \
+  '      - run: |' '          set +e' '          ./scripts/test-b.sh' '          true' "      - run: '# ./scripts/test-c.sh'" \
+  '      - run: ./scripts/test-j.sh || true' \
   '      - env:' '          SUITES: >-' '            test-d.sh test-e.sh@2' '            #test-f.sh ./scripts/test-g.sh' \
   '        run: exec ./scripts/ci-run-suites.sh $SUITES' \
   '      - env:' '          SUITES: test-h.sh' '        run: ./scripts/other.sh' > "$wiring/commented.yml"
 commented_suites="$(suites_of_job j "$wiring/commented.yml" | tr '\n' ' ')"
 if [[ "$commented_suites" == "test-a.sh " ]]; then
-  ok "CI wiring: a commented-out suite call in a run step is not counted"
+  ok "CI wiring: a suite call counts only when it is all its step runs"
 else
-  fail "CI wiring: suites read from run steps with commented-out calls: '${commented_suites% }', want 'test-a.sh'"
+  fail "CI wiring: suites read from steps that run more than the call, or a commented-out one: '${commented_suites% }', want 'test-a.sh'"
   wiring_failed=1
 fi
 printf '%s\n' 'jobs:' '  j:' '    steps:' '      - run: ./scripts/test-a.sh' \
@@ -345,6 +345,77 @@ else
   fail "CI wiring: bash32 groups without a suite list or a parallel count from 1: ${bad_groups% }"
   wiring_failed=1
 fi
+
+# A job or step that may fail without failing its check: the merge then goes
+# ahead on a red suite (#818). The key at all, whatever its value.
+lenient="$(yq -r '.jobs | to_entries | .[] | select(.value | has("continue-on-error")) | .key' "$workflow"
+  yq -r '.jobs | to_entries | .[] | .key as $job | .value.steps[] | select(has("continue-on-error"))
+    | $job + ": " + (.name // .uses // .run)' "$workflow")"
+if [[ -z "$lenient" ]]; then
+  ok "CI wiring: no job or step has continue-on-error"
+else
+  fail "CI wiring: continue-on-error lets these fail unseen: ${lenient//$'\n'/, }"
+  wiring_failed=1
+fi
+
+# A step's `if:` can skip a check without a trace, so the only ones are the
+# bash32 job's, each naming one group (checked against the matrix below).
+odd_ifs="$(yq -r '.jobs | to_entries | .[] | .key as $job | .value.steps[] | select(has("if"))
+    | $job + "|" + (.if | tostring) + "|" + (.name // .uses // .run)' "$workflow" \
+  | { grep -vE "^bash32\|matrix\.group == '[a-z0-9-]+'\|" || true; })"
+if [[ -z "$odd_ifs" ]]; then
+  ok "CI wiring: the only steps with an if: are the bash32 job's, each for one group"
+else
+  fail "CI wiring: steps with an if: other than one bash32 group: ${odd_ifs//$'\n'/, }"
+  wiring_failed=1
+fi
+
+# The checks that are no suite, so in none of the lists above: each is the
+# whole run of exactly one step of its job (#818).
+for gate_step in \
+  'validate|./scripts/validate-policy.sh --all' \
+  'validate|git diff --check "$(git hash-object -t tree /dev/null)" HEAD' \
+  'bash32|./scripts/validate-policy.sh --all'; do
+  job="${gate_step%%|*}"
+  if [[ "$(J="$job" R="${gate_step#*|}" yq -r '[.jobs[strenv(J)].steps[] | select(.run == strenv(R))] | length' "$workflow")" == 1 ]]; then
+    ok "CI wiring: the $job job has the step ${gate_step#*|}"
+  else
+    fail "CI wiring: the $job job must have one step that runs exactly: ${gate_step#*|}"
+    wiring_failed=1
+  fi
+done
+
+# The shellcheck step reads every script of the repo and every bash command
+# the repo applies to a home (#818). The step itself is run here, on this
+# tree, with a stub that notes what it is given: it must get the two sets
+# whole, at warning level, and its failure must be the step's. A command that is a template
+# (.tmpl) is not bash until rendered: test-dev-tunnel.sh checks its own.
+mkdir -p "$wiring/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$SHELLCHECK_SEEN"\nexit "$SHELLCHECK_RC"\n' > "$wiring/bin/shellcheck"
+chmod +x "$wiring/bin/shellcheck"
+shellcheck_run="$(yq -r '.jobs.validate.steps[] | select(.name == "shellcheck (warning and above)") | .run' "$workflow")"
+{
+  printf '%s\n' -S warning
+  (
+    cd "$DOTFILES_ROOT"
+    printf '%s\n' scripts/*.sh
+    find . -name .git -prune -o -type f -name 'executable_*' ! -name '*.tmpl' -print | sed 's|^\./||'
+  )
+} | LC_ALL=C sort > "$wiring/shellcheck-want"
+for shellcheck_rc in 0 1; do
+  : > "$wiring/shellcheck-args"
+  shellcheck_got=0
+  (cd "$DOTFILES_ROOT" && PATH="$wiring/bin:$PATH" SHELLCHECK_SEEN="$wiring/shellcheck-args" \
+    SHELLCHECK_RC="$shellcheck_rc" bash -e -c "$shellcheck_run") || shellcheck_got=$?
+  LC_ALL=C sort "$wiring/shellcheck-args" > "$wiring/shellcheck-seen"
+  if [[ "$shellcheck_got" -ne "$shellcheck_rc" ]]; then
+    fail "CI wiring: the shellcheck step ends with $shellcheck_got when shellcheck ends with $shellcheck_rc"
+    wiring_failed=1
+  else
+    ok "CI wiring: the shellcheck step ends as shellcheck does ($shellcheck_rc)"
+  fi
+done
+same_list "what the shellcheck step reads and the repo's scripts and commands" "$wiring/shellcheck-seen" "$wiring/shellcheck-want"
 
 # The checks this workflow reports are the required checks of
 # .github/repo-baseline.json (#487, #694): a job or bash32 group renamed or
