@@ -446,14 +446,22 @@ yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline
 same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
 
 # No job runs in a draft PR, and marking it ready starts them all (#783): a
-# job without the `if` takes a runner on every push to a draft.
-# shellcheck disable=SC2016 # the literal condition, not an expansion
-draft_jobs="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
-  | { grep -vxE '[a-z0-9-]+ \$\{\{ !github\.event\.pull_request\.draft \}\}' || true; } | sed 's/ .*//' | tr '\n' ' ')"
-if [[ -z "$draft_jobs" ]]; then
-  ok "CI wiring: no job runs in a draft PR"
+# job without the `if` takes a runner on every push to a draft. bash32, the
+# macOS job, runs in a PR only (#829); a Linux job with its `if` would leave
+# main unchecked.
+# shellcheck disable=SC2016 # the literal conditions, not expansions
+wrong_if="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
+  | while read -r job condition; do
+      want='${{ !github.event.pull_request.draft }}'
+      if [[ "$job" == bash32 ]]; then
+        want='${{ github.event_name == '"'pull_request'"' && !github.event.pull_request.draft }}'
+      fi
+      [[ "$condition" == "$want" ]] || printf '%s has %s, want %s; ' "$job" "$condition" "$want"
+    done)"
+if [[ -z "$wrong_if" ]]; then
+  ok "CI wiring: no job runs in a draft PR, and a push to main runs every job but bash32"
 else
-  fail "CI wiring: jobs without exactly 'if: \${{ !github.event.pull_request.draft }}': ${draft_jobs% }"
+  fail "CI wiring: the 'if' of these jobs: ${wrong_if%; }"
   wiring_failed=1
 fi
 
@@ -474,7 +482,7 @@ trigger_is() {
 # ready_for_review, without which nothing runs on the commit that was reviewed.
 trigger_is on \
   '{"pull_request":{"types":["opened","reopened","synchronize","ready_for_review"]},"push":{"branches":["main"]}}' \
-  "every PR starts the jobs when opened, reopened, pushed to or marked ready, and so does a push to main"
+  "every PR starts a run when opened, reopened, pushed to or marked ready, and so does a push to main"
 # A run cancelled at the commit that is merged leaves cancelled checks there,
 # and personal-merge-preflight wants every check of a required name to be a
 # success: only a push (synchronize), which brings another commit, cancels,

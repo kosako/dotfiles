@@ -3,8 +3,8 @@ name: validate
 # A draft PR runs nothing (#783): the macOS jobs wait for the few runners the
 # account shares, and a review round would only throw the result away. Every
 # job runs once the PR is marked ready (ready_for_review), and on each push
-# after that. A push to main and a PR that never was a draft are as before
-# (no pull_request in the event, or draft is false).
+# after that, and so they do in a PR that never was a draft. A push to main
+# runs the two Linux jobs only (#829, see the bash32 job).
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
@@ -53,13 +53,13 @@ env:
   CODEX_SHA256_DARWIN_ARM64: b293a0fcdd871900a44c0a4f40a1aa401b31e02854f790ebdb8bd5d1177fd1fe
 
 jobs:
-  # Every job has this `if`. A skipped job still leaves a check, on the very
-  # commit that is merged later, and GitHub takes a skipped check for a pass
-  # while personal-merge-preflight wants every check of a required name to be
-  # a success. So the names are expressions: GitHub shows a skipped job's as
-  # it is written here, and evaluated it would be another one as well. The
-  # bash32 job needs none: skipped, it has no group, so it reports no
-  # `bash32 (<group>)`.
+  # Every job has this `if` (bash32 a narrower one: a PR only). A skipped job
+  # still leaves a check, on the very commit that is merged later, and GitHub
+  # takes a skipped check for a pass while personal-merge-preflight wants every
+  # check of a required name to be a success. So the names are expressions:
+  # GitHub shows a skipped job's as it is written here, and evaluated it would
+  # be another one as well. The bash32 job needs none: skipped, it has no
+  # group, so it reports no `bash32 (<group>)`.
   validate:
     name: ${{ github.event.pull_request.draft && 'validate (draft, not run)' || 'validate' }}
     if: ${{ !github.event.pull_request.draft }}
@@ -158,9 +158,15 @@ jobs:
   # suites the same way, with chezmoi and codex pinned for macOS: the managed
   # files are applied on macOS, and the Claude settings modify script runs
   # there with /bin/sh, tr and jq (#382).
+  # Not on a push to main (#829): the six jobs waited there for the runners
+  # the PRs wait for, and those no runner took ended cancelled, so main showed
+  # red with nothing broken. In the last 100 such runs (to 2026-12-27) 73 of
+  # the 600 jobs got no runner, and none of the others found a defect. What
+  # only shows on macOS once two PRs meet in main is found by the next PR:
+  # its run checks the PR merged into main.
   bash32:
     name: bash32 (${{ matrix.group }})
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: macos-latest
     # The parts of test-doctor add up to 40-46 minutes here (five runs of
     # 2026-12-26; each case is a full doctor run, and process start-up is slow
