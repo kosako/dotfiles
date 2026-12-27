@@ -446,22 +446,33 @@ yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline
 same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
 
 # No job runs in a draft PR, and marking it ready starts them all (#783): a
-# job without the `if` takes a runner on every push to a draft. bash32, the
-# macOS job, runs in a PR only (#829); a Linux job with its `if` would leave
-# main unchecked.
+# job without the `if` takes a runner on every push to a draft. A macOS job
+# runs in a PR only (#829), and a Linux job on a push to main as well: with
+# the other `if` it would leave main unchecked. So would `needs`: a job that
+# needs a skipped one is skipped too.
+#
+# job_problems — from lines of `job|runs-on|needs|if`, what is wrong with each.
+# A function, since bash 3.2 cannot parse a case inside $( ).
 # shellcheck disable=SC2016 # the literal conditions, not expansions
-wrong_if="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
-  | while read -r job condition; do
-      want='${{ !github.event.pull_request.draft }}'
-      if [[ "$job" == bash32 ]]; then
-        want='${{ github.event_name == '"'pull_request'"' && !github.event.pull_request.draft }}'
-      fi
-      [[ "$condition" == "$want" ]] || printf '%s has %s, want %s; ' "$job" "$condition" "$want"
-    done)"
-if [[ -z "$wrong_if" ]]; then
-  ok "CI wiring: no job runs in a draft PR, and a push to main runs every job but bash32"
+job_problems() {
+  local job runner needs condition want
+  while IFS='|' read -r job runner needs condition; do
+    case "$runner" in
+      ubuntu-*) want='${{ !github.event.pull_request.draft }}' ;;
+      macos-*) want='${{ github.event_name == '"'pull_request'"' && !github.event.pull_request.draft }}' ;;
+      *) printf '%s runs on %s, neither ubuntu-* nor macos-*; ' "$job" "$runner"; continue ;;
+    esac
+    [[ "$condition" == "$want" ]] || printf '%s has the if %s, want %s; ' "$job" "$condition" "$want"
+    [[ "$needs" == none ]] || printf '%s needs %s; ' "$job" "$needs"
+  done
+}
+wrong_jobs="$(yq -r '.jobs | to_entries | .[]
+    | [.key, ([.value["runs-on"]] | flatten | join(",")), ([.value.needs // "none"] | flatten | join(",")), .value.if // "none"]
+    | join("|")' "$workflow" | job_problems)"
+if [[ -z "$wrong_jobs" ]]; then
+  ok "CI wiring: no job runs in a draft PR, and a push to main runs the Linux jobs only"
 else
-  fail "CI wiring: the 'if' of these jobs: ${wrong_if%; }"
+  fail "CI wiring: ${wrong_jobs%; }"
   wiring_failed=1
 fi
 

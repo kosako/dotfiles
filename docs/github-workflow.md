@@ -58,8 +58,9 @@ merge した後の main では、Linux の `validate` と `render` だけが走�
 取り合い、runner が来ずに取り消された job で、失敗の無い main が赤く見えていたため。直近 100 本の run では、macOS の job が見つけた
 不具合は無かった(2026-12-27 に集計)。
 
-限界は、PR の CI が始まった後に main が進むと、merge した後の main が macOS で検査されないこと(直近 60 本の PR のうち 17 本)。
-この組み合わせで macOS だけの不具合が出たら、次の PR の CI で見つかる。PR の CI は、始まった時点の main と合わせた内容を検査する。
+限界は、PR の CI の run が作られた後に main が進むと、merge した後の main が macOS で検査されないこと(直近 60 本の PR のうち 17 本)。
+PR の CI が検査するのは、run が作られた時点の main と合わせた内容で、やり直しても変わらない。この組み合わせで macOS だけの不具合が
+出たら、その main を含む後の PR の CI で、再現すれば見つかる。
 
 推奨 branch 名(`<種別>/<Issue 番号>-<要約>`。種別は `feat` / `fix` / `docs` / `chore` / `refactor` など):
 

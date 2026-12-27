@@ -162,8 +162,8 @@ jobs:
   # the PRs wait for, and those no runner took ended cancelled, so main showed
   # red with nothing broken. In the last 100 such runs (to 2026-12-27) 73 of
   # the 600 jobs got no runner, and none of the others found a defect. What
-  # only shows on macOS once two PRs meet in main is found by the next PR:
-  # its run checks the PR merged into main.
+  # only shows on macOS once two PRs meet in main is left to a later PR's
+  # run, which checks the PR merged into the main of the time it was created.
   bash32:
     name: bash32 (${{ matrix.group }})
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
