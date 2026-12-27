@@ -52,6 +52,16 @@ CI は draft の PR では走らない(#783)。review の指摘を直すたび�
 - 実行中の CI を取り消すのは、新しい commit を push したときだけ。手で取り消した run の check は、その commit に `cancelled` のまま残り、
   merge 前の検査が通らない。`gh run rerun <run の ID>` で同じ run をやり直す。
 
+### main への push と CI
+
+merge した後の main では、Linux の `validate` と `render` だけが走り、macOS の `bash32` は走らない(#829)。macOS の runner を PR と
+取り合い、runner が来ずに取り消された job で、失敗の無い main が赤く見えていたため。直近 100 本の run では、macOS の job が見つけた
+不具合は無かった(2026-12-27 に集計)。
+
+限界は、PR の CI の run が作られた後に main が進むと、merge した後の main が macOS で検査されないこと(直近 60 本の PR のうち 17 本)。
+PR の CI が検査するのは、run が作られた時点の main と合わせた内容で、やり直しても変わらない。この組み合わせで macOS だけの不具合が
+出たら、その main を含む後の PR の CI で、再現すれば見つかる。
+
 推奨 branch 名(`<種別>/<Issue 番号>-<要約>`。種別は `feat` / `fix` / `docs` / `chore` / `refactor` など):
 
 ```text

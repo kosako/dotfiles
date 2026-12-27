@@ -446,14 +446,40 @@ yq -p json -o yaml -r '.required_checks[]' "$DOTFILES_ROOT/.github/repo-baseline
 same_list "the checks CI reports and the required_checks of .github/repo-baseline.json" "$wiring/checks" "$wiring/required"
 
 # No job runs in a draft PR, and marking it ready starts them all (#783): a
-# job without the `if` takes a runner on every push to a draft.
-# shellcheck disable=SC2016 # the literal condition, not an expansion
-draft_jobs="$(yq -r '.jobs | to_entries | .[] | .key + " " + (.value.if // "none")' "$workflow" \
-  | { grep -vxE '[a-z0-9-]+ \$\{\{ !github\.event\.pull_request\.draft \}\}' || true; } | sed 's/ .*//' | tr '\n' ' ')"
-if [[ -z "$draft_jobs" ]]; then
-  ok "CI wiring: no job runs in a draft PR"
+# job without the `if` takes a runner on every push to a draft. A macOS job
+# runs in a PR only (#829), and a Linux job on a push to main as well: with
+# the other `if` it would leave main unchecked. So would `needs`: a job that
+# needs a skipped one is skipped too. The three jobs of today stay on their
+# system, or a changed runner and `if` together would pass.
+#
+# job_problems — from lines of `job|runs-on|needs|if`, what is wrong with each.
+# A function, since bash 3.2 cannot parse a case inside $( ).
+# shellcheck disable=SC2016 # the literal conditions, not expansions
+job_problems() {
+  local job runner needs condition system want
+  while IFS='|' read -r job runner needs condition; do
+    case "$job" in
+      validate | render) system=ubuntu ;;
+      bash32) system=macos ;;
+      *) system="${runner%%-*}" ;;
+    esac
+    [[ "$runner" == "$system"-* ]] || printf '%s runs on %s, want %s-*; ' "$job" "$runner" "$system"
+    case "$system" in
+      ubuntu) want='${{ !github.event.pull_request.draft }}' ;;
+      macos) want='${{ github.event_name == '"'pull_request'"' && !github.event.pull_request.draft }}' ;;
+      *) printf '%s runs on %s, neither ubuntu-* nor macos-*; ' "$job" "$runner"; continue ;;
+    esac
+    [[ "$condition" == "$want" ]] || printf '%s has the if %s, want %s; ' "$job" "$condition" "$want"
+    [[ "$needs" == none ]] || printf '%s needs %s; ' "$job" "$needs"
+  done
+}
+wrong_jobs="$(yq -r '.jobs | to_entries | .[]
+    | [.key, ([.value["runs-on"]] | flatten | join(",")), ([.value.needs // "none"] | flatten | join(",")), .value.if // "none"]
+    | join("|")' "$workflow" | job_problems)"
+if [[ -z "$wrong_jobs" ]]; then
+  ok "CI wiring: no job runs in a draft PR, and a push to main runs the Linux jobs only"
 else
-  fail "CI wiring: jobs without exactly 'if: \${{ !github.event.pull_request.draft }}': ${draft_jobs% }"
+  fail "CI wiring: ${wrong_jobs%; }"
   wiring_failed=1
 fi
 
@@ -474,7 +500,7 @@ trigger_is() {
 # ready_for_review, without which nothing runs on the commit that was reviewed.
 trigger_is on \
   '{"pull_request":{"types":["opened","reopened","synchronize","ready_for_review"]},"push":{"branches":["main"]}}' \
-  "every PR starts the jobs when opened, reopened, pushed to or marked ready, and so does a push to main"
+  "every PR starts a run when opened, reopened, pushed to or marked ready, and so does a push to main"
 # A run cancelled at the commit that is merged leaves cancelled checks there,
 # and personal-merge-preflight wants every check of a required name to be a
 # success: only a push (synchronize), which brings another commit, cancels,
