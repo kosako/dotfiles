@@ -578,29 +578,38 @@ fi
 #     ends is gone, and bash has reaped it, before the runner looks for it
 #     among its children. bash 5 then writes its own "Killed" report at that
 #     command substitution, on the output that is not read, and the suites
-#     kept running until it was. The runner's kill waits here until what it
-#     killed is gone (reaped-first tells that it was). Only for suites that
-#     end at the TERM: every KILL of a process waits like this. Not for bash
-#     3.2 (the bash32 job): it writes no report there, and reaps no child
-#     while a trap runs, so the order cannot be forced.
+#     kept running until it was. The runner's kill waits here, in the trap
+#     that cut its wait for the cat short, until the cat is gone, and notes
+#     that in reaped-first. An INT that came before that wait makes no such
+#     order (the wait itself takes the report): the run is made again. Not
+#     for a runner on bash 3.2 (the bash32 job): it writes no report there,
+#     and reaps no child while a trap runs, so the order cannot be forced.
 printf '%s\n' 'unset BASH_ENV' \
   'kill() {' \
-  '  local rc=0 end' \
+  '  local rc=0 end at="$BASH_COMMAND"' \
   '  builtin kill "$@" || rc=$?' \
-  '  if [[ "$rc" -eq 0 && "$1" == -KILL && "${2-}" != -- ]]; then' \
+  '  if [[ "$rc" -eq 0 && "$1" == -KILL && "$at" == "wait \"\$out_child\""* ]]; then' \
   '    end=$((SECONDS + 5))' \
   '    while builtin kill -0 "$2" 2>/dev/null && ((SECONDS < end)); do :; done' \
   '    builtin kill -0 "$2" 2>/dev/null || : > "$FAKE_STATE/reaped-first"' \
   '  fi' \
   '  return "$rc"' \
   '}' > "$fixture/reap-first.bash"
+# The bash the runner starts with (its shebang takes it from PATH), which
+# need not be the one this suite runs with.
+runner_bash="$(bash -c 'printf "%s\n" "${BASH_VERSINFO[0]}"')"
 gate="$(ci_gate command -v python3)"
-if [[ "${BASH_VERSINFO[0]}" -lt 5 ]]; then
-  ok "test skipped: a log print gone before the runner looks for it needs bash 5"
+if [[ "$runner_bash" -lt 5 ]]; then
+  ok "test skipped: a log print gone before the runner looks for it needs a runner on bash 5"
 elif [[ "$gate" == run ]]; then
-  stall_env="$fixture/reap-first.bash"
-  stall_run test-held-sleep.sh test-loud.sh
-  if [[ "$stall_full" -eq 1 && -e "$st/reaped-first" && "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] \
+  for ((try = 0; try < 5; try++)); do
+    stall_env="$fixture/reap-first.bash"
+    stall_run test-held-sleep.sh test-loud.sh
+    [[ ! -e "$st/reaped-first" ]] || break
+  done
+  if [[ ! -e "$st/reaped-first" ]]; then
+    stall_failed "setup: in 5 runs, no INT cut the runner's wait for the log print short with the print gone first"
+  elif [[ "$stall_full" -eq 1 && "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] \
     && stall_output_closed \
     && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
     && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
