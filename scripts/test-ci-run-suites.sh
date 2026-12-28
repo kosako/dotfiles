@@ -363,6 +363,15 @@ stall_output_closed() {
     && grep -Eq '^::group::test-loud\.sh: ok, [0-9]+s \(again, whole: the signal cut its print above\)$' <<< "$out" \
     && [[ "$(awk 'length($0) == 1048576' <<< "$out" | wc -l | tr -d ' ')" -eq 1 ]]
 }
+# stall_held_stopped — a stall_run of test-held-sleep.sh and test-loud.sh
+# ended as it must (cases 9 and 15): the held suite stopped while the output
+# was not read, the runner ended by the signal, its output closed, and no
+# writer or log print left.
+stall_held_stopped() {
+  [[ "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] && stall_output_closed \
+    && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
+    && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"
+}
 stall_failed() {
   printf 'held left: %s, left: %s\n' "${held_left:-none}" "${left:-none}" >&2
   out="$(cut -c 1-200 <<< "$out" | tail -30)"
@@ -375,9 +384,7 @@ stall_failed() {
 #    the cut log's group and workflow commands closed and the log printed
 #    again whole, and no writer or log print left behind.
 stall_run test-held-sleep.sh test-loud.sh
-if [[ "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] && stall_output_closed \
-  && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
-  && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
+if stall_held_stopped; then
   ok "test passed: INT while the output is not read stops the suites first, then prints the cut log again and ends by the signal"
 else
   stall_failed "INT while the output is not read (want exit 130)"
@@ -581,9 +588,10 @@ fi
 #     kept running until it was. The runner's kill waits here, in the trap
 #     that cut its wait for the cat short, until the cat is gone, and notes
 #     that in reaped-first. An INT that came before that wait makes no such
-#     order (the wait itself takes the report): the run is made again. Not
-#     for a runner on bash 3.2 (the bash32 job): it writes no report there,
-#     and reaps no child while a trap runs, so the order cannot be forced.
+#     order (the wait itself takes the report): such a run must stop the
+#     suites all the same, and another one is made. Not for a runner on bash
+#     3.2 (the bash32 job): it writes no report there, and reaps no child
+#     while a trap runs, so the order cannot be forced.
 printf '%s\n' 'unset BASH_ENV' \
   'kill() {' \
   '  local rc=0 end at="$BASH_COMMAND"' \
@@ -605,18 +613,15 @@ elif [[ "$gate" == run ]]; then
   for ((try = 0; try < 5; try++)); do
     stall_env="$fixture/reap-first.bash"
     stall_run test-held-sleep.sh test-loud.sh
+    if [[ "$stall_full" -ne 1 ]] || ! stall_held_stopped; then
+      stall_failed "INT while the output is not read, the log print gone first (want exit 130, the suites stopped first)"
+    fi
     [[ ! -e "$st/reaped-first" ]] || break
   done
   if [[ ! -e "$st/reaped-first" ]]; then
     stall_failed "setup: in 5 runs, no INT cut the runner's wait for the log print short with the print gone first"
-  elif [[ "$stall_full" -eq 1 && "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] \
-    && stall_output_closed \
-    && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
-    && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
-    ok "test passed: a log print gone before the runner looks for it does not keep a suite running while the output is not read"
-  else
-    stall_failed "INT while the output is not read, the log print gone first (want exit 130, the suites stopped first)"
   fi
+  ok "test passed: a log print gone before the runner looks for it does not keep a suite running while the output is not read"
 elif [[ "$gate" == fail ]]; then
   fail "test failed: python3 is required on CI for the case of a log print gone first"
   exit 1
