@@ -255,7 +255,9 @@ done
 # process matching $stall_held_re), to be stopped while the output is still
 # not read, then read the output. Sets rc, out, held_left (a held suite still
 # running after the wait) and left (a writer or log print of the runner left
-# behind). The stall_* settings are reset to their defaults after each run.
+# behind). A file named in $stall_env is sourced by the runner's bash as it
+# starts (BASH_ENV). The stall_* settings are reset to their defaults after
+# each run.
 # fifo_full FIFO — a non-blocking write of one newline to FIFO fails with
 # EAGAIN: the pipe is full. A newline it does write is one more line break in
 # the output. Needs python3 (have_python3).
@@ -275,7 +277,7 @@ sys.exit(1)' "$1"
 fake test-loud.sh 'head -c 1048576 /dev/zero | tr "\0" x; : > "$FAKE_STATE/loud-done"'
 fake test-held-sleep.sh ': > "$FAKE_STATE/held-up"; exec sleep "3005.$FAKE_SLEEP"'
 stall_defaults() {
-  stall_jobs=2 stall_path="$PATH" stall_wait=100 stall_ready="loud-done"
+  stall_jobs=2 stall_path="$PATH" stall_wait=100 stall_ready="loud-done" stall_env=""
   stall_held_re="^sleep 3005[.]$sleep_digits\$"
 }
 # stall_is_ready — every file named in $stall_ready is in the state dir.
@@ -296,7 +298,8 @@ stall_run() {
   sleep "3009.$sleep_digits" < "$fixture/out.fifo" &
   hold_pid=$!
   set -m
-  PATH="$stall_path" TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" "$runner" --jobs "$stall_jobs" "$@" \
+  PATH="$stall_path" BASH_ENV="$stall_env" TMPDIR="$fixture/rtmp" FAKE_STATE="$st" FAKE_SLEEP="$sleep_digits" \
+    "$runner" --jobs "$stall_jobs" "$@" \
     > "$fixture/out.fifo" 2>&1 < /dev/null &
   stall_pid=$!
   set +m
@@ -569,6 +572,47 @@ else
   printf 'left: %s\n' "${left:-none}" >&2
   pkill -KILL -f "$sleep_match" 2>/dev/null || true
   case_failed "INT to a runner with stderr closed (want the TERM trap run and exit 130)"
+fi
+
+# 15) Case 9 with the order of a rare failure forced (#814): the cat the INT
+#     ends is gone, and bash has reaped it, before the runner looks for it
+#     among its children. bash 5 then writes its own "Killed" report at that
+#     command substitution, on the output that is not read, and the suites
+#     kept running until it was. The runner's kill waits here until what it
+#     killed is gone (reaped-first tells that it was). Only for suites that
+#     end at the TERM: every KILL of a process waits like this. Not for bash
+#     3.2 (the bash32 job): it writes no report there, and reaps no child
+#     while a trap runs, so the order cannot be forced.
+printf '%s\n' 'unset BASH_ENV' \
+  'kill() {' \
+  '  local rc=0 end' \
+  '  builtin kill "$@" || rc=$?' \
+  '  if [[ "$rc" -eq 0 && "$1" == -KILL && "${2-}" != -- ]]; then' \
+  '    end=$((SECONDS + 5))' \
+  '    while builtin kill -0 "$2" 2>/dev/null && ((SECONDS < end)); do :; done' \
+  '    builtin kill -0 "$2" 2>/dev/null || : > "$FAKE_STATE/reaped-first"' \
+  '  fi' \
+  '  return "$rc"' \
+  '}' > "$fixture/reap-first.bash"
+gate="$(ci_gate command -v python3)"
+if [[ "${BASH_VERSINFO[0]}" -lt 5 ]]; then
+  ok "test skipped: a log print gone before the runner looks for it needs bash 5"
+elif [[ "$gate" == run ]]; then
+  stall_env="$fixture/reap-first.bash"
+  stall_run test-held-sleep.sh test-loud.sh
+  if [[ "$stall_full" -eq 1 && -e "$st/reaped-first" && "$rc" -eq 130 && -z "${held_left// /}" && -z "${left// /}" ]] \
+    && stall_output_closed \
+    && grep -Eq '^::group::test-held-sleep\.sh: stopped by SIGINT \(exit 143\), [0-9]+s$' <<< "$out" \
+    && grep -Fxq '[fail] ci-run-suites.sh: SIGINT: stopped test-held-sleep.sh' <<< "$out"; then
+    ok "test passed: a log print gone before the runner looks for it does not keep a suite running while the output is not read"
+  else
+    stall_failed "INT while the output is not read, the log print gone first (want exit 130, the suites stopped first)"
+  fi
+elif [[ "$gate" == fail ]]; then
+  fail "test failed: python3 is required on CI for the case of a log print gone first"
+  exit 1
+else
+  warn "skipped the case of a log print gone first: python3 not found"
 fi
 
 ok "ci-run-suites tests passed"

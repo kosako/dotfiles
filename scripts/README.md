@@ -385,7 +385,8 @@ CI の job の中で test suite を並べて回す(#694)。
   suite を止めるため)。書き込み(1 行の printf と log の cat)はすべて background の子で行って待つので、signal の時点で書いていた
   子は止められる(子の pid は控えた後でだけ止め、`$!` を推し量らない)。途中で切れた log は、group を閉じてから丸ごと出し直す。
   suite を起動している途中の signal では、それ以上 suite を起動しない(#700)。止める間に kill_tree が出す警告は溜めておき、止めた後に
-  出す。止める間は stderr を捨て、bash が出す suite の終わりの報告(`Killed: 9`)で待たない。stderr が閉じていれば、そのまま止める(#701)。log の group を閉じる行を signal が
+  出す。止める間は stderr を捨て、bash が出す suite の終わりの報告(`Killed: 9`)で待たない。stderr が閉じていれば、そのまま止める(#701)。
+  止めた書き込みの子について bash が出す報告も捨てる(#814)。log の group を閉じる行を signal が
   省いたときは、止めた後に閉じ直す(#702)。閉じた後に signal が来たときは、閉じる行が 2 回出る。
   最後の suite が終わった後やまとめを書いている間の signal でも、同じ signal で終わる。CI の step は `exec` で起動するので、
   cancel の SIGINT がここに届く。

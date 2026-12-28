@@ -172,14 +172,16 @@ output_child() {
   # write: wait again while it is still a child of this shell (a pid once
   # taken by wait may be another process's by now, so kill -0 cannot tell).
   if [[ "$rc" -gt 128 ]]; then
-    while child_running "$out_child"; do
+    while child_running "$out_child" 2>/dev/null; do
       rc=0
       wait "$out_child" 2>/dev/null || rc=$?
     done
   fi
   # bash reports a background child a signal ended ("Killed: 9") on its own
   # stderr, which may be the output that does not drain: the report is taken
-  # here, by a wait whose stderr goes nowhere (127 once it was taken).
+  # here, by a wait whose stderr goes nowhere (127 once it was taken). bash 5
+  # writes it earlier, at the command substitution of child_running, when the
+  # child is gone by then: the stderr of that call goes nowhere too (#814).
   wait "$out_child" 2>/dev/null || true
   out_child=""
   return "$rc"
