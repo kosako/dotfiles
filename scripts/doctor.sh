@@ -85,6 +85,112 @@ if [[ -n "${CLAUDE_CONFIG_DIR:-}" && "${CLAUDE_CONFIG_DIR%/}" != "$HOME/.claude"
   claude_config_elsewhere="$CLAUDE_CONFIG_DIR"
 fi
 
+# ---- bounded external-command probe ----
+# doctor asks a few external commands for an answer it wants but must not
+# wait for forever: a broken herdr could block (#225), as a signed-out
+# `op whoami` did on the 1Password app's unlock prompt (#231; doctor no
+# longer runs op, #662). The rule, set by the herdr section under Codex
+# review (PR #226) and shared here since #231: every such probe runs under
+# one deadline, reads no terminal input, uses no temp file (a failing mktemp
+# must not break the report-only contract), and its output is adopted only
+# on a clean exit 0 (or an exit status whose output the probed command's
+# contract defines).
+# A command that gives no exit status in time (hung, so killed at the
+# deadline) is reported as "not checked", never as a partial answer read as
+# a definite one; what a prompt non-zero exit means is the caller's call
+# (herdr: currency not checked). At the deadline, and
+# when doctor itself is interrupted, the probe's whole process tree is
+# reaped.
+#
+# bounded_probe CMD [ARG...]
+# Run CMD with stdin from /dev/null and stderr discarded for at most
+# $probe_deadline seconds. On return, probe_rc holds CMD's exit status ("" when
+# none arrived in time: killed at the deadline), probe_lines its stdout
+# (newline-terminated lines, blank lines dropped) and probe_text the same with
+# the blank lines, one more of them at its end — complete only when probe_rc
+# is set; callers adopt it on 0 (the usage reader also reads the
+# reason line of its contract's exit 2).
+probe_deadline=5
+probe_job=""
+probe_launching=0
+probe_rc=""
+probe_lines=""
+probe_text=""
+# probe_cleanup — reap the probe's process substitution (and thus the probe
+# and anything it forked) if it is still alive; also the INT / TERM / EXIT
+# handler below, so an interrupted doctor leaves no probe behind. The probe
+# is identified by the substitution's pid, which bash exposes as $! the
+# moment `exec 3< <(...)` returns, so there is no window in which the probe
+# exists but is unknown: an interrupt landing before `probe_job` is
+# assigned finds it through $! — trusted only while the launch is in flight
+# AND it is a live child of this doctor, because a stale $! from an earlier
+# process substitution could have been reused by an unrelated process. bash
+# 3.2 errors on an unset $! under set -u, so it is read in a subshell with
+# -u off (Codex review, PR #226 rounds 3-4). The traps also end a report
+# write in flight (report_write_stop, #378), after ignoring INT and TERM so
+# a second signal cannot cut that short.
+probe_cleanup() {
+  local job
+  job="$probe_job"
+  if [[ -z "$job" && "$probe_launching" == 1 ]]; then
+    job="$( ( set +u; printf '%s' "$!" ) 2>/dev/null || true)"
+    if [[ -n "$job" ]] && ! pgrep -P $$ 2>/dev/null | grep -qx "$job"; then
+      job=""
+    fi
+  fi
+  if [[ -n "$job" ]] && kill -0 "$job" 2>/dev/null; then
+    # The whole tree, each process stopped before its children are listed
+    # (lib-policy.sh): a wrapper on PATH that starts its next command when
+    # the one before is killed would otherwise leave that one behind (#423).
+    kill_tree "$job"
+  fi
+  probe_job=""
+  return 0
+}
+trap 'trap "" INT TERM; report_write_stop; probe_cleanup' EXIT
+trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - INT; kill -INT $$' INT
+trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - TERM; kill -TERM $$' TERM
+# Bounded run WITHOUT a temp file: the probe's stdout comes through a
+# process substitution whose subshell appends the probe's exit status as a
+# status line (a per-call nonce, then the status), preceded by a newline of
+# its own so an output that ends
+# without one cannot swallow it (the blank line that adds is dropped); each
+# read carries the remaining deadline. A read that fails while the deadline
+# has not produced the status line is the deadline (bash 3.2's read -t
+# returns 1 there, 4+ returns >128, so neither status is relied on): the
+# tree is killed and nothing is adopted. Only output whose status line was
+# seen is adopted: a clean exit 0, or a non-zero exit whose output the probed
+# command's contract defines (the usage reader's exit 2 reason line).
+bounded_probe() {
+  local started remaining line sentinel
+  probe_rc=""
+  probe_lines=""
+  probe_text=""
+  started=$SECONDS
+  # The exit-status line carries a per-call nonce the probed command never
+  # sees (it is not exported), so a line it prints cannot pass for its own
+  # exit status (#335; a forged `__rc=0` read as a pass, any other text was
+  # shown raw).
+  sentinel="__doctor_probe_rc_${RANDOM}${RANDOM}${RANDOM}_$$="
+  probe_launching=1
+  exec 3< <({ if "$@" 2>/dev/null </dev/null; then printf '\n%s0\n' "$sentinel"; else printf '\n%s%s\n' "$sentinel" "$?"; fi; } 2>/dev/null)
+  probe_job=$!
+  probe_launching=0
+  while :; do
+    remaining=$(( probe_deadline - (SECONDS - started) ))
+    (( remaining > 0 )) || break
+    IFS= read -r -t "$remaining" line <&3 || break
+    case "$line" in
+      "$sentinel"*) probe_rc="${line#"$sentinel"}"; break ;;
+      "") ;;
+      *) probe_lines+="$line"$'\n' ;;
+    esac
+    probe_text+="$line"$'\n'
+  done
+  probe_cleanup
+  exec 3<&-
+}
+
 # chezmoi_ask ARG... — run `chezmoi ARG...` once (#764). chezmoi_out is its
 # stdout, chezmoi_rc its exit status, or "locked" when it failed because
 # another chezmoi holds the state lock (an apply keeps it while it waits for
@@ -1264,112 +1370,6 @@ if [[ "$corepack_mode" == "enable" ]] && command -v corepack >/dev/null 2>&1; th
     fi
   done
 fi
-
-# ---- bounded external-command probe ----
-# doctor asks a few external commands for an answer it wants but must not
-# wait for forever: a broken herdr could block (#225), as a signed-out
-# `op whoami` did on the 1Password app's unlock prompt (#231; doctor no
-# longer runs op, #662). The rule, set by the herdr section under Codex
-# review (PR #226) and shared here since #231: every such probe runs under
-# one deadline, reads no terminal input, uses no temp file (a failing mktemp
-# must not break the report-only contract), and its output is adopted only
-# on a clean exit 0 (or an exit status whose output the probed command's
-# contract defines).
-# A command that gives no exit status in time (hung, so killed at the
-# deadline) is reported as "not checked", never as a partial answer read as
-# a definite one; what a prompt non-zero exit means is the caller's call
-# (herdr: currency not checked). At the deadline, and
-# when doctor itself is interrupted, the probe's whole process tree is
-# reaped.
-#
-# bounded_probe CMD [ARG...]
-# Run CMD with stdin from /dev/null and stderr discarded for at most
-# $probe_deadline seconds. On return, probe_rc holds CMD's exit status ("" when
-# none arrived in time: killed at the deadline), probe_lines its stdout
-# (newline-terminated lines, blank lines dropped) and probe_text the same with
-# the blank lines, one more of them at its end — complete only when probe_rc
-# is set; callers adopt it on 0 (the usage reader also reads the
-# reason line of its contract's exit 2).
-probe_deadline=5
-probe_job=""
-probe_launching=0
-probe_rc=""
-probe_lines=""
-probe_text=""
-# probe_cleanup — reap the probe's process substitution (and thus the probe
-# and anything it forked) if it is still alive; also the INT / TERM / EXIT
-# handler below, so an interrupted doctor leaves no probe behind. The probe
-# is identified by the substitution's pid, which bash exposes as $! the
-# moment `exec 3< <(...)` returns, so there is no window in which the probe
-# exists but is unknown: an interrupt landing before `probe_job` is
-# assigned finds it through $! — trusted only while the launch is in flight
-# AND it is a live child of this doctor, because a stale $! from an earlier
-# process substitution could have been reused by an unrelated process. bash
-# 3.2 errors on an unset $! under set -u, so it is read in a subshell with
-# -u off (Codex review, PR #226 rounds 3-4). The traps also end a report
-# write in flight (report_write_stop, #378), after ignoring INT and TERM so
-# a second signal cannot cut that short.
-probe_cleanup() {
-  local job
-  job="$probe_job"
-  if [[ -z "$job" && "$probe_launching" == 1 ]]; then
-    job="$( ( set +u; printf '%s' "$!" ) 2>/dev/null || true)"
-    if [[ -n "$job" ]] && ! pgrep -P $$ 2>/dev/null | grep -qx "$job"; then
-      job=""
-    fi
-  fi
-  if [[ -n "$job" ]] && kill -0 "$job" 2>/dev/null; then
-    # The whole tree, each process stopped before its children are listed
-    # (lib-policy.sh): a wrapper on PATH that starts its next command when
-    # the one before is killed would otherwise leave that one behind (#423).
-    kill_tree "$job"
-  fi
-  probe_job=""
-  return 0
-}
-trap 'trap "" INT TERM; report_write_stop; probe_cleanup' EXIT
-trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - INT; kill -INT $$' INT
-trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - TERM; kill -TERM $$' TERM
-# Bounded run WITHOUT a temp file: the probe's stdout comes through a
-# process substitution whose subshell appends the probe's exit status as a
-# status line (a per-call nonce, then the status), preceded by a newline of
-# its own so an output that ends
-# without one cannot swallow it (the blank line that adds is dropped); each
-# read carries the remaining deadline. A read that fails while the deadline
-# has not produced the status line is the deadline (bash 3.2's read -t
-# returns 1 there, 4+ returns >128, so neither status is relied on): the
-# tree is killed and nothing is adopted. Only output whose status line was
-# seen is adopted: a clean exit 0, or a non-zero exit whose output the probed
-# command's contract defines (the usage reader's exit 2 reason line).
-bounded_probe() {
-  local started remaining line sentinel
-  probe_rc=""
-  probe_lines=""
-  probe_text=""
-  started=$SECONDS
-  # The exit-status line carries a per-call nonce the probed command never
-  # sees (it is not exported), so a line it prints cannot pass for its own
-  # exit status (#335; a forged `__rc=0` read as a pass, any other text was
-  # shown raw).
-  sentinel="__doctor_probe_rc_${RANDOM}${RANDOM}${RANDOM}_$$="
-  probe_launching=1
-  exec 3< <({ if "$@" 2>/dev/null </dev/null; then printf '\n%s0\n' "$sentinel"; else printf '\n%s%s\n' "$sentinel" "$?"; fi; } 2>/dev/null)
-  probe_job=$!
-  probe_launching=0
-  while :; do
-    remaining=$(( probe_deadline - (SECONDS - started) ))
-    (( remaining > 0 )) || break
-    IFS= read -r -t "$remaining" line <&3 || break
-    case "$line" in
-      "$sentinel"*) probe_rc="${line#"$sentinel"}"; break ;;
-      "") ;;
-      *) probe_lines+="$line"$'\n' ;;
-    esac
-    probe_text+="$line"$'\n'
-  done
-  probe_cleanup
-  exec 3<&-
-}
 
 section "software catalog (report-only)"
 # Drift between packages.yaml and what is actually installed. report_catalog_drift
