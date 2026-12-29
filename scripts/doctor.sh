@@ -85,30 +85,161 @@ if [[ -n "${CLAUDE_CONFIG_DIR:-}" && "${CLAUDE_CONFIG_DIR%/}" != "$HOME/.claude"
   claude_config_elsewhere="$CLAUDE_CONFIG_DIR"
 fi
 
-# chezmoi_ask ARG... — run `chezmoi ARG...` once (#764). chezmoi_out is its
-# stdout, chezmoi_rc its exit status, or "locked" when it failed because
-# another chezmoi holds the state lock (an apply keeps it while it waits for
-# an answer; chezmoi itself gives up after a second). That error is the last
-# line of stderr, whole: another error can quote it. The text can hold what
-# the config holds, so it is compared here and never shown.
+# ---- bounded external-command probe ----
+# doctor asks a few external commands for an answer it wants but must not
+# wait for forever: a broken herdr could block (#225), as a signed-out
+# `op whoami` did on the 1Password app's unlock prompt (#231; doctor no
+# longer runs op, #662). The rule, set by the herdr section under Codex
+# review (PR #226) and shared here since #231: every such probe runs under
+# one deadline, reads no terminal input, uses no temp file (a failing mktemp
+# must not break the report-only contract), and its output is adopted only
+# on a clean exit 0 (or an exit status whose output the probed command's
+# contract defines).
+# A command that gives no exit status in time (hung, so killed at the
+# deadline) is reported as "not checked", never as a partial answer read as
+# a definite one; what a prompt non-zero exit means is the caller's call
+# (herdr: currency not checked). At the deadline, and
+# when doctor itself is interrupted, the probe's whole process tree is
+# reaped.
+#
+# bounded_probe CMD [ARG...]
+# Run CMD with stdin from /dev/null and stderr discarded for at most
+# $probe_deadline seconds. On return, probe_rc holds CMD's exit status ("" when
+# none arrived in time: killed at the deadline), probe_lines its stdout
+# (newline-terminated lines, blank lines dropped) and probe_text the same with
+# the blank lines, one more of them at its end — complete only when probe_rc
+# is set; callers adopt it on 0 (the usage reader also reads the
+# reason line of its contract's exit 2).
+probe_deadline=5
+probe_job=""
+probe_launching=0
+probe_rc=""
+probe_lines=""
+probe_text=""
+# probe_cleanup — reap the probe's process substitution (and thus the probe
+# and anything it forked) if it is still alive; also the INT / TERM / EXIT
+# handler below, so an interrupted doctor leaves no probe behind. The probe
+# is identified by the substitution's pid, which bash exposes as $! the
+# moment `exec 3< <(...)` returns, so there is no window in which the probe
+# exists but is unknown: an interrupt landing before `probe_job` is
+# assigned finds it through $! — trusted only while the launch is in flight
+# AND it is a live child of this doctor, because a stale $! from an earlier
+# process substitution could have been reused by an unrelated process. bash
+# 3.2 errors on an unset $! under set -u, so it is read in a subshell with
+# -u off (Codex review, PR #226 rounds 3-4). The traps also end a report
+# write in flight (report_write_stop, #378), after ignoring INT and TERM so
+# a second signal cannot cut that short.
+probe_cleanup() {
+  local job
+  job="$probe_job"
+  if [[ -z "$job" && "$probe_launching" == 1 ]]; then
+    job="$( ( set +u; printf '%s' "$!" ) 2>/dev/null || true)"
+    if [[ -n "$job" ]] && ! pgrep -P $$ 2>/dev/null | grep -qx "$job"; then
+      job=""
+    fi
+  fi
+  if [[ -n "$job" ]] && kill -0 "$job" 2>/dev/null; then
+    # The whole tree, each process stopped before its children are listed
+    # (lib-policy.sh): a wrapper on PATH that starts its next command when
+    # the one before is killed would otherwise leave that one behind (#423).
+    kill_tree "$job"
+  fi
+  probe_job=""
+  return 0
+}
+trap 'trap "" INT TERM; report_write_stop; probe_cleanup' EXIT
+trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - INT; kill -INT $$' INT
+trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - TERM; kill -TERM $$' TERM
+# Bounded run WITHOUT a temp file: the probe's stdout comes through a
+# process substitution whose subshell appends the probe's exit status as a
+# status line (a per-call nonce, then the status), preceded by a newline of
+# its own so an output that ends
+# without one cannot swallow it (the blank line that adds is dropped); each
+# read carries the remaining deadline. A read that fails while the deadline
+# has not produced the status line is the deadline (bash 3.2's read -t
+# returns 1 there, 4+ returns >128, so neither status is relied on): the
+# tree is killed and nothing is adopted. Only output whose status line was
+# seen is adopted: a clean exit 0, or a non-zero exit whose output the probed
+# command's contract defines (the usage reader's exit 2 reason line).
+bounded_probe() {
+  local started remaining line sentinel
+  probe_rc=""
+  probe_lines=""
+  probe_text=""
+  started=$SECONDS
+  # The exit-status line carries a per-call nonce the probed command never
+  # sees (it is not exported), so a line it prints cannot pass for its own
+  # exit status (#335; a forged `__rc=0` read as a pass, any other text was
+  # shown raw).
+  sentinel="__doctor_probe_rc_${RANDOM}${RANDOM}${RANDOM}_$$="
+  probe_launching=1
+  exec 3< <({ if "$@" 2>/dev/null </dev/null; then printf '\n%s0\n' "$sentinel"; else printf '\n%s%s\n' "$sentinel" "$?"; fi; } 2>/dev/null)
+  probe_job=$!
+  probe_launching=0
+  while :; do
+    remaining=$(( probe_deadline - (SECONDS - started) ))
+    (( remaining > 0 )) || break
+    IFS= read -r -t "$remaining" line <&3 || break
+    case "$line" in
+      "$sentinel"*) probe_rc="${line#"$sentinel"}"; break ;;
+      "") ;;
+      *) probe_lines+="$line"$'\n' ;;
+    esac
+    probe_text+="$line"$'\n'
+  done
+  probe_cleanup
+  exec 3<&-
+}
+
+# chezmoi_ask ARG... — run `chezmoi ARG...` once (#764) through bounded_probe
+# (#771). chezmoi_out is its stdout, chezmoi_rc 0, 1 when it failed, or a word:
+# "locked" when it failed because another chezmoi holds the state lock (an
+# apply keeps it while it waits for an answer; chezmoi itself gives up after a
+# second), "no-answer" when it did not end by the deadline. Both have their
+# action here, and after either (chezmoi_stopped) chezmoi is not asked again:
+# each question would wait as long, or give the action twice.
+# The deadline ends a wait that would never end (a modify script or a
+# template that runs a command), so it is far above what a correct chezmoi
+# takes: on a Mac with 10 CPUs and 60 busy processes `chezmoi status`
+# took 0.7 seconds at most (2.73.0; a slow disk was not measured). One that
+# is too short would leave the drift of a busy Mac unchecked.
+chezmoi_deadline=30
 chezmoi_lock_error="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
 chezmoi_out=""
 chezmoi_rc=0
+# chezmoi_run ARG... — in the probe's own subshell: exit 0, 1 for any failure,
+# 2 for the lock. That error is the last line of stderr, whole: another error
+# can quote it. The text can hold what the config holds, so it is compared
+# here and goes no further. TERM and HUP are ignored as for brew below, but
+# chezmoi, a Go program, takes a TERM all the same: of a TERM sent to the whole
+# group, only a child of it that refuses one is left.
+chezmoi_run() {
+  local err nl=$'\n'
+  trap '' TERM HUP
+  if err="$(chezmoi "$@" 2>&1 >&3 3>&-)"; then return 0; fi
+  [[ "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || return 2
+  return 1
+} 3>&1
+chezmoi_stopped() { [[ "$chezmoi_rc" == locked || "$chezmoi_rc" == no-answer ]]; }
 chezmoi_ask() {
-  local raw nl=$'\n'
-  raw="$({
-    rc=0
-    err="$(chezmoi "$@" 2>&1 >&3)" || rc=$?
-    [[ "$rc" -eq 0 || "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || rc=locked
-    printf '\n%s' "$rc"
-  } 3>&1)"
-  chezmoi_rc="${raw##*"$nl"}"
-  chezmoi_out="${raw%"$nl"*}"
+  local probe_deadline="$chezmoi_deadline" nl=$'\n'
+  ! chezmoi_stopped || return 1
+  bounded_probe chezmoi_run "$@"
+  chezmoi_out="${probe_text%"$nl"}" # without the blank line at its end
   chezmoi_out="${chezmoi_out%"$nl"}"
-  if [[ "$chezmoi_rc" == locked ]]; then
-    action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
-      "answer or stop that chezmoi, then run doctor again"
-  fi
+  chezmoi_rc="$probe_rc"
+  case "$chezmoi_rc" in
+    2)
+      chezmoi_rc=locked
+      action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
+        "answer or stop that chezmoi, then run doctor again"
+      ;;
+    "")
+      chezmoi_rc=no-answer
+      action "chezmoi $1 gave no answer within ${chezmoi_deadline}s and was ended, so what this doctor asks chezmoi is not checked — a modify script or a template that runs a command may not end, and chezmoi apply would wait for it too" \
+        "\$ chezmoi status   # if it ends, run doctor again; if not, stop it (Ctrl-C) and look at what it runs"
+      ;;
+  esac
   [[ "$chezmoi_rc" == 0 ]]
 }
 
@@ -146,8 +277,7 @@ report_runtime_profile() {
     [[ "$(chezmoi_config_state)" == absent ]] \
       || profile_unread "chezmoi not found, and this home may have a chezmoi config" "put chezmoi on PATH, then run doctor again"
   elif ! chezmoi_ask data --format=json; then
-    # A lock has its own action (chezmoi_ask).
-    [[ "$chezmoi_rc" != locked ]] || return 1
+    ! chezmoi_stopped || return 1 # it has its own action (chezmoi_ask)
     profile_unread "chezmoi data failed" "\$ chezmoi status   # read the error, fix the config, then run doctor again"
   elif ! runtime="$(chezmoi_data_profile "$chezmoi_out")"; then
     profile_unread "chezmoi data gives no name for it" "set profile in the chezmoi config to the name of one, then run doctor again"
@@ -170,10 +300,12 @@ if ! report_runtime_profile; then
   report_actions
   exit 0
 fi
-if command -v chezmoi >/dev/null 2>&1; then
-  ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
-else
+if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found"
+elif chezmoi_ask --version; then
+  ok "chezmoi: $(display_safe "${chezmoi_out%%$'\n'*}")"
+elif ! chezmoi_stopped; then
+  warn "chezmoi found, but its version could not be read: chezmoi --version failed"
 fi
 item "this doctor runs from $(display_safe "$DOTFILES_ROOT") (what an apply writes from: managed drift, below)"
 
@@ -1265,112 +1397,6 @@ if [[ "$corepack_mode" == "enable" ]] && command -v corepack >/dev/null 2>&1; th
   done
 fi
 
-# ---- bounded external-command probe ----
-# doctor asks a few external commands for an answer it wants but must not
-# wait for forever: a broken herdr could block (#225), as a signed-out
-# `op whoami` did on the 1Password app's unlock prompt (#231; doctor no
-# longer runs op, #662). The rule, set by the herdr section under Codex
-# review (PR #226) and shared here since #231: every such probe runs under
-# one deadline, reads no terminal input, uses no temp file (a failing mktemp
-# must not break the report-only contract), and its output is adopted only
-# on a clean exit 0 (or an exit status whose output the probed command's
-# contract defines).
-# A command that gives no exit status in time (hung, so killed at the
-# deadline) is reported as "not checked", never as a partial answer read as
-# a definite one; what a prompt non-zero exit means is the caller's call
-# (herdr: currency not checked). At the deadline, and
-# when doctor itself is interrupted, the probe's whole process tree is
-# reaped.
-#
-# bounded_probe CMD [ARG...]
-# Run CMD with stdin from /dev/null and stderr discarded for at most
-# $probe_deadline seconds. On return, probe_rc holds CMD's exit status ("" when
-# none arrived in time: killed at the deadline), probe_lines its stdout
-# (newline-terminated lines, blank lines dropped) and probe_text the same with
-# the blank lines, one more of them at its end — complete only when probe_rc
-# is set; callers adopt it on 0 (the usage reader also reads the
-# reason line of its contract's exit 2).
-probe_deadline=5
-probe_job=""
-probe_launching=0
-probe_rc=""
-probe_lines=""
-probe_text=""
-# probe_cleanup — reap the probe's process substitution (and thus the probe
-# and anything it forked) if it is still alive; also the INT / TERM / EXIT
-# handler below, so an interrupted doctor leaves no probe behind. The probe
-# is identified by the substitution's pid, which bash exposes as $! the
-# moment `exec 3< <(...)` returns, so there is no window in which the probe
-# exists but is unknown: an interrupt landing before `probe_job` is
-# assigned finds it through $! — trusted only while the launch is in flight
-# AND it is a live child of this doctor, because a stale $! from an earlier
-# process substitution could have been reused by an unrelated process. bash
-# 3.2 errors on an unset $! under set -u, so it is read in a subshell with
-# -u off (Codex review, PR #226 rounds 3-4). The traps also end a report
-# write in flight (report_write_stop, #378), after ignoring INT and TERM so
-# a second signal cannot cut that short.
-probe_cleanup() {
-  local job
-  job="$probe_job"
-  if [[ -z "$job" && "$probe_launching" == 1 ]]; then
-    job="$( ( set +u; printf '%s' "$!" ) 2>/dev/null || true)"
-    if [[ -n "$job" ]] && ! pgrep -P $$ 2>/dev/null | grep -qx "$job"; then
-      job=""
-    fi
-  fi
-  if [[ -n "$job" ]] && kill -0 "$job" 2>/dev/null; then
-    # The whole tree, each process stopped before its children are listed
-    # (lib-policy.sh): a wrapper on PATH that starts its next command when
-    # the one before is killed would otherwise leave that one behind (#423).
-    kill_tree "$job"
-  fi
-  probe_job=""
-  return 0
-}
-trap 'trap "" INT TERM; report_write_stop; probe_cleanup' EXIT
-trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - INT; kill -INT $$' INT
-trap 'trap "" INT TERM; report_write_stop; probe_cleanup; trap - TERM; kill -TERM $$' TERM
-# Bounded run WITHOUT a temp file: the probe's stdout comes through a
-# process substitution whose subshell appends the probe's exit status as a
-# status line (a per-call nonce, then the status), preceded by a newline of
-# its own so an output that ends
-# without one cannot swallow it (the blank line that adds is dropped); each
-# read carries the remaining deadline. A read that fails while the deadline
-# has not produced the status line is the deadline (bash 3.2's read -t
-# returns 1 there, 4+ returns >128, so neither status is relied on): the
-# tree is killed and nothing is adopted. Only output whose status line was
-# seen is adopted: a clean exit 0, or a non-zero exit whose output the probed
-# command's contract defines (the usage reader's exit 2 reason line).
-bounded_probe() {
-  local started remaining line sentinel
-  probe_rc=""
-  probe_lines=""
-  probe_text=""
-  started=$SECONDS
-  # The exit-status line carries a per-call nonce the probed command never
-  # sees (it is not exported), so a line it prints cannot pass for its own
-  # exit status (#335; a forged `__rc=0` read as a pass, any other text was
-  # shown raw).
-  sentinel="__doctor_probe_rc_${RANDOM}${RANDOM}${RANDOM}_$$="
-  probe_launching=1
-  exec 3< <({ if "$@" 2>/dev/null </dev/null; then printf '\n%s0\n' "$sentinel"; else printf '\n%s%s\n' "$sentinel" "$?"; fi; } 2>/dev/null)
-  probe_job=$!
-  probe_launching=0
-  while :; do
-    remaining=$(( probe_deadline - (SECONDS - started) ))
-    (( remaining > 0 )) || break
-    IFS= read -r -t "$remaining" line <&3 || break
-    case "$line" in
-      "$sentinel"*) probe_rc="${line#"$sentinel"}"; break ;;
-      "") ;;
-      *) probe_lines+="$line"$'\n' ;;
-    esac
-    probe_text+="$line"$'\n'
-  done
-  probe_cleanup
-  exec 3<&-
-}
-
 section "software catalog (report-only)"
 # Drift between packages.yaml and what is actually installed. report_catalog_drift
 # is report-only (always returns 0) and skips any missing package manager;
@@ -2017,11 +2043,11 @@ fi
 # is ahead of every apply in the next actions. Uncommitted changes are not
 # counted: to count them git can start other programs (a filter, an
 # fsmonitor), and what they change in this home is in the drift. Non-zero
-# when the state lock left it unread.
+# when the state lock, or a chezmoi that gave no answer, left it unread.
 report_apply_source() {
   local dir dir_shown state commit branch
   if ! chezmoi_ask source-path; then
-    [[ "$chezmoi_rc" != locked ]] || return 1
+    ! chezmoi_stopped || return 1
     warn "apply source not checked: chezmoi source-path failed"
     return 0
   fi
@@ -2060,6 +2086,8 @@ elif ! report_apply_source || ! chezmoi_ask status; then
   chezmoi_tmp_dir="${TMPDIR:-/tmp}"
   if [[ "$chezmoi_rc" == locked ]]; then
     item "drift not checked: another chezmoi holds the state lock"
+  elif [[ "$chezmoi_rc" == no-answer ]]; then
+    item "drift not checked: chezmoi gave no answer within ${chezmoi_deadline}s"
   elif [[ "$chezmoi_config" != absent ]] \
     && ! [[ -d "$chezmoi_tmp_dir" && -w "$chezmoi_tmp_dir" && -x "$chezmoi_tmp_dir" ]]; then
     action "$chezmoi_failed, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \
