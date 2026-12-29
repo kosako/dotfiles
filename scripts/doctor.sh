@@ -191,30 +191,54 @@ bounded_probe() {
   exec 3<&-
 }
 
-# chezmoi_ask ARG... — run `chezmoi ARG...` once (#764). chezmoi_out is its
-# stdout, chezmoi_rc its exit status, or "locked" when it failed because
-# another chezmoi holds the state lock (an apply keeps it while it waits for
-# an answer; chezmoi itself gives up after a second). That error is the last
-# line of stderr, whole: another error can quote it. The text can hold what
-# the config holds, so it is compared here and never shown.
+# chezmoi_ask ARG... — run `chezmoi ARG...` once (#764) through bounded_probe
+# (#771). chezmoi_out is its stdout, chezmoi_rc its exit status, or a word:
+# "locked" when it failed because another chezmoi holds the state lock (an
+# apply keeps it while it waits for an answer; chezmoi itself gives up after a
+# second), "no-answer" when it did not end by the deadline. Both have their
+# action here, and after no-answer chezmoi is not asked again: each question
+# would wait as long.
+# The deadline ends a wait that would never end (a modify script or a
+# template that runs a command), so it is far above what a correct chezmoi
+# takes: on a Mac with 10 CPUs and 60 busy processes `chezmoi status`
+# took 0.7 seconds at most (2.73.0; a slow disk was not measured). One that
+# is too short would leave the drift of a busy Mac unchecked.
+chezmoi_deadline=30
 chezmoi_lock_error="chezmoi: timeout obtaining persistent state lock, is another instance of chezmoi running?"
 chezmoi_out=""
 chezmoi_rc=0
+# chezmoi_run ARG... — in the probe's own subshell: exit 0, 1 for any failure,
+# 2 for the lock. That error is the last line of stderr, whole: another error
+# can quote it. The text can hold what the config holds, so it is compared
+# here and goes no further. TERM and HUP are ignored as for brew below, but
+# chezmoi, a Go program, takes a TERM all the same: of a TERM sent to the whole
+# group, only a child of it that refuses one is left.
+chezmoi_run() {
+  local err nl=$'\n'
+  trap '' TERM HUP
+  if err="$(chezmoi "$@" 2>&1 >&3 3>&-)"; then return 0; fi
+  [[ "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || return 2
+  return 1
+} 3>&1
 chezmoi_ask() {
-  local raw nl=$'\n'
-  raw="$({
-    rc=0
-    err="$(chezmoi "$@" 2>&1 >&3)" || rc=$?
-    [[ "$rc" -eq 0 || "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || rc=locked
-    printf '\n%s' "$rc"
-  } 3>&1)"
-  chezmoi_rc="${raw##*"$nl"}"
-  chezmoi_out="${raw%"$nl"*}"
+  local probe_deadline="$chezmoi_deadline" nl=$'\n'
+  [[ "$chezmoi_rc" != no-answer ]] || return 1
+  bounded_probe chezmoi_run "$@"
+  chezmoi_out="${probe_text%"$nl"}" # without the blank line at its end
   chezmoi_out="${chezmoi_out%"$nl"}"
-  if [[ "$chezmoi_rc" == locked ]]; then
-    action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
-      "answer or stop that chezmoi, then run doctor again"
-  fi
+  chezmoi_rc="$probe_rc"
+  case "$chezmoi_rc" in
+    2)
+      chezmoi_rc=locked
+      action "another chezmoi is running and holds its state lock, so what this doctor asks chezmoi is not checked — an apply that waits for an answer keeps the lock, often in another terminal" \
+        "answer or stop that chezmoi, then run doctor again"
+      ;;
+    "")
+      chezmoi_rc=no-answer
+      action "chezmoi $1 gave no answer within ${chezmoi_deadline}s and was ended, so what this doctor asks chezmoi is not checked — a modify script or a template that runs a command may not end, and chezmoi apply would wait for it too" \
+        "\$ chezmoi status   # if it ends, run doctor again; if not, stop it (Ctrl-C) and look at what it runs"
+      ;;
+  esac
   [[ "$chezmoi_rc" == 0 ]]
 }
 
@@ -252,8 +276,8 @@ report_runtime_profile() {
     [[ "$(chezmoi_config_state)" == absent ]] \
       || profile_unread "chezmoi not found, and this home may have a chezmoi config" "put chezmoi on PATH, then run doctor again"
   elif ! chezmoi_ask data --format=json; then
-    # A lock has its own action (chezmoi_ask).
-    [[ "$chezmoi_rc" != locked ]] || return 1
+    # A lock and no answer have their own action (chezmoi_ask).
+    case "$chezmoi_rc" in locked | no-answer) return 1 ;; esac
     profile_unread "chezmoi data failed" "\$ chezmoi status   # read the error, fix the config, then run doctor again"
   elif ! runtime="$(chezmoi_data_profile "$chezmoi_out")"; then
     profile_unread "chezmoi data gives no name for it" "set profile in the chezmoi config to the name of one, then run doctor again"
@@ -276,10 +300,12 @@ if ! report_runtime_profile; then
   report_actions
   exit 0
 fi
-if command -v chezmoi >/dev/null 2>&1; then
-  ok "chezmoi: $(display_safe "$(chezmoi --version 2>/dev/null | head -n 1)")"
-else
+if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found"
+elif chezmoi_ask --version; then
+  ok "chezmoi: $(display_safe "${chezmoi_out%%$'\n'*}")"
+elif [[ "$chezmoi_rc" != no-answer ]]; then
+  warn "chezmoi found, but its version could not be read: chezmoi --version failed"
 fi
 item "this doctor runs from $(display_safe "$DOTFILES_ROOT") (what an apply writes from: managed drift, below)"
 
@@ -2017,11 +2043,11 @@ fi
 # is ahead of every apply in the next actions. Uncommitted changes are not
 # counted: to count them git can start other programs (a filter, an
 # fsmonitor), and what they change in this home is in the drift. Non-zero
-# when the state lock left it unread.
+# when the state lock, or a chezmoi that gave no answer, left it unread.
 report_apply_source() {
   local dir dir_shown state commit branch
   if ! chezmoi_ask source-path; then
-    [[ "$chezmoi_rc" != locked ]] || return 1
+    case "$chezmoi_rc" in locked | no-answer) return 1 ;; esac
     warn "apply source not checked: chezmoi source-path failed"
     return 0
   fi
@@ -2060,6 +2086,8 @@ elif ! report_apply_source || ! chezmoi_ask status; then
   chezmoi_tmp_dir="${TMPDIR:-/tmp}"
   if [[ "$chezmoi_rc" == locked ]]; then
     item "drift not checked: another chezmoi holds the state lock"
+  elif [[ "$chezmoi_rc" == no-answer ]]; then
+    item "drift not checked: chezmoi gave no answer within ${chezmoi_deadline}s"
   elif [[ "$chezmoi_config" != absent ]] \
     && ! [[ -d "$chezmoi_tmp_dir" && -w "$chezmoi_tmp_dir" && -x "$chezmoi_tmp_dir" ]]; then
     action "$chezmoi_failed, and TMPDIR is not a writable directory — chezmoi writes the modify scripts there before running them unless its config sets scriptTempDir, which breaks chezmoi status, diff and apply as a config or template error does; drift is not checked until it is fixed" \

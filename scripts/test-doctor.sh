@@ -10942,7 +10942,8 @@ fi
 rm -rf "$dr_home/.config/chezmoi" "$dr_home/tmp-file"
 
 # AS) Whose Mac this is (#764): the profile this Mac's chezmoi config names,
-#     asked of a fake chezmoi, and a chezmoi that cannot get the state lock.
+#     asked of a fake chezmoi, and a chezmoi that cannot get the state lock
+#     or does not end.
 #     The HOME holds a file that personal uses and doctor offers for removal
 #     on work.
 as_home="$fixture_home/as-home"
@@ -10960,7 +10961,7 @@ case " $FAKE_LOCK " in
     exit 1 ;;
 esac
 case "$1" in
-  --version) echo "chezmoi version v0.0-fake" ;;
+  --version) echo "chezmoi version v0.0-fake"; exit "${FAKE_VERSION_RC:-0}" ;;
   data) printf '%s\n' "$FAKE_DATA"; exit "${FAKE_DATA_RC:-0}" ;;
   source-path) printf '%s\n' "$FAKE_SOURCE"; exit "${FAKE_SOURCE_RC:-0}" ;;
   status)
@@ -11148,7 +11149,100 @@ as_expect "AS-g: a source that is no repository is not checked" personal FAKE_SO
   ! "chezmoi apply writes from"
 as_expect "AS-g: a source that is not there yet is not a warning" personal FAKE_SOURCE="$as_home/none" -- \
   "[info] - chezmoi has no source directory for this home yet: $as_home/none is not there" ! "apply source not checked" "chezmoi apply writes from"
-rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src"
+#     AS-h) a chezmoi that does not end (#771) is ended at the deadline (3
+#           seconds in this copy) with the child it waits for. That is an
+#           action of its own, whatever chezmoi printed before (the lock's
+#           line among it) and whether or not the home has a config, and
+#           chezmoi is not asked again. The fake notes what it was asked.
+as_root="$fixture_home/.dotfiles-as"
+as_hangbin="$fixture_home/as-hangbin"
+copy_repo_fixture "$as_root"
+mkdir -p "$as_hangbin"
+sed 's/^chezmoi_deadline=30$/chezmoi_deadline=3/' "$as_root/scripts/doctor.sh" > "$as_hangbin/doctor.tmp"
+if cmp -s "$as_hangbin/doctor.tmp" "$as_root/scripts/doctor.sh"; then
+  fail "test failed: AS-h fixture: chezmoi_deadline not found in doctor.sh"
+  status=1
+fi
+cat "$as_hangbin/doctor.tmp" > "$as_root/scripts/doctor.sh"
+cat > "$as_hangbin/chezmoi" <<SH
+#!/bin/sh
+echo "\$1" >> $(shell_single_quote "$as_hangbin/asked")
+if [ "\$1" = "\$FAKE_HANG" ]; then
+  echo "MM .partial"
+  echo "$as_lock_line" >&2
+  sh -c 'trap "" TERM HUP; exec sleep 45' &
+  echo "\$\$ \$!" > $(shell_single_quote "$as_hangbin/pids")
+  [ -z "\$FAKE_TERM" ] || { sleep 1; kill -TERM 0; }
+  wait
+  echo finished > $(shell_single_quote "$as_hangbin/finished")
+fi
+exec $(shell_single_quote "$as_fakebin/chezmoi") "\$@"
+SH
+chmod +x "$as_hangbin/chezmoi"
+# as_hang_left — why the last hang was not ended with all of it, or nothing.
+as_hang_left() {
+  local pid="" child=""
+  read -r pid child < "$as_hangbin/pids" || true
+  [[ -n "$child" ]] || { printf 'the chezmoi that hangs never ran\n'; return 0; }
+  gone_soon "$pid" "$child" || printf 'chezmoi or its child is still running\n'
+  [[ ! -e "$as_hangbin/finished" ]] || printf 'doctor waited for chezmoi\n'
+}
+# as_hang LABEL HANG ASKED -- CHECK... — one run whose `chezmoi HANG` hangs,
+# after which chezmoi must have been asked ASKED.
+as_hang() {
+  local label="$1" hang="$2" asked="$3" got why
+  shift 3
+  rm -f "$as_hangbin/asked" "$as_hangbin/pids" "$as_hangbin/finished"
+  doctor_expect "$label" env -i PATH="$as_hangbin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 \
+    'FAKE_DATA={"profile":"personal"}' FAKE_SOURCE="$as_home/none" FAKE_HANG="$hang" "$as_root/scripts/doctor.sh" personal "$@"
+  got="$(tr '\n' ' ' < "$as_hangbin/asked")"
+  why="$(as_hang_left)"
+  if [[ "$got" == "$asked " && -z "$why" ]]; then
+    ok "test passed: $label: nothing of it is left, and chezmoi is not asked again"
+  else
+    fail "test failed: $label: ${why:-chezmoi was asked: $got(want: $asked)}"
+    status=1
+  fi
+}
+as_silent() { printf '%s' "chezmoi $1 gave no answer within 3s and was ended, so what this doctor asks chezmoi is not checked — a modify script or a template that runs a command may not end, and chezmoi apply would wait for it too"; }
+as_silent_step="        \$ chezmoi status   # if it ends, run doctor again; if not, stop it (Ctrl-C) and look at what it runs"
+as_silent_drift="[info] - drift not checked: chezmoi gave no answer within 3s"
+as_silent_not=("a config or template error" "chezmoi not initialized" "no drift:" "state lock" "apply source not checked" ".partial")
+mkdir -p "$as_home/.config/chezmoi"
+printf 'x = 1\n' > "$as_home/.config/chezmoi/chezmoi.toml"
+as_hang "AS-h: a chezmoi status without an end is not checked in a home with a config" status "data --version source-path status" -- \
+  "[warn] $(as_silent status)" "$as_silent_step" "$as_silent_drift" "[info] - chezmoi has no source directory for this home yet: $as_home/none is not there" \
+  "[ok] chezmoi: chezmoi version v0.0-fake" ! "${as_silent_not[@]}"
+rm -rf "$as_home/.config/chezmoi"
+as_hang "AS-h: the same in a home without one" status "data --version source-path status" -- \
+  "[warn] $(as_silent status)" "$as_silent_step" "$as_silent_drift" ! "${as_silent_not[@]}"
+as_hang "AS-h: after a chezmoi --version without an end, what it would be asked later is not checked" --version "data --version" -- \
+  "[warn] $(as_silent --version)" "$as_silent_step" "$as_silent_drift" ! "[ok] chezmoi:" "chezmoi found, but" "chezmoi has no source directory" "${as_silent_not[@]}"
+as_hang "AS-h: a chezmoi data without an end is that action alone, and ends the report" data data -- \
+  "[info] == next actions (1) ==" "[info] 1. $(as_silent data)" "$as_silent_step" \
+  "[info] - the report ends here: every section after this one judges this home by profile personal" ! "could not be read" "[ok] chezmoi:" "${as_silent_not[@]}"
+#           A doctor whose whole process group (a job of its own here) gets a
+#           TERM meanwhile takes chezmoi and its child along, from the first
+#           question on. The deadline is the real one, which does not come.
+rm -f "$as_hangbin/pids" "$as_hangbin/finished"
+if (
+  set -m
+  env -i PATH="$as_hangbin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 FAKE_HANG=data FAKE_TERM=1 "$SCRIPT_DIR/doctor.sh" personal &
+  wait "$!"
+) > "$as_hangbin/interrupt.out" 2>&1; then as_rc=0; else as_rc=$?; fi
+as_why="$(as_hang_left)"
+if [[ "$as_rc" -eq 143 && -z "$as_why" ]]; then
+  ok "test passed: AS-h: a TERM to the group while chezmoi data hangs ends doctor by the signal, with chezmoi and its child"
+else
+  tail -5 "$as_hangbin/interrupt.out" >&2
+  fail "test failed: AS-h: a TERM to the group while chezmoi data hangs must end doctor by the signal, with chezmoi and its child (rc=$as_rc; ${as_why:-nothing left})"
+  status=1
+fi
+#           One that fails at once is only that question unanswered.
+as_expect "AS-h: a chezmoi --version that fails is no version, and the rest is asked" personal FAKE_VERSION_RC=1 -- \
+  "[warn] chezmoi found, but its version could not be read: chezmoi --version failed" "[ok] no drift: managed files match the source state" \
+  ! "[ok] chezmoi:" "gave no answer"
+rm -rf "$as_home" "$as_fakebin" "$as_nocz" "$as_src" "$as_root" "$as_hangbin"
 
 # DS) display_safe (#335): values doctor did not make itself reach a report
 #     line only through display_safe. DS-U checks the helper itself
