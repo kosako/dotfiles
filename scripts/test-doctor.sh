@@ -11084,11 +11084,12 @@ as_expect "AS-e: a lock is an action of its own, never a config error" personal 
 as_expect "AS-e: the same when the lock is met first for the source directory" personal "FAKE_LOCK=source-path status" -- \
   "[warn] $as_locked" "[info] - drift not checked: another chezmoi holds the state lock" ! "a config or template error" "no drift:" "apply source not checked" "chezmoi apply writes from" "[ok] source directory"
 #           One action however many questions the lock would fail.
-for as_lock in status "source-path status"; do
+for as_lock in status "source-path status" "--version source-path status"; do
   as_out="$(env -i PATH="$as_fakebin:$PATH" HOME="$as_home" GIT_CONFIG_NOSYSTEM=1 'FAKE_DATA={"profile":"personal"}' \
     "FAKE_LOCK=$as_lock" "$SCRIPT_DIR/doctor.sh" personal 2>&1)" || true
   if [[ "$(grep -Fc "$as_locked" <<< "$as_out")" -eq 2 && "$(grep -Fxc "[warn] $as_locked" <<< "$as_out")" -eq 1 \
-    && "$(grep -Fxc "        answer or stop that chezmoi, then run doctor again" <<< "$as_out")" -eq 1 ]]; then
+    && "$(grep -Fxc "        answer or stop that chezmoi, then run doctor again" <<< "$as_out")" -eq 1 ]] \
+    && ! grep -Fq "its version could not be read" <<< "$as_out"; then
     ok "test passed: AS-e: the lock ($as_lock) is one warning and one next action"
   else
     printf '%s\n' "$as_out" >&2

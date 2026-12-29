@@ -192,12 +192,12 @@ bounded_probe() {
 }
 
 # chezmoi_ask ARG... — run `chezmoi ARG...` once (#764) through bounded_probe
-# (#771). chezmoi_out is its stdout, chezmoi_rc its exit status, or a word:
+# (#771). chezmoi_out is its stdout, chezmoi_rc 0, 1 when it failed, or a word:
 # "locked" when it failed because another chezmoi holds the state lock (an
 # apply keeps it while it waits for an answer; chezmoi itself gives up after a
 # second), "no-answer" when it did not end by the deadline. Both have their
-# action here, and after no-answer chezmoi is not asked again: each question
-# would wait as long.
+# action here, and after either (chezmoi_stopped) chezmoi is not asked again:
+# each question would wait as long, or give the action twice.
 # The deadline ends a wait that would never end (a modify script or a
 # template that runs a command), so it is far above what a correct chezmoi
 # takes: on a Mac with 10 CPUs and 60 busy processes `chezmoi status`
@@ -220,9 +220,10 @@ chezmoi_run() {
   [[ "${err##*"$nl"}" != "$chezmoi_lock_error" ]] || return 2
   return 1
 } 3>&1
+chezmoi_stopped() { [[ "$chezmoi_rc" == locked || "$chezmoi_rc" == no-answer ]]; }
 chezmoi_ask() {
   local probe_deadline="$chezmoi_deadline" nl=$'\n'
-  [[ "$chezmoi_rc" != no-answer ]] || return 1
+  ! chezmoi_stopped || return 1
   bounded_probe chezmoi_run "$@"
   chezmoi_out="${probe_text%"$nl"}" # without the blank line at its end
   chezmoi_out="${chezmoi_out%"$nl"}"
@@ -276,8 +277,7 @@ report_runtime_profile() {
     [[ "$(chezmoi_config_state)" == absent ]] \
       || profile_unread "chezmoi not found, and this home may have a chezmoi config" "put chezmoi on PATH, then run doctor again"
   elif ! chezmoi_ask data --format=json; then
-    # A lock and no answer have their own action (chezmoi_ask).
-    case "$chezmoi_rc" in locked | no-answer) return 1 ;; esac
+    ! chezmoi_stopped || return 1 # it has its own action (chezmoi_ask)
     profile_unread "chezmoi data failed" "\$ chezmoi status   # read the error, fix the config, then run doctor again"
   elif ! runtime="$(chezmoi_data_profile "$chezmoi_out")"; then
     profile_unread "chezmoi data gives no name for it" "set profile in the chezmoi config to the name of one, then run doctor again"
@@ -304,7 +304,7 @@ if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found"
 elif chezmoi_ask --version; then
   ok "chezmoi: $(display_safe "${chezmoi_out%%$'\n'*}")"
-elif [[ "$chezmoi_rc" != no-answer ]]; then
+elif ! chezmoi_stopped; then
   warn "chezmoi found, but its version could not be read: chezmoi --version failed"
 fi
 item "this doctor runs from $(display_safe "$DOTFILES_ROOT") (what an apply writes from: managed drift, below)"
@@ -2047,7 +2047,7 @@ fi
 report_apply_source() {
   local dir dir_shown state commit branch
   if ! chezmoi_ask source-path; then
-    case "$chezmoi_rc" in locked | no-answer) return 1 ;; esac
+    ! chezmoi_stopped || return 1
     warn "apply source not checked: chezmoi source-path failed"
     return 0
   fi
