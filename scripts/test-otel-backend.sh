@@ -21,8 +21,8 @@ set -euo pipefail
 # archive config to added */archive pipelines writing replayable files
 # kept for one year, to the transform that drops the agents' tool content
 # from the logs before both Loki and the archive (#564), and to the one
-# that drops the path a Codex span worked in before both Tempo and the
-# archive (#571), (6) keep
+# that drops the path a Codex span worked in before Tempo (#571), with no
+# traces in the archive (#831), (6) keep
 # the dashboard provider pointed at the bound dashboards and closed to UI
 # edits, (7) keep each dashboard on the bundled datasources under its own
 # uid, with no other dashboard in the bound directory, and counting

@@ -4575,7 +4575,8 @@ report_otel_backend_disk() {
 # magic, and stays unreadable by `zstd -d` even after the container is
 # recreated with the gate (the environment check then matches again).
 # Such files are named in an action whose steps stop the container, move
-# them aside and start it, so the Collector begins a new file. A file
+# them aside and start it, so the Collector begins a new file (of logs or
+# metrics; it writes no traces since #831). A file
 # shorter than 4 bytes (just created) is not judged. Report-only; nothing
 # else is read from the files.
 report_otel_backend_archive() {
@@ -4636,7 +4637,7 @@ report_otel_backend_archive() {
     else
       framed_steps+=("$otel_up_step")
     fi
-    action "otel backend archive: ${#framed[@]} zstd file(s) do not start with the zstd frame magic, so zstd -d cannot read them back (written by a Collector without the exporter.file.nativeCompression gate?): $name — stop the container, move them aside (kept for a hand-made recovery), then start it so the Collector begins new files" \
+    action "otel backend archive: ${#framed[@]} zstd file(s) do not start with the zstd frame magic, so zstd -d cannot read them back (written by a Collector without the exporter.file.nativeCompression gate?): $name — stop the container, move them aside (kept for a hand-made recovery), then start it; the Collector begins new files for logs and metrics (it archives no traces since #831)" \
       "${framed_steps[@]}"
   fi
   if [[ "$unread" -gt 0 ]]; then

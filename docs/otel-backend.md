@@ -526,7 +526,7 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
   scrape)。30 日なら
   約 0.75GB。所要時間の分布などは、直近の 30 日を Explore で見る。
 - Tempo は Codex の「trace (最近のもの)」の panel だけが読み、その検索は 7 日まで。1 日に約 14〜25MB で、1 年なら 5〜9GB に
-  なる見込みだった。30 日なら 0.4〜0.8GB。30 日より前の trace は残らない(#831)。
+  なる見込みだった。30 日なら 0.4〜0.8GB。#831 の後に受けた trace は、30 日を過ぎると残らない。
 - Pyroscope が持っていた profile は、Pyroscope 自身のもの(`service_name` が `pyroscope`)だけだった。3.5 日で約 128MB、
   既定の保持の 31 日で約 1GB になる。送るのを止めると新しい profile は入らず、今ある分は 31 日で消える。
 - Prometheus は別案も比べた。保持は 1 年のまま、Collector が自分を測る間隔を 1 秒から 60 秒にする案(1 年で約 3GB。量が sample の数に
@@ -584,7 +584,8 @@ dashboard の panel は、ほとんどが Loki を読む。例外は、Codex の
 - 分割の間隔(`split_queries_by_interval`、既定 1h)は変えない。24h にした Loki で同じ式を流しても、速くならなかった。
 - Tempo の検索は、8 日以上を `range specified by start and end exceeds 168h0m0s` で拒む。trace の panel は直近の
   trace を見るためのもので、表示期間を 7 日より長くすると、この panel だけがエラーになる。古い trace は、Grafana の
-  Explore で 7 日以内の期間を指定して探す。Tempo が持つのは 30 日分(上の表)で、それより前の trace は残らない(#831)。
+  Explore で 7 日以内の期間を指定して探す。Tempo が持つのは 30 日分(上の表)。#831 の後に受けた trace は、
+  それを過ぎると残らない。#831 より前の trace は、保管の file から読み戻せる。
 - 既定の表示期間は dashboard ごとに違う。「AI agents (Codex)」と「AI agents (Claude Code)」は 24 時間、「session ごと」は
   7 日、「token の消費」「生産」「消費と生産の比」「使い方の内訳」の 4 つは今日を含む 30 日(`now-29d/d` から)。
 - 実効の値の確かめ方(container の中から):
@@ -633,7 +634,8 @@ image とも共有する。量は使い方で大きく変わるので、見込�
   通る。image の既存の pipeline は、`logs` と `traces` の processor の list のほかは触れず、名前の違う pipeline を足す
   (Collector の設定の重ね方では、list は置き換わり、map は足される)。
 - trace は、どの tool が送ったものも保管しない(#831)。保管の量の 8 割を超えていて(上の「容量」)、すべて Codex のもの
-  だった。直近の 30 日は Tempo にあり、dashboard の panel が読むのは 7 日まで。30 日より前の trace は読み戻せない。
+  だった。直近の 30 日は Tempo にあり、dashboard の panel が読むのは 7 日まで。#831 の後に受けた trace は、
+  30 日を過ぎると読み戻せない。#831 より前の trace は、残っている file から読み戻せる(下の「読み戻すとき」)。
   Codex の分だけを `service.name` で除く形にはしない。ほかに trace を送る tool が無く、何も書かない pipeline が残るだけに
   なるため。残したい trace が出てきたら、そのときに pipeline を足す。
 - file は signal ごとに `metrics.jsonl.zst`・`logs.jsonl.zst`。中身は改行区切りの OTLP JSON(1 行が
@@ -667,7 +669,8 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d --force-recreate
   始まらない file を action にする(gate なしで書き始めた file は、先頭が長さの前置きになる)。
 
 読めない形の file があると doctor が出したときは、container を止め、その file を別の directory に移してから起動する。
-Collector は新しい file に書き始める(doctor の action の手順と同じ):
+Collector は、log と metric を新しい file に書き始める(doctor の action の手順と同じ)。trace は保管しないので、
+移したのが trace の file だけなら、新しい file はできない(#831)。
 
 ```sh
 docker-compose -f ~/.config/otel-lgtm/compose.yaml stop
@@ -687,7 +690,7 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
 
 - 64MB(圧縮した後の大きさ。この image の Collector で実測)を超えると、`<名前>.jsonl-<UTC の時刻>-size.zst` に
   回して新しい file に書く。**回した file は 1 年残す**(#520):
-  - `max_days: 365` で、回した file を、名前の時刻(回した時刻)から 365 日で消す(この image の Collector で実測:
+  - `max_days: 365` で、回した log と metric の file を、名前の時刻(回した時刻)から 365 日で消す(この image の Collector で実測:
     `max_days: 1` の設定に 2 年前の時刻の名前の file を置くと、次に回したときに消え、新しく回った file は残った。
     #527 で、zstd の名前の file でも同じく消えることを確かめた)。
   - file の中の最も古い data は、1 年より少し古いことがある(回すまでの間の data が 1 つの file に入るため)。
@@ -839,10 +842,11 @@ container からその file は見えなくなり、`docker restart` でも、`d
 
 - backend の data は named volume `otel-lgtm_data`(VM の disk の中)。container や VM を再起動しても残る。
 - 消すとき: `docker-compose -f ~/.config/otel-lgtm/compose.yaml down -v`(container と volume を消す)。VM ごと
-  消すなら `colima delete`。**どちらも保管の file には触れない**(host にあるため)。保管の file は、回した file が
-  365 日で消える(上の「生データの保管と読み戻し」)ほかは、`~/.local/share/otel-lgtm/archive/` を人が消すときだけ消える。
-- 保管の file と Loki は 1 年、Prometheus と Tempo は 30 日で消える(上の「保存期間」。保管は回した file の単位で、今書いて
-  いる file は期間では消えない)。今の量は上の「保存期間」の「容量」。
+  消すなら `colima delete`。**どちらも保管の file には触れない**(host にあるため)。保管の file は、回した log と
+  metric の zstd の file が 365 日で消える(上の「生データの保管と読み戻し」)ほかは、`~/.local/share/otel-lgtm/archive/` を
+  人が消すときだけ消える。#831 より前の trace の file と、#527 より前の file も、人が消すまで残る。
+- 保管の log と metric の file と Loki は 1 年、Prometheus と Tempo は 30 日で消える(上の「保存期間」。保管は回した file の
+  単位で、今書いている file は期間では消えない)。今の量は上の「保存期間」の「容量」。
 - telemetry には tool の出力の抜粋が入りうる(agent-tools#652)。data は手元に留め、外へは送らない。外部の
   backend への転送と項目の絞り込みは、この module の範囲外。
 
@@ -914,7 +918,7 @@ compose file があるときは、実行時の状態と保管の directory を**
 - doctor の magic の確認は、file の先頭だけを見る。gate のある Collector が書き始めた file に、後から gate の無い
   Collector が足した場合は見つけられない(この repo の定義から作った container では、gate と保管の設定が揃って
   変わるので、手順を守れば起きない)。
-- 1 年を過ぎた telemetry は、Loki からも保管からも消えていく(保管は回した file の単位で、今書いている file は期間
+- 1 年を過ぎた log と metric は、Loki からも保管からも消えていく(保管は回した file の単位で、今書いている file は期間
   では消えない)。将来の server へ読み戻せるのは、log と metric の、おおむね直近の 1 年分。
 - tool の中身は、attribute の名前で選んで落とす(上の「tool の中身を落とす」)。Claude Code や Codex が別の名前で中身を
   送り始めたら、足すまでは残る。版を上げたときに、保管の file の tool の event の attribute の名前を見直す。trace の
