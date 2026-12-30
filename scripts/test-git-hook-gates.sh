@@ -599,8 +599,10 @@ done
 hp_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-hooks-path.XXXXXX")"
 printf '[include]\n\tpath = included.gitconfig\n' > "$hp_home/.gitconfig"
 printf '[core]\n\thooksPath = /included/hooks\n' > "$hp_home/included.gitconfig"
-# hp_reads [VAR=value] — git's exit status, and what it answered.
+# hp_reads [VAR=value] — git's exit status, and what it answered, whatever
+# variables of git's this test was started with.
 hp_reads() (
+  unset XDG_CONFIG_HOME ${!GIT_@}
   export HOME="$hp_home" GIT_CONFIG_GLOBAL="$hp_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1
   [[ $# -eq 0 ]] || export "${1?}"
   git_config_outside_repo --get core.hooksPath
