@@ -8,7 +8,7 @@ agent-tools#652 は、skill が起動する Codex の telemetry を loopback の
 「machine の環境の話」として agent-tools の外に置いた。その受け口をこの repo が持つ。
 
 upstream は、この image を開発・demo・検証向けとしている(production 向けではない)。ここでも、壊れたら volume ごと
-作り直す前提で使う。作り直しても失いたくない生の telemetry は、別の場所に保管する(下の「生データの保管と読み戻し」)。
+作り直す前提で使う。作り直しても失いたくない生の log と metric は、別の場所に保管する(下の「生データの保管と読み戻し」)。
 
 ## 何を管理するか
 
@@ -345,10 +345,10 @@ commit したときの branch の名前(`vcs.ref.head.name`)。数、時間、�
 
 ## trace の path を落とす(#571)
 
-Codex の trace の span の `cwd`(作業した directory の path。home の下の path と repo の名前を含む)を、Tempo と保管に
-入る前に Collector が落とす。保管の設定の `transform/agent-trace-paths` が、image の `traces` pipeline と
-`traces/archive` の両方で動く。どの span からも落とし、ほかの attribute には触れない。statement が失敗しても span は
-捨てない(`error_mode: ignore`)。
+Codex の trace の span の `cwd`(作業した directory の path。home の下の path と repo の名前を含む)を、Tempo に
+入る前に Collector が落とす。保管の設定の `transform/agent-trace-paths` が、image の `traces` pipeline で動く。
+どの span からも落とし、ほかの attribute には触れない。statement が失敗しても span は捨てない(`error_mode: ignore`)。
+trace は #831 から保管していない(下の「生データの保管と読み戻し」)。
 
 決めたこと(2026-11-21):
 
@@ -365,16 +365,17 @@ Codex の trace の span の `cwd`(作業した directory の path。home の下
 image の設定への依存。image の `traces` pipeline の processor の list を、`[transform/agent-trace-paths, batch]` に置き
 換える。0.39.0 では `traces` の processor は `batch` だけ。image を更新するときに確かめる(下の「image の更新」)。
 
-変更より前の trace。保管の file には、変更の前に受けた `cwd` が残り、1 年かけて消える。Tempo の分は 30 日で消える。
-#569 と同じく早くは消さず、読み戻すときに手元で同じ処理を通す(下の「生データの保管と読み戻し」)。
+変更より前の trace。Tempo の分は 30 日で消えた。保管の file には、変更の前に受けた `cwd` が残っている。#831 の後は
+期間でも消えないので、人が file を消すまで残る。読み戻すときに、手元で同じ処理を通す(下の「生データの保管と読み戻し」)。
 
 確かめ方(2026-11-21、0.39.0 で実施):
 
 1. 上の「tool の中身を落とす」の確かめ方と同じ使い捨ての container を作る。
 2. Codex の `run_sampling_request` を模した span(`cwd` に canary を入れたもの)と、`cwd` の無い span(span の event
    つき)を、OTLP の JSON で `/v1/traces` に送る。上の log の模した event も、同じ container に送る。
-3. Tempo(`/api/traces/<trace id>`)と保管の file のどちらにも canary が無く、`cwd` だけが消えて、ほかの attribute と
-   span の event が残ることを確かめる。log の canary が保管に残らないことも確かめる。
+3. Tempo(`/api/traces/<trace id>`)に canary が無く、`cwd` だけが消えて、ほかの attribute と span の event が残ることを
+   確かめる。log の canary が保管に残らないことと、保管に trace の file ができないこと(#831)も確かめる。2026-11-21 には
+   trace も保管していたので、保管の file も同じように見た。
 4. 変更の前の設定で同じものを送ると、Tempo と保管の両方に `cwd` が残ることも確かめた。
 5. container は `docker rm -f -v` で消す。
 
@@ -502,8 +503,9 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
 
 ## 保存期間
 
-保存先ごとに、用途に合わせて期間を決める(#520 で 1 年にそろえた後、#528 で見直した)。生の telemetry は保管の file に
-1 年残るので、backend は「dashboard で見る期間」と「直近を調べる期間」だけを持てばよい。image の既定では、Prometheus は
+保存先ごとに、用途に合わせて期間を決める(#520 で 1 年にそろえた後、#528 で見直した)。生の log と metric は保管の file に
+1 年残るので、backend は「dashboard で見る期間」と「直近を調べる期間」だけを持てばよい。trace は Tempo の 30 日分だけを
+持つ(#831)。image の既定では、Prometheus は
 15 日、Tempo は 14 日で消え、Loki は消さない。
 
 | 対象 | 期間 | 指定 | 実効の値 |
@@ -512,7 +514,7 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
 | Prometheus(metric) | 30 日 | `PROMETHEUS_EXTRA_ARGS` に `--storage.tsdb.retention.time=30d` | `storageRetention: 30d` |
 | Tempo(trace) | 30 日 | `TEMPO_EXTRA_ARGS` に `-backend-scheduler.provider.work.compaction.block-retention=720h -backend-worker.compaction.block-retention=720h` | 2 か所の `block_retention` が `720h0m0s` |
 | Pyroscope(profile) | 既定の 31 日のまま | `PYROSCOPE_EXTRA_ARGS` に `-self-profiling.disable-push=true`(自分の profile を送らない) | 新しい profile が入らない |
-| 保管の file | 1 年 | 保管の設定の `rotation.max_days: 365` | 下の「生データの保管と読み戻し」 |
+| 保管の file(log と metric) | 1 年 | 保管の設定の `rotation.max_days: 365` | 下の「生データの保管と読み戻し」 |
 
 期間の理由(量は 2026-11-10〜14 の使い方から container の中で測った見込み):
 
@@ -524,7 +526,7 @@ Claude Code と Codex を同じ画面に並べ、日ごとの推移を見る。t
   scrape)。30 日なら
   約 0.75GB。所要時間の分布などは、直近の 30 日を Explore で見る。
 - Tempo は Codex の「trace (最近のもの)」の panel だけが読み、その検索は 7 日まで。1 日に約 14〜25MB で、1 年なら 5〜9GB に
-  なる見込みだった。30 日なら 0.4〜0.8GB。30 日より前の trace は保管の file から読み戻す。
+  なる見込みだった。30 日なら 0.4〜0.8GB。30 日より前の trace は残らない(#831)。
 - Pyroscope が持っていた profile は、Pyroscope 自身のもの(`service_name` が `pyroscope`)だけだった。3.5 日で約 128MB、
   既定の保持の 31 日で約 1GB になる。送るのを止めると新しい profile は入らず、今ある分は 31 日で消える。
 - Prometheus は別案も比べた。保持は 1 年のまま、Collector が自分を測る間隔を 1 秒から 60 秒にする案(1 年で約 3GB。量が sample の数に
@@ -582,7 +584,7 @@ dashboard の panel は、ほとんどが Loki を読む。例外は、Codex の
 - 分割の間隔(`split_queries_by_interval`、既定 1h)は変えない。24h にした Loki で同じ式を流しても、速くならなかった。
 - Tempo の検索は、8 日以上を `range specified by start and end exceeds 168h0m0s` で拒む。trace の panel は直近の
   trace を見るためのもので、表示期間を 7 日より長くすると、この panel だけがエラーになる。古い trace は、Grafana の
-  Explore で 7 日以内の期間を指定して探す。Tempo が持つのは 30 日分(上の表)で、それより前は保管の file から読み戻す。
+  Explore で 7 日以内の期間を指定して探す。Tempo が持つのは 30 日分(上の表)で、それより前の trace は残らない(#831)。
 - 既定の表示期間は dashboard ごとに違う。「AI agents (Codex)」と「AI agents (Claude Code)」は 24 時間、「session ごと」は
   7 日、「token の消費」「生産」「消費と生産の比」「使い方の内訳」の 4 つは今日を含む 30 日(`now-29d/d` から)。
 - 実効の値の確かめ方(container の中から):
@@ -604,10 +606,15 @@ image とも共有する。量は使い方で大きく変わるので、見込�
 | VM の docker の disk | 14GB / 30GB(50%) | `colima ssh -- df -h /var/lib/docker` |
 | image・container・volume の内訳 | image 8.3GB、volume 6.3GB | `docker --context colima system df` |
 | backend の volume | 5.7GB(Tempo 3.3GB、Prometheus 1.5GB、Grafana 0.6GB、Pyroscope と Loki が 0.1GB ずつ) | `docker --context colima exec otel-lgtm sh -c 'du -sm /data/*'` |
-| host の保管の file | 4.4GB | `find ~/.local/share/otel-lgtm/archive -type f -exec stat -f %z {} + \| awk '{s += $1} END {printf "%.1f GB\n", s / 1e9}'` |
+| host の保管の file(#831 より前で、trace を含む) | 4.4GB | `find ~/.local/share/otel-lgtm/archive -type f -exec stat -f %z {} + \| awk '{s += $1} END {printf "%.1f GB\n", s / 1e9}'` |
 | そのうち、直近 30 日に書いた file | 3.8GB(1 日に約 130MB) | 上の command の `-type f` の後に `-mtime -30` を足す |
 
-- 保管の file は host の disk にある。1 年残すと、この使い方で約 46GB になる。期間は 1 年のままにする(2026-12-23 に決定)。
+- 保管の file は host の disk にある。期間は 1 年のままにする(2026-12-23 に決定)。この日の使い方では、trace を含めて
+  1 年で約 46GB になる見込みだった。その翌週に 1 週間で約 1.78GB(trace 1.48GB、log 0.20GB、metric 0.09GB)増え、同じ量が
+  続けば約 90GB になるため、trace の保管をやめた(2026-12-28 に決定、#831)。log と metric だけなら、同じ使い方で 1 年に
+  約 15GB の見込み。
+- #831 より前の trace の file は、2026-12-30 に zstd の 78 個で 5.2GB あった。Collector はもう消さないので、人が消すまで残る
+  (下の「生データの保管と読み戻し」)。
 - Tempo と Prometheus は 30 日で消えるので、使い方が同じなら、上の量で頭打ちになる。
 - VM の disk が埋まると、Loki・Tempo・Prometheus の書き込みと、同じ VM を使うほかの project の docker の作業が失敗する。
   2026-12-23 の朝は 94% だった。主な原因は、ほかの project の build が残したタグの無い image だった。
@@ -618,19 +625,23 @@ image とも共有する。量は使い方で大きく変わるので、見込�
 
 ## 生データの保管と読み戻し
 
-いずれ別の server を立てて収集し直すときのために、Collector が受け取った telemetry を、そのまま host の
+いずれ別の server を立てて収集し直すときのために、Collector が受け取った log と metric を、host の
 `~/.local/share/otel-lgtm/archive/` に書く(#517)。backend の volume や VM を作り直しても残る。
 
-- 書くのは image の Collector に重ねた 3 つの pipeline(`traces/archive`・`metrics/archive`・`logs/archive`)。receiver は
-  `otlp` だけ。metric は processor を通さないので、送られたままの形になる。log は上の「tool の中身を落とす」の処理だけを、
-  trace は「trace の path を落とす」の処理だけを通る。image の既存の pipeline は、`logs` と `traces` の processor の list の
-  ほかは触れず、名前の違う pipeline を足す
+- 書くのは image の Collector に重ねた 2 つの pipeline(`metrics/archive`・`logs/archive`)。receiver は
+  `otlp` だけ。metric は processor を通さないので、送られたままの形になる。log は上の「tool の中身を落とす」の処理だけを
+  通る。image の既存の pipeline は、`logs` と `traces` の processor の list のほかは触れず、名前の違う pipeline を足す
   (Collector の設定の重ね方では、list は置き換わり、map は足される)。
-- file は signal ごとに `traces.jsonl.zst`・`metrics.jsonl.zst`・`logs.jsonl.zst`。中身は改行区切りの OTLP JSON(1 行が
+- trace は、どの tool が送ったものも保管しない(#831)。保管の量の 8 割を超えていて(上の「容量」)、すべて Codex のもの
+  だった。直近の 30 日は Tempo にあり、dashboard の panel が読むのは 7 日まで。30 日より前の trace は読み戻せない。
+  Codex の分だけを `service.name` で除く形にはしない。ほかに trace を送る tool が無く、何も書かない pipeline が残るだけに
+  なるため。残したい trace が出てきたら、そのときに pipeline を足す。
+- file は signal ごとに `metrics.jsonl.zst`・`logs.jsonl.zst`。中身は改行区切りの OTLP JSON(1 行が
   1 回の export)を、標準の zstd で圧縮したもの(#527)。`zstd -d` で元の改行区切りの JSON に戻る。
   - `zstd` の command は catalog(`.chezmoidata/packages.yaml`)にあり、`scripts/install-packages.sh` で入れる(#536)。
-  - 圧縮するのは、Codex の trace が多いため。圧縮しないと 1 日に約 100MB 増え、1 年で約 36GB になる見込みだった
-    (2026-11-11〜13 の観測。量の 8 割は `handle_responses`・`receiving`・`append_items` などの内部の span)。
+  - 圧縮を入れたのは、Codex の trace が多かったため。圧縮しないと 1 日に約 100MB 増え、1 年で約 36GB になる見込みだった
+    (2026-11-11〜13 の観測。量の 8 割は `handle_responses`・`receiving`・`append_items` などの内部の span)。trace を
+    外した後も、log と metric のために続ける。
   - 標準の zstd で書くには、Collector の feature gate `exporter.file.nativeCompression`(Alpha、既定は off)が要る。
     compose の `OTELCOL_EXTRA_ARGS` で渡す。gate が無いと、`compression: zstd` は batch ごとに圧縮して長さを前に付ける
     独自の形で書き、`zstd -d` でも読めない(upstream の README)。
@@ -685,11 +696,16 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
     全部残し、1 は最新の 1 つだけを残した。upstream の README には 0 の意味が書かれていない)。0 以外の数は、期間より
     先に古いものを消す。
 - 容量の目安: 圧縮する前の量は、短い `codex exec` の 1 回で約 1.1MB(trace が約 0.88MB、metric が約 0.18MB、log が
-  約 0.03MB。2026-11-11 の実測)。skill が起動した review(effort が xhigh)の 1 回では、数分で約 8MB になった
+  約 0.03MB。2026-11-11 の実測。trace は #831 の後は保管しない)。skill が起動した review(effort が xhigh)の 1 回では、数分で約 8MB になった
   (ほとんどが trace)。zstd では、回した traces の file 1 つ(66.9MB)が 3.1MB になった(約 21 分の 1。#527 で、この
   image の Collector に同じ data を送って実測)。圧縮した後の実測は、上の「保存期間」の「容量」にある。大きさと最後に
   書いた時刻は doctor が出す。
 - Collector の自分の metric(`prometheus/collector` の scrape)は入らない。agent から届いたものだけ。
+
+#831 より前の trace の file(`traces.jsonl.zst` と、回した `traces.jsonl-<UTC の時刻>-size.zst`)は、そのまま残る。期間で
+消すのは、その file を書く exporter だけなので、外した後は 365 日を過ぎても消えない(この image の Collector で実測、
+2026-12-30: 名前の時刻を 2 年前にした file を置いて log を回すと、log の file は消え、trace の file は残った。外す前の
+設定では、どちらも消えた)。doctor は、その数を分けて出す。要らなくなったら、`traces` で始まる file を人が消す。
 
 #527 より前の file(`*.jsonl` と、回した `<名前>-<UTC の時刻>-size.jsonl`)は、圧縮しないまま残る。今の設定の名前と
 合わないので、Collector は期間でも消さない。doctor は、その数を分けて出す。
@@ -705,8 +721,9 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
 
 読み戻すとき(別の server の backend へ):
 
-- 保管に残るのは、おおむね直近の 1 年分。回した file は、名前の時刻(回した時刻)から 365 日で消える。今書いている
-  file と、回した file の中の古い data は、それより少し長く残る(上の注意)。backend の data は、Loki が 1 年、
+- 保管に残るのは、log と metric の、おおむね直近の 1 年分。回した file は、名前の時刻(回した時刻)から 365 日で消える。
+  今書いている file と、回した file の中の古い data は、それより少し長く残る(上の注意)。trace は #831 より前の file だけが
+  あり、期間では消えない(上のとおり)。backend の data は、Loki が 1 年、
   Prometheus と Tempo が 30 日で消える(上の「保存期間」)。
 - `otlpjsonfile` receiver(opentelemetry-collector-contrib)が、改行区切りの OTLP JSON を読める(upstream の README)。
   signal ごとに receiver を分け、file を `include` で指す。この image の Collector の build にも `otlp_json_file` の名前で
@@ -726,8 +743,8 @@ docker-compose -f ~/.config/otel-lgtm/compose.yaml up -d
   するか、`file` exporter に書いた処理の後の file だけを送る。印もそこで付くので、読み戻した先の dashboard は印だけで
   数えられる。#564 の後の file に通しても、落とす項目がもう無いので変わらない。外へ出す前に、一度 `file` exporter に
   書いて、上の「落とすもの」の表の項目が残っていないことを確かめる。
-- trace も同じく、手元で上の「trace の path を落とす」と同じ処理を通してから外へ出す(#571)。#571 より前の file には、
-  span の `cwd` が入っている。読み戻し用の Collector の traces の pipeline に、`archive.yaml` の
+- #831 より前の trace の file も同じく、手元で上の「trace の path を落とす」と同じ処理を通してから外へ出す(#571)。
+  #571 より前の file には、span の `cwd` が入っている。読み戻し用の Collector の traces の pipeline に、`archive.yaml` の
   `transform/agent-trace-paths` の block をそのまま写して入れ、外へ出す前に `cwd` が残っていないことを確かめる。metric は、
   どちらの処理の対象でもない。
 
@@ -784,7 +801,7 @@ directory は 0700 にし、file のままでは外へ出さない(読み戻す�
    `service.pipelines.traces` が同じ名前で、どちらも processor が `[batch]` だけであることも見る(`docker run --rm
    --entrypoint cat grafana/otel-lgtm@sha256:<digest> /otel-lgtm/otelcol-config.yaml`)。違っていたら、保管の設定の
    `logs` と `traces` の list を image に合わせる。上の「tool の中身を落とす」と「trace の path を落とす」の確かめ方で、
-   canary が Loki・Tempo と保管に残らないことを確かめる。
+   canary が Loki・Tempo と保管に残らないことと、保管に trace の file ができないことを確かめる。
 
    ```sh
    docker run --rm -i --entrypoint sh grafana/otel-lgtm@sha256:<digest> -c \
@@ -860,7 +877,7 @@ compose file があるときは、実行時の状態と保管の directory を**
 | VM の docker の disk の使用率(#748) | 85% 未満なら ok、85% から warn、95% から action(内訳を見る手順と、タグの無い image を消す手順。doctor は何も消さない)。mount の問い合わせに答えが無かったときは、同じ `colima ssh` を待ち直さず「未確認」。df の答えが 1024 byte 単位の見出しと 1 行でなければ「未確認」 |
 | Colima の VM が 53 番を host に転送していないか(#676) | `lsof` で host の TCP の待ち受けを読む。`limactl` が 53 番で待ち受けていれば、VM を名指しして起動し直す action(上の「Colima の動き」)。VM が 1 つも無ければ `lsof` を実行せずに item。VM の directory を一覧できない、`lsof` の答えが取れないときは「未確認」 |
 | Colima が login の常駐に登録されているか | どちらでも中立の item(常時起動にするかは選べる) |
-| 保管の directory | 無ければ action(`mkdir` と `chmod 700`)、0700 でなければ action(`chmod 700`)。一覧できなければ「未確認」。file が無ければ item、あれば数・大きさ・最後に書いた時刻の item(`du` が失敗したら大きさは「未確認」)。数えるのは `*.jsonl.zst`(回した `*.jsonl-*.zst` も)と、#527 より前の `*.jsonl`・`*.jsonl.gz` で、前の 2 つはその数を分けて出す(期間では消えないため)。zstd の file は先頭の 4 byte だけを読み(ほかは読まない)、zstd の frame の magic で始まらない file を、名前を並べた action にする(container を止め、`unreadable/` に移し、起動する手順。#529)。4 byte に満たない file は判定しない。読めない file は「未確認」 |
+| 保管の directory | 無ければ action(`mkdir` と `chmod 700`)、0700 でなければ action(`chmod 700`)。一覧できなければ「未確認」。file が無ければ item、あれば数・大きさ・最後に書いた時刻の item(`du` が失敗したら大きさは「未確認」)。数えるのは `*.jsonl.zst`(回した `*.jsonl-*.zst` も)と、#527 より前の `*.jsonl`・`*.jsonl.gz`。#527 より前の file と、#831 より前の trace の file(zstd)は、その数を分けて出す(期間では消えないため)。zstd の file は先頭の 4 byte だけを読み(ほかは読まない)、zstd の frame の magic で始まらない file を、名前を並べた action にする(container を止め、`unreadable/` に移し、起動する手順。#529)。4 byte に満たない file は判定しない。読めない file は「未確認」 |
 
 - daemon に届かないときの手順に 2 つの mount と `--ssh-config=false` を付けているのは、VM が無い状態で裸の
   `colima start` を実行すると、既定の動作(`$HOME` の mount と `~/.ssh/config` の書き換え)で新しい VM が作られるため。
@@ -885,11 +902,11 @@ compose file があるときは、実行時の状態と保管の directory を**
 - loopback の port には、同じ Mac の process と browser から届く。Grafana は認証なしで、Admin の権限で応える。
 - docker の socket は、使える process にとって強い権限になる。VM に mount する host の directory を 2 つ(設定は
   読み取りだけ、保管だけ書き込み可)に限ることで、影響を狭めている。doctor がこの mount の形を確かめる。
-- 保管の file と Loki は 1 年残すので、それまでは容量が増え続ける。保管の file は、2026-12-23 の使い方で 1 年に約 46GB に
-  なる(上の「保存期間」の「容量」)。上の「保存期間」の表の理由に書いた signal ごとの量は、2026-11-10〜14 の使い方からの推定で、
+- 保管の file と Loki は 1 年残すので、それまでは容量が増え続ける。保管の file の量は、上の「保存期間」の
+  「容量」にある。上の「保存期間」の表の理由に書いた signal ごとの量は、2026-11-10〜14 の使い方からの推定で、
   今はその数倍ある。
-- Prometheus と Tempo は 30 日で消えるので、30 日より前の metric と trace を Grafana で見るには、保管の file から別の
-  backend へ読み戻す。
+- Prometheus と Tempo は 30 日で消える。30 日より前の metric を Grafana で見るには、保管の file から別の backend へ
+  読み戻す。30 日より前の trace は、#831 の後に受けた分がどこにも残らない。
 - 保管の zstd は Alpha の feature gate に頼る。image を更新するときに gate の有無を確かめる(上の「image の更新」)。
 - 「保管の設定を変えるとき」の順を守らないと、gate の無い container が新しい保管の設定を読み、`zstd -d` で読めない形で
   書きうる。doctor は環境変数の違いと、magic で始まらない zstd の file を action にするが、防ぎはしない。直すときは
@@ -898,15 +915,16 @@ compose file があるときは、実行時の状態と保管の directory を**
   Collector が足した場合は見つけられない(この repo の定義から作った container では、gate と保管の設定が揃って
   変わるので、手順を守れば起きない)。
 - 1 年を過ぎた telemetry は、Loki からも保管からも消えていく(保管は回した file の単位で、今書いている file は期間
-  では消えない)。将来の server へ読み戻せるのは、おおむね直近の 1 年分。
+  では消えない)。将来の server へ読み戻せるのは、log と metric の、おおむね直近の 1 年分。
 - tool の中身は、attribute の名前で選んで落とす(上の「tool の中身を落とす」)。Claude Code や Codex が別の名前で中身を
   送り始めたら、足すまでは残る。版を上げたときに、保管の file の tool の event の attribute の名前を見直す。trace の
-  path も同じく `cwd` の名前で選ぶ(上の「trace の path を落とす」)。版を上げたときに、保管の trace の file の
-  attribute も、値を出さずに数えて見直す。
+  path も同じく `cwd` の名前で選ぶ(上の「trace の path を落とす」)。trace は保管しないので、版を上げたときに、Tempo に
+  ある直近の trace の attribute を、値を出さずに数えて見直す。
 - #564 より前に受けた tool の中身は、Loki と保管に残り、1 年かけて消える。早くは消さないと決めた(#569)。保管の file を
   読み戻すときに、手元で処理を通す前の file や data を外へ出すと、中身が送り先に出る(上の「読み戻すとき」)。早く
   消すには、保管の file と Loki の data を消すしかない(この repo の手順は持たない)。
-- #571 より前に受けた trace の `cwd` も、保管に残り 1 年かけて消える(Tempo は 30 日)。扱いは上の項と同じ。
+- #571 より前に受けた trace の `cwd` は、保管の trace の file に残る。この file は期間では消えないので(#831)、消すには人が
+  file を消す。読み戻すときの扱いは上の項と同じ。
 - 中身を落とす処理は手元の Collector にしか無い。外部の server へ移すときは、送り先を手元の Collector のままにして、
   そこから転送する。Claude Code の送り先を `127.0.0.1` でない host に書き換えると、template は `OTEL_LOG_TOOL_DETAILS` を
   出さなくなる。中身は出ないが、commit と PR の数の印も付かない([claude-settings](claude-settings.md) の telemetry。#573)。
@@ -923,8 +941,9 @@ byte 単位で不変)、managed-by の見出し(dashboard は description)、com
 だけ、host の path は許可した bind だけ(compose の directory の下を読み取りだけで、保管の directory を `/archive` に
 書き込み可で、どれも `create_host_path: false`)、named volume の宣言の中身が空、Prometheus が delta の metric を
 変換する指定、Loki が 1 年・Prometheus と Tempo が 30 日残す指定と Pyroscope が自分の profile を送らない指定(引数ごとに完全一致)、Collector が zstd の gate を有効にして
-bind した保管の設定を読む指定、権限を広げる key(`privileged`・`network_mode` など)が無い、restart policy。保管の設定は、名前が `*/archive` の pipeline を signal ごとに 1 つずつ足し、`otlp` から
-file に書く(metric は processor なし、log は tool の中身を落とす処理だけ、trace は path を落とす処理だけを通す)。image の
+bind した保管の設定を読む指定、権限を広げる key(`privileged`・`network_mode` など)が無い、restart policy。保管の設定は、名前が `*/archive` の pipeline を log と metric に 1 つずつ足し、`otlp` から
+file に書く(metric は processor なし、log は tool の中身を落とす処理だけを通す)。trace を保管する pipeline と exporter は
+無い(#831)。image の
 `logs` と `traces` の pipeline に置くのは processor の list(それぞれの処理と `batch`)だけ。処理の statement は順番
 どおりに固定する。file は `/archive` の下の
 zstd の JSON(`*.jsonl.zst`、`compression: zstd`)、`max_days` が 365、`max_backups` が 0。dashboard の問い合わせが

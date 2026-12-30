@@ -457,10 +457,12 @@ fi
 section "otel-backend: archive config"
 
 # 5) The archive config ADDS */archive pipelines (it must not replace the
-#    image's own traces / metrics / logs ones), one per signal, each taking
-#    the otlp receiver's data into a file exporter: metrics unprocessed,
-#    logs through the transform of 5b only and traces through the one of
-#    5c only. Of the image's own pipelines it sets only the processors of
+#    image's own traces / metrics / logs ones), one for logs and one for
+#    metrics, each taking the otlp receiver's data into a file exporter:
+#    metrics unprocessed, logs through the transform of 5b only. Traces have
+#    none (#831): they were most of the archive, and Tempo keeps them for 30
+#    days, so no exporter may write them here either. Of the image's own
+#    pipelines it sets only the processors of
 #    logs (#564) and of traces (#571), so what Loki and Tempo keep goes
 #    through the same transform: each of the two holds processors and no
 #    other key (receivers or exporters there would replace the image's
@@ -479,7 +481,7 @@ archive_ok=1
 # sorted before it is compared.
 [[ "$(yq -r 'keys | sort | join(",")' "$archive_cfg" 2>/dev/null)" == "exporters,processors,service" ]] || archive_ok=0
 [[ "$(yq -r '.service | keys | sort | join(",")' "$archive_cfg" 2>/dev/null)" == "pipelines" ]] || archive_ok=0
-[[ "$(yq -r '.service.pipelines | keys | sort | join(",")' "$archive_cfg" 2>/dev/null)" == "logs,logs/archive,metrics/archive,traces,traces/archive" ]] || archive_ok=0
+[[ "$(yq -r '.service.pipelines | keys | sort | join(",")' "$archive_cfg" 2>/dev/null)" == "logs,logs/archive,metrics/archive,traces" ]] || archive_ok=0
 # Each list as "<keys of the pipeline>|<its tag>|<its items' tags>|<items>":
 # a string "[a, b]" is not a list, and a list of maps is not one of names.
 [[ "$(yq -r '.service.pipelines.logs | (keys | sort | join(",")) + "|" + (.processors | tag) + "|" + ([.processors[] | tag] | unique | join(",")) + "|" + (.processors | join(","))' "$archive_cfg" 2>/dev/null)" \
@@ -488,8 +490,6 @@ archive_ok=1
   == "processors|!!seq|!!str|transform/agent-trace-paths,batch" ]] || archive_ok=0
 [[ "$(yq -r '.service.pipelines["logs/archive"].processors | (tag) + "|" + ([.[] | tag] | unique | join(",")) + "|" + (. | join(","))' "$archive_cfg" 2>/dev/null)" \
   == "!!seq|!!str|transform/agent-tool-content" ]] || archive_ok=0
-[[ "$(yq -r '.service.pipelines["traces/archive"].processors | (tag) + "|" + ([.[] | tag] | unique | join(",")) + "|" + (. | join(","))' "$archive_cfg" 2>/dev/null)" \
-  == "!!seq|!!str|transform/agent-trace-paths" ]] || archive_ok=0
 if ! bad_pipelines="$(yq -r '.service.pipelines | to_entries | .[] | select(.key != "logs" and .key != "traces")
     | select(((.value | keys | sort | join(",")) != "exporters,receivers" and .key == "metrics/archive")
       or ((.value | keys | sort | join(",")) != "exporters,processors,receivers" and .key != "metrics/archive")
@@ -515,7 +515,7 @@ if ! bad_exporters="$(yq -r '.exporters | to_entries | .[]
       or (.value.rotation.max_backups | tag) != "!!int" or .value.rotation.max_backups != 0) | .key' "$archive_cfg" 2>/dev/null)" || [[ -n "$bad_exporters" ]]; then
   archive_ok=0
 fi
-[[ "$(yq -r '[.exporters[].path] | unique | length' "$archive_cfg" 2>/dev/null)" == "3" ]] || archive_ok=0
+[[ "$(yq -r '[.exporters[].path] | unique | length' "$archive_cfg" 2>/dev/null)" == "2" ]] || archive_ok=0
 # Each */archive pipeline writes its own signal's file. The checks above hold
 # for any wiring, so swapping the exporters of two pipelines, or the paths of
 # two exporters, still passed, while docs/otel-backend.md names the file of
@@ -527,12 +527,11 @@ archive_wiring="$(yq -r '. as $root | .service.pipelines | to_entries | .[] | se
   "$archive_cfg" 2>/dev/null | LC_ALL=C sort || true)"
 [[ "$archive_wiring" == "$(printf '%s\n' \
   'logs/archive|file/archive-logs|/archive/logs.jsonl.zst' \
-  'metrics/archive|file/archive-metrics|/archive/metrics.jsonl.zst' \
-  'traces/archive|file/archive-traces|/archive/traces.jsonl.zst')" ]] || archive_ok=0
+  'metrics/archive|file/archive-metrics|/archive/metrics.jsonl.zst')" ]] || archive_ok=0
 if [[ "$archive_ok" -eq 1 ]]; then
-  ok "test passed: the archive config adds one */archive pipeline per signal (logs through the tool-content transform, traces through the trace-paths one, metrics unprocessed), each to its own zstd JSON file under /archive (<signal>.jsonl.zst through file/archive-<signal>) kept for one year, and sets the image's logs and traces processors to their transform then batch"
+  ok "test passed: the archive config adds an */archive pipeline for logs (through the tool-content transform) and one for metrics (unprocessed) and none for traces, each to its own zstd JSON file under /archive (<signal>.jsonl.zst through file/archive-<signal>) kept for one year, and sets the image's logs and traces processors to their transform then batch"
 else
-  fail "test failed: the archive config must hold only processors, exporters and the pipelines logs (processors [transform/agent-tool-content, batch] and no other key), traces (processors [transform/agent-trace-paths, batch] and no other key) and three */archive ones (otlp -> one file exporter each, as lists; logs/archive with processors [transform/agent-tool-content], traces/archive with processors [transform/agent-trace-paths], metrics/archive with none), with json files in zstd under /archive (each */archive pipeline writing its own signal: <signal>/archive -> file/archive-<signal> -> /archive/<signal>.jsonl.zst), rotation by size (max_megabytes an integer in 1..1024), max_days 365 and max_backups 0"
+  fail "test failed: the archive config must hold only processors, exporters and the pipelines logs (processors [transform/agent-tool-content, batch] and no other key), traces (processors [transform/agent-trace-paths, batch] and no other key) and two */archive ones, logs/archive and metrics/archive but no traces/archive (otlp -> one file exporter each, as lists; logs/archive with processors [transform/agent-tool-content], metrics/archive with none), with json files in zstd under /archive (each */archive pipeline writing its own signal: <signal>/archive -> file/archive-<signal> -> /archive/<signal>.jsonl.zst), rotation by size (max_megabytes an integer in 1..1024), max_days 365 and max_backups 0"
   status=1
 fi
 
@@ -570,10 +569,11 @@ fi
 
 # 5c) The traces processor drops the span attribute cwd (#571): the path a
 #     Codex span worked in, under the home directory and naming the
-#     repository (Codex's run_sampling_request spans carry it; in the
-#     archive, no other trace attribute held a path of this Mac). It goes
-#     from every span, and is the only statement. It is its own transform,
-#     so 5b's logs one stays as #564 pinned it. A change here is measured
+#     repository (Codex's run_sampling_request spans carry it; when #571
+#     looked through the archived traces, no other attribute held a path of
+#     this Mac). It goes from every span, and is the only statement. It is
+#     its own transform, so 5b's logs one stays as #564 pinned it. A change
+#     here is measured
 #     again on the image's Collector with a synthetic trace (the steps are
 #     in docs/otel-backend.md).
 trace_transform_ok=1

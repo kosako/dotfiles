@@ -33,17 +33,23 @@
 # change is measured again with synthetic events on the image's Collector
 # (docs/otel-backend.md).
 #
-# The path a Codex span worked in is dropped the same way, before Tempo and
-# the archive keep it (#571): the span attribute cwd (a path under the home
+# The path a Codex span worked in is dropped the same way, before Tempo
+# keeps it (#571): the span attribute cwd (a path under the home
 # directory, naming the repository; Codex's run_sampling_request spans
 # carry it). It goes from every span. The trace transform has its own
 # name, so the logs one stays as #564 pinned it.
 #
-# Each archive pipeline takes what the otlp receiver got (logs/archive and
-# traces/archive through the processors above, metrics unprocessed) and
-# writes it as newline-delimited OTLP JSON inside a standard zstd stream (#527:
-# Codex's traces are about 100MB a day uncompressed, about 21 times less in
-# zstd) to /archive, which compose binds to ~/.local/share/otel-lgtm/archive
+# Logs and metrics are archived; traces are not, whatever sends them (#831).
+# Every trace came from Codex and they were most of the archive (1.48GB of
+# the 1.78GB of one week, compressed). Tempo keeps the last 30 days, and
+# the one panel that reads traces asks for 7. The trace files of before
+# stay on the host until a person deletes them: only the exporter that
+# wrote them deleted them by age.
+#
+# Each archive pipeline takes what the otlp receiver got (logs/archive
+# through the processor above, metrics unprocessed) and
+# writes it as newline-delimited OTLP JSON inside a standard zstd stream
+# (#527) to /archive, which compose binds to ~/.local/share/otel-lgtm/archive
 # on the host. That stream needs the Collector's
 # exporter.file.nativeCompression feature gate, which compose passes in
 # OTELCOL_EXTRA_ARGS: without it `compression: zstd` compresses each batch
@@ -79,14 +85,6 @@ processors:
       - delete_key(span.attributes, "cwd")
 
 exporters:
-  file/archive-traces:
-    path: /archive/traces.jsonl.zst
-    format: json
-    compression: zstd
-    rotation:
-      max_megabytes: 64
-      max_days: 365
-      max_backups: 0
   file/archive-metrics:
     path: /archive/metrics.jsonl.zst
     format: json
@@ -110,10 +108,6 @@ service:
       processors: [transform/agent-tool-content, batch]
     traces:
       processors: [transform/agent-trace-paths, batch]
-    traces/archive:
-      receivers: [otlp]
-      processors: [transform/agent-trace-paths]
-      exporters: [file/archive-traces]
     metrics/archive:
       receivers: [otlp]
       exporters: [file/archive-metrics]

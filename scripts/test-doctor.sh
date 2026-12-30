@@ -2527,7 +2527,7 @@ ob_expect "archive directory readable by others -> action" -- \
 chmod 700 "$ob_archive_dir"
 ob_healthy
 ob_expect "empty archive directory -> item" -- \
-  "[info] - otel backend archive: no file yet in $ob_archive_dir (the Collector writes one per signal when telemetry arrives)" \
+  "[info] - otel backend archive: no file yet in $ob_archive_dir (the Collector writes one for logs and one for metrics when telemetry arrives)" \
   ! "not private" "archive directory missing"
 # A directory this user cannot list is not checked, never "no file yet"
 # (Codex review, PR #521). Root reads any directory, so the case is
@@ -2551,16 +2551,16 @@ chmod 700 "$ob_archive_dir"
 # shellcheck disable=SC2059  # the magic is a printf format of octal escapes
 { printf "$ob_zstd_magic"; head -c 20000 /dev/zero; } > "$ob_archive_dir/logs.jsonl.zst"
 # shellcheck disable=SC2059
-printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/traces.jsonl-2020-01-01T00-00-00.000-size.zst"
+printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/metrics.jsonl-2020-01-01T00-00-00.000-size.zst"
 printf 'not counted\n' > "$ob_archive_dir/notes.txt"
 printf 'not counted\n' > "$ob_archive_dir/traces.zst"
 touch -t 202101021504 "$ob_archive_dir/logs.jsonl.zst"
-touch -t 202001010000 "$ob_archive_dir/traces.jsonl-2020-01-01T00-00-00.000-size.zst"
+touch -t 202001010000 "$ob_archive_dir/metrics.jsonl-2020-01-01T00-00-00.000-size.zst"
 ob_kb="$(du -sk "$ob_archive_dir" | awk '{print $1}')"
 ob_healthy
 ob_expect "archive holding zstd files -> item with the count, the size and the newest write" -- \
   "[info] - otel backend archive: 2 file(s), $ob_kb KB in $ob_archive_dir, newest written 2021-01-02 15:04" \
-  ! "no file yet" "not private" "size not checked" "otel backend archive not checked" "from before #527" \
+  ! "no file yet" "not private" "size not checked" "otel backend archive not checked" "from before #" \
     "zstd frame magic" "could not be read"
 # du failing -> the size is not checked, not a number.
 ob_healthy
@@ -2579,7 +2579,27 @@ ob_kb="$(du -sk "$ob_archive_dir" | awk '{print $1}')"
 ob_healthy
 ob_expect "archive with files from before #527 -> item naming how many of them" -- \
   "[info] - otel backend archive: 4 file(s) (2 of them from before #527, uncompressed or gzip, which the Collector does not delete by age), $ob_kb KB in $ob_archive_dir, newest written 2022-03-04 05:06" \
+  ! "no file yet" "size not checked" "zstd frame magic" "from before #831"
+# The zstd files of traces, the one that was being written and a rotated
+# one: counted apart too, since the Collector archives no traces any more
+# (#831) and nothing deletes these by age. Then without the files of before
+# #527, so each kind is named with and without the other.
+# shellcheck disable=SC2059
+printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/traces.jsonl.zst"
+# shellcheck disable=SC2059
+printf "${ob_zstd_magic}zstd\n" > "$ob_archive_dir/traces.jsonl-2021-01-01T00-00-00.000-size.zst"
+touch -t 202001010000 "$ob_archive_dir/traces.jsonl.zst" "$ob_archive_dir/traces.jsonl-2021-01-01T00-00-00.000-size.zst"
+ob_kb="$(du -sk "$ob_archive_dir" | awk '{print $1}')"
+ob_healthy
+ob_expect "archive with trace files and files from before #527 -> item naming how many of each" -- \
+  "[info] - otel backend archive: 6 file(s) (2 of them from before #527, uncompressed or gzip, and 2 of them zstd files of traces from before #831, which the Collector does not delete by age), $ob_kb KB in $ob_archive_dir, newest written 2022-03-04 05:06" \
   ! "no file yet" "size not checked" "zstd frame magic"
+rm -f "$ob_archive_dir/traces-2019-01-01T00-00-00.000-size.jsonl" "$ob_archive_dir/metrics.jsonl.gz"
+ob_kb="$(du -sk "$ob_archive_dir" | awk '{print $1}')"
+ob_healthy
+ob_expect "archive with trace files -> item naming how many of them" -- \
+  "[info] - otel backend archive: 4 file(s) (2 of them zstd files of traces from before #831, which the Collector does not delete by age), $ob_kb KB in $ob_archive_dir, newest written 2021-01-02 15:04" \
+  ! "no file yet" "size not checked" "zstd frame magic" "from before #527"
 # A zstd file that a Collector without the gate started (#529): it begins
 # with a 4-byte length, not the zstd frame magic -> action naming it, whose
 # steps stop the container, make the aside directory, move each such file

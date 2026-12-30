@@ -4095,7 +4095,8 @@ section "otel backend (report-only)"
 # ~/.config/otel-lgtm define the local OpenTelemetry backend (grafana/
 # otel-lgtm pinned by version and digest, its three ports on 127.0.0.1
 # only) that receives the telemetry of the AI agents on this machine, keeps
-# a raw copy of it under ~/.local/share/otel-lgtm/archive on the host, and
+# a raw copy of its logs and metrics under
+# ~/.local/share/otel-lgtm/archive on the host, and
 # serves an agent dashboard. Apply only places the files: starting Colima,
 # registering it as a login service and starting the container are explicit
 # manual steps (docs/otel-backend.md), so a present file says nothing about
@@ -4564,7 +4565,10 @@ report_otel_backend_disk() {
 # before, and their gzip
 # copies (*.jsonl.gz, the step docs/otel-backend.md gives), are counted
 # apart: the Collector's rotation does not match their names, so nothing
-# deletes them by age. Of each zstd file only the first 4 bytes are read
+# deletes them by age. So are the zstd files of traces (traces.jsonl.zst,
+# traces.jsonl-*.zst): since #831 the Collector archives no traces, and
+# only the exporter that wrote them deleted the rotated ones by age. Of
+# each zstd file only the first 4 bytes are read
 # (Codex review, PR #529): a Collector without the
 # exporter.file.nativeCompression gate length-prefixes every compressed
 # batch, so a file it started begins with a length, not the zstd frame
@@ -4575,7 +4579,7 @@ report_otel_backend_disk() {
 # shorter than 4 bytes (just created) is not judged. Report-only; nothing
 # else is read from the files.
 report_otel_backend_archive() {
-  local files=0 legacy=0 kb="" du_out="" newest="" newest_at="" legacy_note="" f mode head4 unread=0
+  local files=0 legacy=0 traces=0 kb="" du_out="" newest="" newest_at="" kept="" f mode head4 unread=0
   local framed=() framed_steps=() name
   if [[ ! -d "$otel_archive_dir" ]]; then
     action "otel backend archive directory missing: $otel_archive_dir — the Colima VM cannot mount it, so the container cannot be created and the raw telemetry is not kept" \
@@ -4608,6 +4612,9 @@ report_otel_backend_archive() {
         elif [[ -z "$head4" && -s "$f" ]]; then
           unread=$((unread + 1))
         fi
+        case "${f##*/}" in
+          traces.jsonl*) traces=$((traces + 1)) ;;
+        esac
         ;;
       *.zst) continue ;;
       *) legacy=$((legacy + 1)) ;;
@@ -4636,10 +4643,16 @@ report_otel_backend_archive() {
     warn "otel backend archive: the first bytes of $unread zstd file(s) could not be read, so whether zstd -d can read them back is not checked"
   fi
   if [[ "$legacy" -gt 0 ]]; then
-    legacy_note=" ($legacy of them from before #527, uncompressed or gzip, which the Collector does not delete by age)"
+    kept="$legacy of them from before #527, uncompressed or gzip"
+  fi
+  if [[ "$traces" -gt 0 ]]; then
+    kept+="${kept:+, and }$traces of them zstd files of traces from before #831"
+  fi
+  if [[ -n "$kept" ]]; then
+    kept=" ($kept, which the Collector does not delete by age)"
   fi
   if [[ "$files" -eq 0 ]]; then
-    item "otel backend archive: no file yet in $otel_archive_dir (the Collector writes one per signal when telemetry arrives)"
+    item "otel backend archive: no file yet in $otel_archive_dir (the Collector writes one for logs and one for metrics when telemetry arrives)"
     return 0
   fi
   if du_out="$(du -sk "$otel_archive_dir" 2>/dev/null)" && [[ "${du_out%%[[:space:]]*}" =~ ^[0-9]+$ ]]; then
@@ -4648,7 +4661,7 @@ report_otel_backend_archive() {
     kb="size not checked (du failed)"
   fi
   newest_at="$(date -r "$newest" '+%Y-%m-%d %H:%M' 2>/dev/null)" || newest_at="not checked (date -r failed)"
-  item "otel backend archive: $files file(s)$legacy_note, $kb in $otel_archive_dir, newest written $newest_at"
+  item "otel backend archive: $files file(s)$kept, $kb in $otel_archive_dir, newest written $newest_at"
 }
 # report_otel_backend_up_actions — the actions whose step is `docker-compose
 # up`, last (see otel_up_reasons), with the command in the last of them.
