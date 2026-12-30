@@ -15,12 +15,11 @@
 # Prometheus by its retention flag and Tempo by the block retention of both
 # the backend scheduler and the backend worker (the image's defaults are 15
 # and 14 days). The dashboards read neither for long ranges, and the archive
-# below keeps the raw telemetry for a year (the logs without what the agents
-# put in their tool events, which the Collector drops before Loki and the
-# archive keep it, #564, and the traces without the path a Codex span worked
-# in, dropped the same way before Tempo and the archive, #571). Pyroscope
-# does not push its own
-# profiles, the only ones it received (#528).
+# below keeps the raw logs and metrics for a year (the logs without what the
+# agents put in their tool events, which the Collector drops before Loki and
+# the archive keep it, #564). Traces are in Tempo only (#831), without the
+# path a Codex span worked in, dropped the same way (#571). Pyroscope does
+# not push its own profiles, the only ones it received (#528).
 # Loki also answers one query over up to 366d1h (#532): the dashboards read
 # Loki, and its default limit of 30d1h refused a dashboard range of a year.
 # Tempo's search keeps its default of 7 days, enough for the panel of
@@ -40,7 +39,8 @@
 # first bytes of each zstd file. See docs/otel-backend.md. The binds need the Colima VM to mount exactly two host directories:
 # ~/.config/otel-lgtm read-only (the Collector archive config and the
 # Grafana dashboards next to this file) and ~/.local/share/otel-lgtm/archive
-# writable (the raw telemetry, kept for re-ingesting into another backend).
+# writable (the raw logs and metrics, kept for re-ingesting into another
+# backend).
 # create_host_path is false on every bind, so a directory the VM does not
 # mount fails the start instead of being created inside the VM, where the
 # archive would silently not reach the host. See docs/otel-backend.md.

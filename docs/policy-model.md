@@ -487,7 +487,7 @@ file の `argv` を shell を通さず起動する。file 名と key(`argv` / `t
 ## local の OpenTelemetry backend(`otel-backend` module、#514 / #517)
 
 AI agent の telemetry を手元で受ける backend(grafana/otel-lgtm)の定義を managed にする: container の定義
-`~/.config/otel-lgtm/compose.yaml`、受け取った生の telemetry を host に保管する Collector の設定
+`~/.config/otel-lgtm/compose.yaml`、受け取った生の log と metric を host に保管する Collector の設定
 `otelcol/archive.yaml`、AI agent 用の Grafana の dashboard(`grafana/` の provider と JSON)。agent-tools#652 が、
 skill の起動する Codex の送り先として loopback の受け口を前提にしており、その受け口の構築を dotfiles が持つ。
 container runtime(Colima・docker の CLI・docker-compose)は software catalog で入れる。
@@ -510,7 +510,7 @@ container runtime(Colima・docker の CLI・docker-compose)は software catalog 
   `~/.colima/_lima/_config/override.yaml` が 53 番を無視する。無いと Lima は VM の `127.0.0.1:53` を、特権 port のため host の
   全 interface で待ち受ける。override は Colima のすべての VM に効き、VM の次の起動から読まれる。`test-otel-backend.sh` が
   規則がこの 1 つだけであることを pin する。
-- **保存期間は用途で決める**(#520、#528): dashboard が読む Loki と、生の telemetry を持つ保管の file は 1 年。dashboard が
+- **保存期間は用途で決める**(#520、#528): dashboard が読む Loki と、生の log と metric を持つ保管の file は 1 年。dashboard が
   長い期間では読まない Prometheus と Tempo は 30 日。Pyroscope は自分の profile を送らない。backend は `*_EXTRA_ARGS` の
   指定で、保管の file は `max_days: 365` で。Loki は 1 回の問い合わせの上限も 1 年に広げる(#532)。`test-otel-backend.sh` が
   それぞれの指定を確かめる。
