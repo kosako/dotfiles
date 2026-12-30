@@ -1625,7 +1625,16 @@ printf '[include]\n\tpath = pipe\n' > "$gi_home/.gitconfig"
 doctor_expect "a pipe that ~/.gitconfig includes is not checked, and does not stop doctor" gi_wait_doctor -- \
   "[warn] git gave no answer about its global and system configuration within 2s and was ended: the system file, or one that is included, may be a pipe, and every git command waits there without end; $gi_wait_keys" \
   "        look at the files the global and the system configuration include (path, under [include] and [includeIf]), and move the one that is not a regular file out of the way" "${gi_wait_lines[@]}"
-rm -rf "$gi_home/.gitconfig" "$gi_home/pipe" "$gi_home/.config/git/work.gitconfig" "$gi_wait_root"
+rm -f "$gi_home/.gitconfig" "$gi_home/pipe"
+#         Without the perl that keeps the deadline nothing is asked.
+sed "s|^deadline_perl=/usr/bin/perl\$|deadline_perl=/no-perl-787|" "$SCRIPT_DIR/lib-policy.sh" > "$gi_wait_root/scripts/lib-policy.sh"
+gi_wait_why="git was not asked: /no-perl-787, which ends a git that waits without end, is not there"
+doctor_expect "without perl neither git nor npm is asked, and doctor goes on" gi_wait_doctor -- \
+  "[warn] git not checked: $gi_wait_why" "[warn] remote URLs not scanned: $gi_wait_why" "[warn] global core.hooksPath not checked: $gi_wait_why" \
+  "[info] - identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked: $gi_wait_why)" \
+  "[warn] npm not checked: /no-perl-787, which ends an npm that waits without end, is not there" "~[info] == next actions (" \
+  ! "not runnable" "user.useConfigOnly" "git cannot parse it" "$gi_ok"
+rm -rf "$gi_home/.config/git/work.gitconfig" "$gi_wait_root"
 gi_check personal "$gi_ok" "GIT_CONFIG_GLOBAL=/dev/null means no file -> ok" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # GI-3d) XDG_CONFIG_HOME moves git's default location away from ~/.config.
 gi_check personal "[warn] global gitignore: git reads another file, not the managed $gi_managed (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect" "redirected by XDG_CONFIG_HOME -> warn" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$gi_home/xdg"
@@ -6631,8 +6640,9 @@ id_plant() {
     complete) printf '[user]\n\tname = %s\n\temail = %s\n' "$id_canary_name" "$id_canary_email" > "$f" ;;
     unparsable) printf '[user\n\tname = %s\n' "$id_canary_name" > "$f" ;;
     # Explicit EMPTY values (keys present, no value) — distinct from unset
-    # keys once the identity reset is missing (#241 review F5).
-    empty-values) printf '[user]\n\tname =\n\temail =\n' > "$f" ;;
+    # keys once the identity reset is missing (#241 review F5). A last value
+    # of newlines alone is empty to git too, whatever the key was before (#787).
+    empty-values) printf '[user]\n\tname = %s\n\tname = "\\n"\n\temail =\n' "$id_canary_name" > "$f" ;;
     email-empty) printf '[user]\n\tname = %s\n\temail =\n' "$id_canary_name" > "$f" ;;
     name-empty-email-unset) printf '[user]\n\tname =\n' > "$f" ;;
     # Keys with no `=` at all: git's boolean shorthand. `git config --get`

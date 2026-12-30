@@ -398,7 +398,7 @@ git_config_why=""
 git_file_why=""
 case "$git_config_answer" in
   ok) ;;
-  none | norun) git_config_why="$(git_config_problem "$git_config_answer")" ;;
+  none | norun | unasked) git_config_why="$(git_config_problem "$git_config_answer")" ;;
   *) git_config_why="git does not read all of its configuration (see the Git action)" ;;
 esac
 case "$git_config_answer" in
@@ -417,7 +417,9 @@ report_git_value() {
   fi
 }
 if command -v git >/dev/null 2>&1; then
-  if [[ "$git_config_answer" == norun ]] || ! git_version="$(git_version_line)"; then
+  if [[ "$git_config_answer" == unasked ]]; then
+    warn "git not checked: $git_config_why"
+  elif [[ "$git_config_answer" == norun ]] || ! git_version="$(git_version_line)"; then
     warn "git on PATH but not runnable (macOS: xcode-select --install); its configuration is not checked"
   else
     ok "git: $(display_safe "$git_version")"
@@ -425,7 +427,7 @@ if command -v git >/dev/null 2>&1; then
   if [[ -z "$git_config_why" ]]; then
     report_git_value user.useConfigOnly true --type=bool
     report_git_value transfer.credentialsInUrl die
-  elif [[ "$git_config_answer" != norun ]]; then
+  elif [[ "$git_config_answer" != norun && "$git_config_answer" != unasked ]]; then
     case "$git_config_answer" in
       relative\ *) git_config_step="set ${git_config_answer#relative } to an absolute path, or unset it" ;;
       special\ *) git_config_step="\$ ls -ld $(shell_quote_safe "${git_config_answer#special }")   # move what is there out of the way" ;;
@@ -1047,8 +1049,9 @@ for context in personal work client sandbox agent; do
         for identity_entry in ${git_config_records[@]+"${git_config_records[@]}"}; do
           case "$identity_entry" in
             "$identity_key") identity_value="bare"; break ;;
-            "$identity_key"$'\n') identity_value="empty" ;;
-            "$identity_key"$'\n'*) identity_value="set" ;;
+            # git takes the newlines at the ends of a value away.
+            "$identity_key"$'\n'*[!$'\n']*) identity_value="set" ;;
+            "$identity_key"$'\n'*) identity_value="empty" ;;
           esac
         done
         case "$identity_value" in
@@ -1186,6 +1189,8 @@ if [[ "$npm_mode" == "off" ]]; then
   ok "npm hardening intentionally unmanaged"
 elif ! command -v npm >/dev/null 2>&1; then
   warn "npm not found"
+elif [[ ! -x "$deadline_perl" ]]; then
+  warn "npm not checked: $deadline_perl, which ends an npm that waits without end, is not there"
 elif ! npm_version="$(npm_quiet --version 2>/dev/null)" || [[ -z "$npm_version" ]]; then
   # A mise shim resolves on PATH even when no node runtime is installed; the
   # unguarded probe used to kill the whole doctor here via set -e, breaking

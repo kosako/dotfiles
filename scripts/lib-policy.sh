@@ -2826,13 +2826,11 @@ version_shaped() {
 
 # with_deadline SECONDS COMMAND... — run COMMAND, a program, and end it after
 # that many seconds (exit 142, by SIGALRM). For a program that starts nothing
-# that would live on. Without the system's perl there is no deadline.
+# that would live on. The deadline is the system's perl: where that is not
+# there, COMMAND is not started (exit 127).
+deadline_perl=/usr/bin/perl
 with_deadline() {
-  if [[ ! -x /usr/bin/perl ]]; then
-    "${@:2}"
-    return
-  fi
-  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL_UNICODE /usr/bin/perl -e \
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL_UNICODE "$deadline_perl" -e \
     '$SIG{ALRM} = "DEFAULT"; alarm shift; exec { $ARGV[0] } @ARGV; exit 127' "$@"
 }
 
@@ -3492,11 +3490,6 @@ target_unknown() {
 # started in change an answer (#787).
 git_from_root=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C /)
 
-# git_on_its_own — the same for a question about one file or one repository:
-# without the global and the system configuration, which git opens for that too,
-# and fails or waits there, so the answer is that file's or that repository's.
-git_on_its_own=(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL= "${git_from_root[@]}")
-
 # git_config_ask COMMAND... — run COMMAND, a `git config --null` question, by
 # the deadline and read its whole answer (#787): git_config_rc is its exit
 # status (142 at the deadline), git_config_records what it printed, an element
@@ -3507,10 +3500,10 @@ git_on_its_own=(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_NOSY
 git_config_records=()
 git_config_rc=0
 git_config_ask() {
-  # The C locale: a byte that starts a character can stand before the NUL.
-  # bash 3.2.57 and 5.3.20 stop at the NUL in any locale; the versions in
-  # between were not tried.
-  local LC_ALL=C record="" count
+  # The C locale, for git too: in a UTF-8 one its --get-regexp does not match
+  # a key with an invalid byte in it, and answers that there is none.
+  local -x LC_ALL=C
+  local record="" last
   git_config_records=()
   while IFS= read -r -d '' record; do
     git_config_records+=("$record")
@@ -3520,10 +3513,28 @@ git_config_ask() {
     printf '\0%s' "$rc"
   } 2>/dev/null)
   # Behind the NUL of its own is the status, before it nothing, or the end of
-  # an answer that was cut off.
+  # an answer that was cut off, which is none whatever the status.
   git_config_rc="${record:-128}"
-  count=${#git_config_records[@]}
-  [[ "$count" -eq 0 ]] || unset "git_config_records[$((count - 1))]"
+  last=$((${#git_config_records[@]} - 1))
+  if [[ "$last" -ge 0 ]]; then
+    [[ -z "${git_config_records[$last]}" || "$git_config_rc" -ne 0 ]] || git_config_rc=128
+    unset "git_config_records[$last]"
+  fi
+}
+
+# git_config_ask_alone ARG... — ask `git ARG...`, a question about one file or
+# one repository, so that the answer is that file's or that repository's:
+# without the global and the system configuration, which git opens for that too,
+# and fails or waits there, and without any other variable of git's. One that
+# names a place (GIT_OBJECT_DIRECTORY) or a format (GIT_REFERENCE_BACKEND)
+# makes git take a good repository for none.
+git_config_ask_alone() {
+  local name
+  local -a alone=(env)
+  for name in ${!GIT_@}; do
+    alone+=(-u "$name")
+  done
+  git_config_ask "${alone[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL= git -C / "$@"
 }
 
 # git_config_outside_repo ARG... — ask `git config ARG...` as git resolves the
@@ -3539,16 +3550,17 @@ git_config_outside_repo() {
 
 # git_config_in_file FILE ARG... — ask `git config ARG...` about FILE alone.
 git_config_in_file() {
-  git_config_ask "${git_on_its_own[@]}" config --file "$1" --null "${@:2}"
+  git_config_ask_alone config --file "$1" --null "${@:2}"
 }
 
 # git_version_line — what `git --version` prints, asked without the global and
 # the system file: with one it cannot read, git fails that too (2.54.0), and
 # a git that runs would look like one that does not. Fails when that is no
-# version: what printed it is not git, and nothing else it says counts.
+# version, or none by the deadline: what is there is not git, and nothing else
+# it says counts.
 git_version_line() {
   local line
-  line="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='' git --version 2>/dev/null)" || return 1
+  line="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='' with_deadline "$git_deadline_seconds" git --version </dev/null 2>/dev/null)" || return 1
   [[ "$line" == "git version "[0-9]* ]] || return 1
   printf '%s\n' "$line"
 }
@@ -3558,6 +3570,8 @@ git_version_line() {
 # be untrue. Prints one line:
 #   ok
 #   none             no git on PATH
+#   unasked          with_deadline has no perl here, and git is not asked
+#                    without a deadline
 #   norun            a git that does not run (macOS without the Command Line
 #                    Tools has one)
 #   relative <NAME>  this variable names a place git takes from the directory
@@ -3578,6 +3592,9 @@ git_config_state() {
   local name file config_files
   if ! command -v git >/dev/null 2>&1; then
     printf 'none\n'
+    return 0
+  elif [[ ! -x "$deadline_perl" ]]; then
+    printf 'unasked\n'
     return 0
   elif ! git_version_line >/dev/null; then
     printf 'norun\n'
@@ -3617,6 +3634,7 @@ git_config_state() {
 git_config_problem() {
   case "$1" in
     none) printf 'git is not on PATH' ;;
+    unasked) printf 'git was not asked: %s, which ends a git that waits without end, is not there' "$deadline_perl" ;;
     norun) printf 'git is on PATH but does not run' ;;
     relative\ *) printf '%s is a relative path, so which file git reads depends on the directory it runs in' "${1#relative }" ;;
     special\ *) printf '%s is not a regular file, so git was not asked: when that is a pipe, every git command waits there without end' "${1#special }" ;;
@@ -3759,7 +3777,7 @@ git_remotes_with_credentials() (
   # pattern does not match a value with an invalid byte in it.
   LC_ALL=C
   nl=$'\n' userinfo='://[^/@]*:[^/@]+@' seen=$'\n'
-  git_config_ask "${git_on_its_own[@]}" --git-dir="$1/.git" config --local --includes --null --get-regexp '^remote\..*\.(url|pushurl)$'
+  git_config_ask_alone --git-dir="$1/.git" config --local --includes --null --get-regexp '^remote\..*\.(url|pushurl)$'
   case "$git_config_rc" in
     0) ;;
     1) return 0 ;;  # no key matched: a repo without remotes

@@ -483,6 +483,8 @@ check_state "one that does not is ended" 142 status_of ends_within 30 with_deadl
 alarm_ignored() ( trap '' ALRM; "$@" )
 check_state "also where the caller ignores the signal" 142 alarm_ignored status_of ends_within 30 with_deadline 1 sleep 60
 check_state "one that is not there" 127 status_of with_deadline 20 no-such-program-787
+no_perl() ( deadline_perl="$step_dir/no-perl"; "$@" )
+check_state "without perl nothing is started" 127 status_of no_perl with_deadline 20 true
 # soon COMMAND... — with the deadline after 2 seconds. A git that is not ended
 # there is stopped by ends_within.
 soon() (
@@ -512,6 +514,13 @@ check_state "GIT_CONFIG_NOSYSTEM leaves it out" ok soon git_says GIT_CONFIG_SYST
 ln -s "$git_home/pipe" "$as_home/.gitconfig"
 check_state "nor does git tell what an apply writes from then" unread soon as_says "$as_src"
 rm -f "$as_home/.gitconfig"
+mkdir "$git_home/bin"
+printf '#!/bin/sh\nexec /bin/sleep 60\n' > "$git_home/bin/git"
+chmod +x "$git_home/bin/git"
+check_state "a git that does not even tell its version" norun soon git_says PATH="$git_home/bin:$PATH" git_config_state
+rm -f "$git_home/bin/git"
+check_state "without the perl of the deadline git is not asked" unasked no_perl git_says git_config_state
+check_state "so no key is answered" error no_perl git_says git_path_setting core.hooksPath
 
 section "unit: git's answers, whole and from the place asked about (#787)"
 # asked COMMAND... — git_config_ask's exit status and records.
@@ -524,6 +533,7 @@ asked() {
 check_state "a value with a newline at its end, no value, and an empty one" $'0 [k\nv\n] [k] [k\n]' asked printf 'k\nv\n\0k\0k\n\0'
 check_state "an answer that looks like an exit status" "0 [128]" asked printf '128\0'
 check_state "no answer" 0 asked true
+check_state "an answer that ends in the middle of a value" "128 [a]" asked printf 'a\0b'
 check_state "a git that fails after a part of its answer" "128 [a]" asked sh -c 'printf "a\0b"; exit 128'
 utf8_asked() ( export LC_ALL=en_US.UTF-8; asked "$@" )
 check_state "a byte that starts a character, at the end of a value" $'0 [\343] [x]' utf8_asked printf '\343\0x\0'
@@ -536,7 +546,7 @@ check_state "which names no managed file" other setting_is other "$git_home/syst
 #   A question about one file, from a repository that these variables name or
 #   that includes a broken file for them (GIT_CONFIG_COUNT).
 repo="$git_home/repo"
-repo_git() { env -u GIT_DIR GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$repo" "$@"; }
+repo_git() { env -i PATH="$PATH" HOME="$git_home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$repo" "$@"; }
 mkdir "$repo" "$git_home/around"
 repo_git init -q --template=
 repo_git remote add origin https://user:pass@example.invalid/x
@@ -570,6 +580,10 @@ mkdir "$repo"
 repo_git init -q --template=
 check_state "a repository without remotes" 0: git_says remotes_of "$repo"
 check_state "GIT_DIR and the rest name another one" 0:origin in_repo git_says "${here[@]}" remotes_of "$git_home/around/repo"
+check_state "so do these, for git itself" 128 git_says GIT_OBJECT_DIRECTORY=objects \
+  status_of git --git-dir="$git_home/around/repo/.git" config --local --list
+check_state "but not here" 0:origin git_says GIT_OBJECT_DIRECTORY=objects GIT_REFERENCE_BACKEND=none GIT_COMMON_DIR=x remotes_of "$git_home/around/repo"
+check_state "nor for one file" $'0 [user.name\na\nb]' git_says GIT_REFERENCE_BACKEND=none GIT_DISCOVERY_ACROSS_FILESYSTEM=x one_file
 printf 'gitdir: ../around/repo/.git\n' > "$git_home/around/link"
 mkdir "$git_home/linked" "$repo/inner" "$repo/inner/.git"
 mv "$git_home/around/link" "$git_home/linked/.git"
@@ -590,6 +604,11 @@ cat > "$repo/.git/config" <<'EOF'
 EOF
 printf '[remote "byte"]\n\turl = https://us\377er:pass@example.invalid/x\n' >> "$repo/.git/config"
 check_state "each remote is named once, by its name alone" "0:two lines a.b byte" git_says LC_ALL=en_US.UTF-8 remotes_of "$repo"
+#   Only LC_ALL is taken away from the locale the caller has: git has to be
+#   told the other one, or it finds no key with a byte that is no character.
+printf '[remote "by\377te"]\n\turl = https://user:pass@example.invalid/x\n' > "$repo/.git/config"
+by_lang() ( unset LC_ALL; export LANG=en_US.UTF-8; "$@" )
+check_state "a remote with an invalid byte in its name" $'0:by\377te' by_lang git_says remotes_of "$repo"
 rm -f "$repo/.git/config"
 mkfifo "$repo/.git/config"
 check_state "a pipe in place of a repository's config" 1: soon git_says remotes_of "$repo"
