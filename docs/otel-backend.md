@@ -918,7 +918,7 @@ compose file があるときは、実行時の状態と保管の directory を**
 - doctor の magic の確認は、file の先頭だけを見る。gate のある Collector が書き始めた file に、後から gate の無い
   Collector が足した場合は見つけられない(この repo の定義から作った container では、gate と保管の設定が揃って
   変わるので、手順を守れば起きない)。
-- 1 年を過ぎた log と metric は、Loki からも保管からも消えていく(保管は回した file の単位で、今書いている file は期間
+- 1 年を過ぎると、Loki の log も、保管の log と metric も消えていく(保管は回した file の単位で、今書いている file は期間
   では消えない)。将来の server へ読み戻せるのは、log と metric の、おおむね直近の 1 年分。
 - tool の中身は、attribute の名前で選んで落とす(上の「tool の中身を落とす」)。Claude Code や Codex が別の名前で中身を
   送り始めたら、足すまでは残る。版を上げたときに、保管の file の tool の event の attribute の名前を見直す。trace の
