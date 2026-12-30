@@ -589,7 +589,7 @@ section "observer read form (doctor / preflight)"
 #    read of their own is left.
 for observer in doctor preflight; do
   if grep -Fq 'git_path_setting core.hooksPath' "$SCRIPT_DIR/$observer.sh" \
-    && ! grep -Eq '^[^#]*\$\(git(_config_outside_repo| config) [^)]*core\.hooksPath' "$SCRIPT_DIR/$observer.sh"; then
+    && ! grep -Eq '^[^#]*git(_config_outside_repo| config) .*core\.hooksPath' "$SCRIPT_DIR/$observer.sh"; then
     ok "test passed: $observer reads core.hooksPath through git_path_setting"
   else
     fail "test failed: $observer must read core.hooksPath through git_path_setting (another read misses the include and misreports a wired machine as unwired)"
@@ -599,7 +599,16 @@ done
 hp_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-hooks-path.XXXXXX")"
 printf '[include]\n\tpath = included.gitconfig\n' > "$hp_home/.gitconfig"
 printf '[core]\n\thooksPath = /included/hooks\n' > "$hp_home/included.gitconfig"
-if [[ "$(HOME="$hp_home" GIT_CONFIG_GLOBAL="$hp_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 git_config_outside_repo --get core.hooksPath)" == /included/hooks ]]; then
+# hp_reads [VAR=value] — git's exit status, and what it answered, whatever
+# variables of git's this test was started with.
+hp_reads() (
+  unset XDG_CONFIG_HOME ${!GIT_@}
+  export HOME="$hp_home" GIT_CONFIG_GLOBAL="$hp_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+  [[ $# -eq 0 ]] || export "${1?}"
+  git_config_outside_repo --get core.hooksPath
+  printf '%s\n' "$git_config_rc:${git_config_records[*]-}"
+)
+if [[ "$(hp_reads)" == 0:/included/hooks ]]; then
   ok "test passed: git_config_outside_repo follows an include"
 else
   fail "test failed: git_config_outside_repo must follow an include"
@@ -607,7 +616,7 @@ else
 fi
 # GIT_CONFIG makes `git config`, and no other git command, read another file.
 printf '[core]\n\thooksPath = /only/git-config/hooks\n' > "$hp_home/other.gitconfig"
-if [[ "$(HOME="$hp_home" GIT_CONFIG_GLOBAL="$hp_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG="$hp_home/other.gitconfig" git_config_outside_repo --get core.hooksPath)" == /included/hooks ]]; then
+if [[ "$(hp_reads GIT_CONFIG="$hp_home/other.gitconfig")" == 0:/included/hooks ]]; then
   ok "test passed: git_config_outside_repo reads what git reads, not the file GIT_CONFIG names"
 else
   fail "test failed: git_config_outside_repo must not read the file GIT_CONFIG names"
