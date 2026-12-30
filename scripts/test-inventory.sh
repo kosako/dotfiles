@@ -56,6 +56,8 @@ if [ "$1" = install ]; then
   [ "${INVENTORY_TEST_INSTALL_FAIL:-}" != "$manager" ] || exit 1
   exit 0
 fi
+# An npm that waits without end, as for a ~/.gitconfig that is a pipe (#787).
+[ "${INVENTORY_TEST_STATE:-present}:$manager:$1" != npm-waits:npm:ls ] || exec /bin/sleep 60
 if [ "${INVENTORY_TEST_STATE:-present}" = fail ]; then
   # A partially printed inventory with a failure is still unknown.
   if [ "$manager" = npm ]; then
@@ -367,6 +369,16 @@ if ! grep -Fq 'catalog inventory INCOMPLETE: brew_formula' <<< "$output" \
   exit 1
 fi
 ok "catalog drift continues inspecting successful sources after a probe failure"
+INVENTORY_TEST_STATE=npm-waits expect_ok "catalog drift with an npm that waits" bash -c \
+  'set -euo pipefail; source "$1"; npm_deadline_seconds=1; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+if ! grep -Fq 'npm global inventory query did not end within 1s and was ended' <<< "$output" \
+  || ! grep -Fq 'catalog inventory INCOMPLETE: npm_global' <<< "$output" \
+  || grep -Eq 'not installed: fixture-npm|no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "an npm that waits must be ended, and its packages not be called missing"
+  exit 1
+fi
+ok "an npm that waits is ended at the deadline, and its inventory is INCOMPLETE"
 # npm root -g: one absolute path is the root, also with a blank in it. What
 # else a successful call prints is no path to show (Codex review, PR #780).
 for npm_root_case in '/x y/lib/node_modules:/x y/lib/node_modules' ':unknown' '  :unknown' 'npm says hello:unknown' \

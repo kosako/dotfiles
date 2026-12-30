@@ -590,6 +590,28 @@ SH
   return 1
 }
 
+# ends_within SECONDS COMMAND... — run COMMAND, with its output and its exit
+# status. One that has not ended by then is stopped with all it started, and
+# the status is 124: where a regression is a hang, the case fails and the suite
+# goes on (#787).
+ends_within() {
+  local limit="$1" pid
+  shift
+  "$@" &
+  pid=$!
+  limit=$((SECONDS + limit))
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((SECONDS >= limit)); then
+      kill_tree "$pid"
+      wait "$pid" 2>/dev/null || true
+      echo "ends_within: did not end, and was stopped"
+      return 124
+    fi
+    sleep 0.1
+  done
+  wait "$pid"
+}
+
 # fixture_git_env HOME GLOBAL_CONFIG [NAME=VALUE...] -- CMD...
 # Run CMD with nothing of the caller's environment but PATH (#389): a hook
 # that runs a suite exports GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE /

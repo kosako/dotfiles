@@ -221,6 +221,7 @@ for context in personal work client sandbox agent; do
     *) item "identity file already present: $identity_file" ;;
   esac
 done
+git_config_answer="$(git_config_state)"
 # With git-ignore active, apply places ~/.config/git/ignore, git's default
 # global excludes file. A core.excludesFile set in the global OR system scope
 # makes git read a different file than the managed one (an explicitly empty
@@ -235,7 +236,7 @@ elif [[ "$git_ignore_rc" -eq 0 ]]; then
   if command -v git >/dev/null 2>&1; then
     excludes_setting="$(git_path_setting core.excludesFile)"
     case "$excludes_setting" in
-      path\ *)
+      path\ * | other)
         if git_path_setting_is "$excludes_setting" "$global_ignore"; then
           ok "core.excludesFile points at the managed global gitignore (value not shown)"
         else
@@ -251,12 +252,10 @@ elif [[ "$git_ignore_rc" -eq 0 ]]; then
     esac
   fi
 fi
-git_config_answer="$(git_config_state)"
 if [[ "$git_config_answer" == ok ]]; then
   for git_key in user.name user.email; do
-    git_rc=0
-    git_config_outside_repo --get "$git_key" >/dev/null 2>&1 || git_rc=$?
-    case "$git_rc" in
+    git_config_outside_repo --get "$git_key"
+    case "$git_config_rc" in
       0) warn "global $git_key is set (value not shown)" ;;
       1) ok "global $git_key not set" ;;
       *) warn "whether global $git_key is set is not checked: git cannot read it" ;;

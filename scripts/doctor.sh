@@ -390,21 +390,27 @@ action_slot
 section "Git"
 # Why git's configuration cannot be asked, "" when it can: this section and
 # the ones below that ask about it then say "not checked", never "not set"
-# (#767).
+# (#767). git_file_why is the same for the identity files, the signing file
+# and the repositories: where every git command fails, or waits, that is what
+# to fix first.
 git_config_answer="$(git_config_state)"
 git_config_why=""
+git_file_why=""
 case "$git_config_answer" in
   ok) ;;
   none | norun) git_config_why="$(git_config_problem "$git_config_answer")" ;;
   *) git_config_why="git does not read all of its configuration (see the Git action)" ;;
 esac
+case "$git_config_answer" in
+  ok | shut\ * | relative\ *) ;;
+  *) git_file_why="$git_config_why" ;;
+esac
 # report_git_value KEY WANT [OPTION] — whether git's KEY is WANT.
 report_git_value() {
-  local value rc=0
-  value="$(git_config_outside_repo ${3:+"$3"} --get "$1" 2>/dev/null)" || rc=$?
-  if [[ "$rc" -gt 1 ]]; then
+  git_config_outside_repo ${3:+"$3"} --get "$1"
+  if [[ "$git_config_rc" -gt 1 ]]; then
     warn "$1 not checked: git cannot read its value"
-  elif [[ "$rc" -eq 0 && "$value" == "$2" ]]; then
+  elif [[ "$git_config_rc" -eq 0 && "${git_config_records[0]}" == "$2" ]]; then
     ok "$1=$2"
   else
     warn "$1 is not $2"
@@ -422,6 +428,8 @@ if command -v git >/dev/null 2>&1; then
   elif [[ "$git_config_answer" != norun ]]; then
     case "$git_config_answer" in
       relative\ *) git_config_step="set ${git_config_answer#relative } to an absolute path, or unset it" ;;
+      special\ *) git_config_step="\$ ls -ld $(shell_quote_safe "${git_config_answer#special }")   # move what is there out of the way" ;;
+      silent) git_config_step="look at the files the global and the system configuration include (path, under [include] and [includeIf]), and move the one that is not a regular file out of the way" ;;
       shut\ *) git_config_step="\$ ls -ld $(shell_quote_safe "${git_config_answer#shut }")   # give this user read permission on it, and search permission on the directories above it" ;;
       *) git_config_step="\$ ${git_config_outside[*]} --list > /dev/null   # names the file, and the line when it is a syntax error" ;;
     esac
@@ -450,13 +458,13 @@ if command -v git >/dev/null 2>&1; then
   if [[ "$(capability_value "$profile" enableGitSigning)" == "true" ]]; then
     if module_active_for_profile "$profile" git-signing; then
       ok "enableGitSigning=true; SSH signing mechanism managed (signing.gitconfig); commit.gpgsign defaults off (managed), opt in per repo/context (local key + commit.gpgsign=true)"
-      if [[ "$git_config_answer" == norun ]]; then
-        warn "SSH signer not checked: $git_config_why"
+      if [[ -n "$git_file_why" ]]; then
+        warn "SSH signer not checked: $git_file_why"
       elif [[ -f "$git_sign_file" && -r "$git_sign_file" ]]; then
-        git_sign_rc=0
-        git_sign_program="$(git config --file "$git_sign_file" --get gpg.ssh.program 2>/dev/null)" || git_sign_rc=$?
-        [[ "$git_sign_rc" -eq 0 ]] || git_sign_program=""
-        if [[ "$git_sign_rc" -gt 1 ]]; then
+        git_config_in_file "$git_sign_file" --get gpg.ssh.program
+        git_sign_program=""
+        [[ "$git_config_rc" -ne 0 ]] || git_sign_program="${git_config_records[0]}"
+        if [[ "$git_config_rc" -gt 1 ]]; then
           warn "SSH signer not checked: git cannot read gpg.ssh.program from $git_sign_file (value not shown)"
         elif [[ "$git_sign_program" == "~"* ]]; then
           warn "SSH signer not checked: gpg.ssh.program in $git_sign_file starts with ~, which git 2.51 and later expand but earlier git runs as written (value not shown; the managed file sets an absolute path, and a change shows in the managed drift section)"
@@ -524,33 +532,33 @@ if command -v git >/dev/null 2>&1; then
       warn "enableGhCredentialHelper=true but the gh-credential-helper module is inactive for this profile (GitHub HTTPS credential helper not managed — dangling capability)"
     elif [[ -f "$gh_cred_file" ]]; then
       # Two answers. 1 is "no such entry": what was printed is none either.
-      gh_cred_rc=0
-      gh_cred_managed="$(git config --file "$gh_cred_file" --get-urlmatch credential.helper https://github.com 2>/dev/null)" || gh_cred_rc=$?
-      [[ "$gh_cred_rc" -eq 0 ]] || gh_cred_managed=""
-      gh_cred_entries=""
-      if [[ "$gh_cred_rc" -le 1 ]]; then
-        gh_cred_rc=0
-        gh_cred_entries="$(git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$' 2>/dev/null)" || gh_cred_rc=$?
-        [[ "$gh_cred_rc" -eq 0 ]] || gh_cred_entries=""
+      gh_cred_managed=""
+      gh_cred_entries=()
+      if [[ -z "$git_config_why" ]]; then
+        git_config_in_file "$gh_cred_file" --get-urlmatch credential.helper https://github.com
+        [[ "$git_config_rc" -ne 0 ]] || gh_cred_managed="${git_config_records[0]}"
+        if [[ "$git_config_rc" -le 1 ]]; then
+          git_config_outside_repo --get-regexp '^credential\.(.*\.)?helper$'
+          [[ "$git_config_rc" -ne 0 ]] || gh_cred_entries=("${git_config_records[@]}")
+        fi
       fi
       gh_cred_first=""
       gh_cred_count=0
       gh_cred_unmatched=0
       gh_cred_valueless=0
-      while IFS= read -r gh_cred_line; do
-        [[ -n "$gh_cred_line" ]] || continue
-        # `--get-regexp` prints `KEY VALUE`, `KEY ` for an empty value and a
-        # bare `KEY` for an entry without `=`.
-        gh_cred_key="${gh_cred_line%% *}"
+      for gh_cred_entry in ${gh_cred_entries[@]+"${gh_cred_entries[@]}"}; do
+        # KEY and VALUE, in two lines, or KEY alone for an entry without `=`.
+        gh_cred_key="${gh_cred_entry%%$'\n'*}"
         gh_cred_value=""
         gh_cred_has_value=0
-        if [[ "$gh_cred_line" == *" "* ]]; then
-          gh_cred_value="${gh_cred_line#* }"
+        if [[ "$gh_cred_entry" == *$'\n'* ]]; then
+          gh_cred_value="${gh_cred_entry#*$'\n'}"
           gh_cred_has_value=1
         fi
         if [[ "$gh_cred_key" != credential.helper ]]; then
           gh_cred_url="${gh_cred_key#credential.}"
-          gh_cred_url="$(printf '%s' "${gh_cred_url%.helper}" | tr '[:upper:]' '[:lower:]')"
+          # tr stops at an invalid byte outside the C locale (#787).
+          gh_cred_url="$(printf '%s' "${gh_cred_url%.helper}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
           # A URL that names its protocol counts only for https; a partial one
           # without a protocol (`github.com`) matches https too (Codex review
           # R6), so both are compared from the host on. One without a host
@@ -600,7 +608,7 @@ if command -v git >/dev/null 2>&1; then
           [[ "$gh_cred_count" -gt 0 ]] || gh_cred_first="$gh_cred_value"
           gh_cred_count=$((gh_cred_count + 1))
         fi
-      done < <(printf '%s\n' "$gh_cred_entries")
+      done
       # The managed line is `!<gh path> auth git-credential`, rendered with the
       # gh found at apply time: a gh moved or removed since then leaves git
       # running a command that is not there.
@@ -608,7 +616,7 @@ if command -v git >/dev/null 2>&1; then
       gh_cred_bin="${gh_cred_bin% auth git-credential}"
       if [[ -n "$git_config_why" ]]; then
         warn "GitHub HTTPS credential helper not checked: $git_config_why"
-      elif [[ "$gh_cred_rc" -gt 1 || ! -r "$gh_cred_file" ]]; then
+      elif [[ "$git_config_rc" -gt 1 || ! -r "$gh_cred_file" ]]; then
         # 1 is "no such entry", which the lines below tell apart, but also
         # what git config --file --get ends with on a file it may not read.
         warn "GitHub HTTPS credential helper not checked: git cannot read $gh_cred_file, or list the helpers it is set to ask"
@@ -999,7 +1007,7 @@ else
   item "identity reset not managed for this profile (git-profile module inactive)"
 fi
 # An existing identity file is also checked for COMPLETENESS, presence-only:
-# `git config --file` tells whether user.name / user.email are set and
+# git lists it, which tells whether user.name / user.email are set and
 # non-empty; the values are never printed. A partial file is the one state the
 # managed identity reset (#202) cannot fail close — Git refuses an empty name
 # but accepts an empty email (the action below describes Git itself). doctor
@@ -1013,62 +1021,50 @@ for context in personal work client sandbox agent; do
   project_root="$HOME/src/$context"
   identity_state="$(path_state "$identity_file")"
   if [[ "$identity_state" == file ]]; then
-    if [[ "$git_config_answer" == none || "$git_config_answer" == norun ]]; then
-      item "identity file exists: $identity_file (completeness not checked: $git_config_why)"
-    # Captured once and matched as a variable: a `git | grep -q` pipe would
-    # let grep exit on the first match and leave git to die of SIGPIPE on a
-    # large file, and under pipefail that reads as "no match" (Codex review,
-    # PR #250 — same trap as module_active_for_profile).
-    elif ! identity_listing="$(git config --file "$identity_file" --list 2>/dev/null)"; then
-      case "$git_config_answer" in
-        # git reads its global and system files first, for this question too,
-        # and fails it over an error there (2.54.0). One it may not read
-        # ("shut") it goes on without: a failure is the identity file's own.
-        error | relative\ *) item "identity file exists: $identity_file (completeness not checked: $git_config_why)" ;;
-        *) warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed" ;;
-      esac
+    if [[ -n "$git_file_why" ]]; then
+      item "identity file exists: $identity_file (completeness not checked: $git_file_why)"
+    elif git_config_in_file "$identity_file" --list; [[ "$git_config_rc" -ne 0 ]]; then
+      warn "identity file exists but git cannot parse it: $identity_file (syntax error?) — commits under $project_root fail until it is fixed"
     else
-      # Two kinds of "no value": a key that is UNSET (git config --get exits
-      # 1) and a key set to an explicit EMPTY value (exits 0, prints nothing).
+      # Two kinds of "no value": a key that is UNSET and a key set to an
+      # explicit EMPTY value (the last entry of a key counts).
       # With the reset in place both yield an empty ident. Without it they
       # differ: an explicit empty value still overrides whatever applied
       # before, but an unset key keeps it — the personal identity, in a repo
       # whose remote matches the personal patterns. The value itself is never
       # printed (key names only).
       # A third kind: a key with NO value at all (`name` on a line by itself,
-      # git's boolean shorthand). `--get` prints an empty string for it too,
-      # but git's identity reader rejects it outright ("missing value for
-      # 'user.email'", fatal), so it is neither empty nor unset — it breaks
-      # every commit under the root regardless of the reset. `--list` shows
-      # such a key without "=", which is how it is told apart here (the
-      # listing is only matched, never printed).
+      # git's boolean shorthand). git's identity reader rejects it outright
+      # ("missing value for 'user.email'", fatal), so it is neither empty nor
+      # unset — it breaks every commit under the root regardless of the reset
+      # and of the entries after it. The listing has the key alone there (it
+      # is only matched, never printed).
       identity_missing=""
       identity_unset=""
       identity_bare=""
-      identity_unread=""
-      for identity_key in name email; do
-        identity_rc=0
-        if [[ $'\n'"$identity_listing"$'\n' == *$'\n'"user.$identity_key"$'\n'* ]]; then
-          identity_bare+="${identity_bare:+ }user.$identity_key"
-          continue
-        fi
-        identity_value="$(git config --file "$identity_file" --get "user.$identity_key" 2>/dev/null)" || identity_rc=$?
-        if [[ "$identity_rc" -gt 1 ]]; then
-          identity_unread+="${identity_unread:+ }user.$identity_key"
-        elif [[ "$identity_rc" -eq 1 ]]; then
-          identity_missing+="${identity_missing:+ }user.$identity_key"
-          identity_unset+="${identity_unset:+ }user.$identity_key"
-        elif [[ -z "$identity_value" ]]; then
-          identity_missing+="${identity_missing:+ }user.$identity_key"
-        fi
+      for identity_key in user.name user.email; do
+        identity_value="unset"
+        for identity_entry in ${git_config_records[@]+"${git_config_records[@]}"}; do
+          case "$identity_entry" in
+            "$identity_key") identity_value="bare"; break ;;
+            "$identity_key"$'\n') identity_value="empty" ;;
+            "$identity_key"$'\n'*) identity_value="set" ;;
+          esac
+        done
+        case "$identity_value" in
+          bare) identity_bare+="${identity_bare:+ }$identity_key" ;;
+          empty) identity_missing+="${identity_missing:+ }$identity_key" ;;
+          unset)
+            identity_missing+="${identity_missing:+ }$identity_key"
+            identity_unset+="${identity_unset:+ }$identity_key"
+            ;;
+        esac
       done
-      identity_value=""
-      identity_listing=""
+      identity_entry=""
+      git_config_records=()
       if [[ -n "$identity_bare" ]]; then
         action "identity file has a key without a value: $identity_file ($identity_bare) — git rejects the whole identity (fatal: missing value), so commits under $project_root fail until it is fixed" \
           "give $identity_bare a value in $identity_file, or remove the line (local-only, never managed; docs/git-identity.md)"
-      elif [[ -n "$identity_unread" ]]; then
-        warn "identity file exists, but whether it is complete is not checked: $identity_file (git cannot read $identity_unread from it)"
       elif [[ -z "$identity_missing" ]]; then
         ok "identity file exists: $identity_file"
       elif [[ "$identity_reset_present" -eq 2 && "$context" != "personal" ]]; then
@@ -1119,11 +1115,11 @@ for context in personal work client sandbox agent; do
 done
 
 section "Git remote URLs"
-if [[ "$git_config_answer" == none || "$git_config_answer" == norun || "$git_config_answer" == error ]]; then
+if [[ -n "$git_file_why" ]]; then
   # A git that does not run fails every question, and 1 would read as "no
   # remote". An error in its global or system configuration fails every
   # question too (2.54.0): one line here, not one that blames each repo.
-  warn "remote URLs not scanned: $git_config_why"
+  warn "remote URLs not scanned: $git_file_why"
 else
   scanned_repos=0
   flagged_remotes=0

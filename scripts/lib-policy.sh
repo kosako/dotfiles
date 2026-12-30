@@ -2824,14 +2824,28 @@ version_shaped() {
   [[ "$1" =~ ^[0-9]+\.[0-9]+[^[:space:]]*$ ]]
 }
 
+# with_deadline SECONDS COMMAND... — run COMMAND, a program, and end it after
+# that many seconds (exit 142, by SIGALRM). For a program that starts nothing
+# that would live on. Without the system's perl there is no deadline.
+with_deadline() {
+  if [[ ! -x /usr/bin/perl ]]; then
+    "${@:2}"
+    return
+  fi
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL_UNICODE /usr/bin/perl -e \
+    '$SIG{ALRM} = "DEFAULT"; alarm shift; exec { $ARGV[0] } @ARGV; exit 127' "$@"
+}
+
 # npm_quiet ARG... — npm for a question. Without these every call writes a
 # debug log to ~/.npm/_logs, and one report pushes out the ten logs npm keeps;
 # the last one asks the registry for a newer npm now and then (#767). The
 # directory has to go with the number: at 0, npm still cleans up, and deletes
 # every log it finds there. Options, not npm_config_* variables: one of the
-# same name in capitals can win over those.
+# same name in capitals can win over those. npm reads ~/.gitconfig itself for
+# some questions, and waits without end when that is a pipe (#787).
+npm_deadline_seconds=60
 npm_quiet() {
-  npm "$@" --logs-max=0 --logs-dir=/dev/null --update-notifier=false
+  with_deadline "$npm_deadline_seconds" npm "$@" --logs-max=0 --logs-dir=/dev/null --update-notifier=false
 }
 
 # Full installed inventory for SOURCE, one id per line. A successful empty
@@ -2856,7 +2870,11 @@ installed_inventory() {
         query_status=$?
         # A detail of the warning each caller gives for a failed inventory. Not
         # a warn: this runs in the caller's $(...), past its count (#763).
-        item "npm global inventory query failed (exit $query_status); run 'npm ls -g --depth=0' manually to inspect dependency-tree problems" >&2
+        if [[ "$query_status" -eq 142 ]]; then
+          item "npm global inventory query did not end within ${npm_deadline_seconds}s and was ended (npm reads ~/.gitconfig, and waits there when that is a pipe)" >&2
+        else
+          item "npm global inventory query failed (exit $query_status); run 'npm ls -g --depth=0' manually to inspect dependency-tree problems" >&2
+        fi
         return 1
       }
       [[ -n "$inventory" ]] || return 1
@@ -3376,6 +3394,12 @@ path_state() {
   fi
 }
 
+# git_deadline_seconds — by when a git that is asked something is ended.
+# Whatever it is asked, git opens its global and system files and what they
+# include, and it waits without end for one that is a pipe (#787). An answer
+# takes milliseconds.
+git_deadline_seconds=10
+
 # apply_source_state DIR — what is checked out in DIR, the directory a chezmoi
 # apply writes from (#764), in a line:
 #   main COMMIT          the branch main
@@ -3398,7 +3422,7 @@ apply_source_state() {
     printf 'absent\n'
     return 0
   fi
-  git_there=(env -i PATH="$PATH" HOME="$HOME" git --no-lazy-fetch -C "$dir")
+  git_there=(with_deadline "$git_deadline_seconds" env -i PATH="$PATH" HOME="$HOME" git --no-lazy-fetch -C "$dir")
   if ! [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || ! git_version_line >/dev/null \
     || ! inside="$("${git_there[@]}" rev-parse --is-inside-work-tree 2>/dev/null)" || [[ "$inside" != true ]] \
     || ! up="$("${git_there[@]}" rev-parse --show-cdup 2>/dev/null)"; then
@@ -3461,17 +3485,61 @@ target_unknown() {
   [[ "$(path_state "$1")" == unknown ]]
 }
 
-# git_config_outside_repo ARG... — `git config ARG...` as git resolves the key
-# outside any repository (#767): the system file, $XDG_CONFIG_HOME/git/config
+# git_from_root — git as every question about its configuration runs it: from
+# /, which is no repository, without the variables that name one and without
+# GIT_CONFIG, which makes `git config`, and no other git command, read the
+# file it names instead. So neither these nor the directory the caller was
+# started in change an answer (#787).
+git_from_root=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C /)
+
+# git_on_its_own — the same for a question about one file or one repository:
+# without the global and the system configuration, which git opens for that too,
+# and fails or waits there, so the answer is that file's or that repository's.
+git_on_its_own=(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL= "${git_from_root[@]}")
+
+# git_config_ask COMMAND... — run COMMAND, a `git config --null` question, by
+# the deadline and read its whole answer (#787): git_config_rc is its exit
+# status (142 at the deadline), git_config_records what it printed, an element
+# for each NUL. Split there and not at the lines, a value keeps a newline in
+# it or at its end. A listing prints KEY<newline>VALUE, and KEY alone for a key
+# without a value. A caller looks at the status first: what a git that fails
+# has printed is no answer.
+git_config_records=()
+git_config_rc=0
+git_config_ask() {
+  # The C locale: a byte that starts a character can stand before the NUL.
+  # bash 3.2.57 and 5.3.20 stop at the NUL in any locale; the versions in
+  # between were not tried.
+  local LC_ALL=C record="" count
+  git_config_records=()
+  while IFS= read -r -d '' record; do
+    git_config_records+=("$record")
+  done < <({
+    rc=0
+    with_deadline "$git_deadline_seconds" "$@" </dev/null || rc=$?
+    printf '\0%s' "$rc"
+  } 2>/dev/null)
+  # Behind the NUL of its own is the status, before it nothing, or the end of
+  # an answer that was cut off.
+  git_config_rc="${record:-128}"
+  count=${#git_config_records[@]}
+  [[ "$count" -eq 0 ]] || unset "git_config_records[$((count - 1))]"
+}
+
+# git_config_outside_repo ARG... — ask `git config ARG...` as git resolves the
+# key outside any repository (#767): the system file, $XDG_CONFIG_HOME/git/config
 # and ~/.gitconfig, with their includes. `--global --get` is not that: with a
 # ~/.gitconfig there it reads that file alone, so a key set only in
-# ~/.config/git/config would look unset. / is no repository, and the
-# variables that name one are dropped; so is GIT_CONFIG, which makes
-# `git config`, and no other git command, read the file it names instead.
-# The steps doctor shows run the same words.
-git_config_outside=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG git -C / config --includes)
+# ~/.config/git/config would look unset. The steps doctor shows run the same
+# words.
+git_config_outside=("${git_from_root[@]}" config --includes)
 git_config_outside_repo() {
-  "${git_config_outside[@]}" "$@"
+  git_config_ask "${git_config_outside[@]}" --null "$@"
+}
+
+# git_config_in_file FILE ARG... — ask `git config ARG...` about FILE alone.
+git_config_in_file() {
+  git_config_ask "${git_on_its_own[@]}" config --file "$1" --null "${@:2}"
 }
 
 # git_version_line — what `git --version` prints, asked without the global and
@@ -3494,6 +3562,12 @@ git_version_line() {
 #                    Tools has one)
 #   relative <NAME>  this variable names a place git takes from the directory
 #                    it runs in, so there is no one answer
+#   special <PATH>   this global file is a pipe, a socket or a device, so git
+#                    was not asked: it waits for a pipe without end, whatever
+#                    the question (#787). /dev/null is how GIT_CONFIG_GLOBAL
+#                    says that there is no file
+#   silent           git did not answer by the deadline: the system file, or
+#                    one that is included, may be a pipe
 #   error            git cannot read a file: a syntax error, a system or an
 #                    included file it may not read. Every question fails then,
 #                    also one about a key another file sets
@@ -3514,12 +3588,19 @@ git_config_state() {
     printf 'relative %s\n' "$name"
     return 0
   done
-  if ! git_config_outside_repo --list >/dev/null 2>&1; then
-    printf 'error\n'
-    return 0
-  fi
   config_files=("${XDG_CONFIG_HOME:-$HOME/.config}/git/config" "$HOME/.gitconfig")
   [[ -z "${GIT_CONFIG_GLOBAL+set}" ]] || config_files=("$GIT_CONFIG_GLOBAL")
+  for file in "${config_files[@]}"; do
+    [[ "$(path_state "$file")" == other && ! "$file" -ef /dev/null ]] || continue
+    printf 'special %s\n' "$file"
+    return 0
+  done
+  git_config_outside_repo --list
+  case "$git_config_rc" in
+    0) ;;
+    142) printf 'silent\n'; return 0 ;;
+    *) printf 'error\n'; return 0 ;;
+  esac
   for file in "${config_files[@]}"; do
     # Set to "", GIT_CONFIG_GLOBAL means no global file: nothing is there.
     [[ ! -r "$file" ]] || continue
@@ -3538,6 +3619,8 @@ git_config_problem() {
     none) printf 'git is not on PATH' ;;
     norun) printf 'git is on PATH but does not run' ;;
     relative\ *) printf '%s is a relative path, so which file git reads depends on the directory it runs in' "${1#relative }" ;;
+    special\ *) printf '%s is not a regular file, so git was not asked: when that is a pipe, every git command waits there without end' "${1#special }" ;;
+    silent) printf 'git gave no answer about its global and system configuration within %ss and was ended: the system file, or one that is included, may be a pipe, and every git command waits there without end' "$git_deadline_seconds" ;;
     shut\ *) printf 'git may not read %s and goes on without it, with no message, so what it sets is not in effect' "${1#shut }" ;;
     *) printf 'git cannot read its global or system configuration (a syntax error, or no permission), so most git commands fail' ;;
   esac
@@ -3550,25 +3633,28 @@ git_config_problem() {
 #                 global excludes file at all, not even its default; for
 #                 core.hooksPath it runs no hook of any repository
 #   path <PATH>   it is set (~ expanded by --type=path)
+#   other         it is set to a path with a newline in it, at its end too: no
+#                 managed one has that, and a line cannot hold it (#787)
 #   error         git_config_state is not ok, or git cannot read this key (no
 #                 value, a ~user that is not there)
+# A caller that keeps git_config_state's answer in git_config_answer is not
+# made to wait for it again.
 # Repository-local config is deliberately not consulted: it would make the
 # answer depend on the cwd, and a repo-local core.excludesFile is that repo's
 # own business, not the global state these checks report on.
 git_path_setting() {
-  local value rc=0
-  if [[ "$(git_config_state)" != ok ]]; then
+  if [[ "${git_config_answer:-$(git_config_state)}" != ok ]]; then
     printf 'error\n'
     return 0
   fi
-  value="$(git_config_outside_repo --type=path --get "$1" 2>/dev/null)" || rc=$?
-  case "$rc" in
+  git_config_outside_repo --type=path --get "$1"
+  case "$git_config_rc" in
     0)
-      if [[ -z "$value" ]]; then
-        printf 'empty\n'
-      else
-        printf 'path %s\n' "$value"
-      fi
+      case "${git_config_records[0]}" in
+        "") printf 'empty\n' ;;
+        *$'\n'*) printf 'other\n' ;;
+        *) printf 'path %s\n' "${git_config_records[0]}" ;;
+      esac
       ;;
     1) printf 'unset\n' ;;
     *) printf 'error\n' ;;
@@ -3660,29 +3746,35 @@ git_hook_shim_managed() {
 # Returns 0 when the remote config was read (a repo without remotes included)
 # and 1 when it could not be read (permission denied, not a repository, a
 # dangling gitdir pointer, an unparsable config): the caller must not read
-# that as clean (#359). The git status is taken from the capture, not from
-# PIPESTATUS, so the answer does not depend on the caller's pipefail setting.
+# that as clean (#359).
 # --includes: `--local` names one file, and Git then leaves include.path off
 # unless asked, so a URL kept only in a file the repo config includes was
 # never read and the repo counted as clean (#401).
-git_remotes_with_credentials() {
-  local repo="$1" remote_lines="" git_status=0
-  # C locale and stderr discarded: the URLs are another repo's data, and awk
-  # under a UTF-8 locale reports an invalid byte with the input quoted (#335).
-  remote_lines="$(git -C "$repo" config --local --includes --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null)" || git_status=$?
-  case "$git_status" in
+# REPO, an absolute path, is not left to git to find: it passes over a .git
+# that is not a repository and answers for the repository around it (#787). Nor
+# does git then refuse a repository another user owns; it runs nothing for this
+# question.
+git_remotes_with_credentials() (
+  # The C locale: the URLs are another repo's data, and in a UTF-8 one a
+  # pattern does not match a value with an invalid byte in it.
+  LC_ALL=C
+  nl=$'\n' userinfo='://[^/@]*:[^/@]+@' seen=$'\n'
+  git_config_ask "${git_on_its_own[@]}" --git-dir="$1/.git" config --local --includes --null --get-regexp '^remote\..*\.(url|pushurl)$'
+  case "$git_config_rc" in
     0) ;;
     1) return 0 ;;  # no key matched: a repo without remotes
     *) return 1 ;;
   esac
-  printf '%s\n' "$remote_lines" |
-    LC_ALL=C awk '$2 ~ /:\/\/[^\/@]*:[^\/@]+@/ {
-      name = $1
-      sub(/^remote\./, "", name)
-      sub(/\.(url|pushurl)$/, "", name)
-      if (!seen[name]++) print name
-    }' 2>/dev/null
-}
+  for record in "${git_config_records[@]}"; do
+    [[ "$record" == *"$nl"* && "${record#*"$nl"}" =~ $userinfo ]] || continue
+    name="${record%%"$nl"*}"
+    name="${name#remote.}"
+    name="${name%.*}"
+    [[ "$seen" != *"$nl$name$nl"* ]] || continue
+    seen+="$name$nl"
+    printf '%s\n' "$name"
+  done
+)
 
 command_status() {
   local command_name="$1"

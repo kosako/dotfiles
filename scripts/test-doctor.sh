@@ -1242,6 +1242,12 @@ doctor_expect "gh credential helper with a value-less helper entry -> warn (brok
 { printf '[credential "https://github.com/some-org"]\n\thelper\n'; cat "$DOTFILES_ROOT/dot_gitconfig"; } > "$gc_home/.gitconfig"
 doctor_expect "gh credential helper with a value-less entry in a path section before the managed reset -> warn (broken)" gc_doctor "$gc_root" work "$PATH" -- "$gc_broken"
 cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
+# GH-2n) what another host's entries say is theirs (#787): a second line of a
+#        value that looks like github.com's reset, and an invalid byte in a URL.
+printf '[credential "https://example.invalid"]\n\thelper = "x\\ncredential.https://github.com.helper "\n[credential "https://ex\377mple.invalid"]\n\thelper = x\n' >> "$gc_home/.gitconfig"
+doctor_expect "gh credential helper beside a value of two lines and an invalid byte in a URL -> ok" gc_doctor "$gc_root" work "$PATH" LC_ALL=en_US.UTF-8 -- \
+  "[ok] GitHub HTTPS credential helper -> gh (managed $gc_file)" "~[info] == next actions ("
+cp "$DOTFILES_ROOT/dot_gitconfig" "$gc_home/.gitconfig"
 # GH-2z) a configuration git cannot read answers nothing: not checked, not
 #        another helper's fault (#767).
 printf '[core\n' >> "$gc_home/.gitconfig"
@@ -1481,7 +1487,7 @@ doctor_expect "a key git fails to read is not checked" gi_doctor personal PATH="
   "[warn] transfer.credentialsInUrl not checked: git cannot read its value" \
   "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git cannot read core.excludesFile (no value, or a ~user that is not there)" \
   "[warn] global core.hooksPath not checked: git cannot read it (no value, or a ~user that is not there), and stops with an error where it looks for a hook" \
-  "[warn] identity file exists, but whether it is complete is not checked: $gi_home/.config/git/work.gitconfig (git cannot read user.name user.email from it)" \
+  "[ok] identity file exists: $gi_home/.config/git/work.gitconfig" \
   ! "user.useConfigOnly is not true" "transfer.credentialsInUrl is not die" "global core.hooksPath is not set" "identity file is partial" "gi-partial-answer" "$gi_ok"
 #          An exit 0 with words that are no version is not git either.
 for gi_rc in 1 0; do
@@ -1579,7 +1585,48 @@ doctor_expect "a core.hooksPath without a value is not checked, with the gates o
 gi_url_canary="gi-url-canary-7f3a"
 printf '[core]\n\texcludesFile = https://user:%s@example.invalid/x\n' "$gi_url_canary" > "$gi_home/.gitconfig"
 doctor_expect "a URL in core.excludesFile is not shown" gi_doctor personal -- "$gi_redirect" ! "$gi_url_canary"
+# GI-3c6) A value with a newline at its end is another value, also where the
+#         rest of it is the managed path (#787).
+printf '[core]\n\texcludesFile = "%s\\n"\n\thooksPath = "%s\\n"\n[transfer]\n\tcredentialsInUrl = "die\\n"\n' \
+  "$gi_managed" "$gi_home/.config/git-hook-gates/hooks" > "$gi_home/.gitconfig"
+doctor_expect "values with a newline at their end are not the managed ones" gi_doctor personal -- \
+  "$gi_redirect" "[warn] transfer.credentialsInUrl is not die" \
+  "[warn] global core.hooksPath is empty or points somewhere else (value not shown); the managed gates are NOT on the commit path" \
+  ! "$gi_ok" "global core.hooksPath -> managed" "transfer.credentialsInUrl=die"
 rm -f "$gi_home/.gitconfig"
+# GI-3c7) git waits without end for a pipe in place of ~/.gitconfig, whatever
+#         it is asked, so it is not asked (#787). One that is included is found
+#         by the deadline, 2 seconds in this copy. The report goes on to its
+#         last section, and what git would have told is not checked.
+gi_wait_root="$fixture_home/gi-wait"
+copy_repo_fixture "$gi_wait_root"
+sed 's/^git_deadline_seconds=10$/git_deadline_seconds=2/' "$SCRIPT_DIR/lib-policy.sh" > "$gi_wait_root/scripts/lib-policy.sh"
+if cmp -s "$gi_wait_root/scripts/lib-policy.sh" "$SCRIPT_DIR/lib-policy.sh"; then
+  fail "test failed: GI-3c7 fixture: git_deadline_seconds not found in lib-policy.sh"
+  status=1
+fi
+gi_wait_doctor() { ends_within 300 env -i PATH="$PATH" HOME="$gi_home" GIT_CONFIG_NOSYSTEM=1 "$gi_wait_root/scripts/doctor.sh" personal; }
+gi_wait_keys="user.useConfigOnly, transfer.credentialsInUrl, the credential helper, core.excludesFile and core.hooksPath are not checked"
+gi_wait_lines=(
+  "[info] - identity file exists: $gi_home/.config/git/work.gitconfig (completeness not checked: git does not read all of its configuration (see the Git action))"
+  "[warn] remote URLs not scanned: git does not read all of its configuration (see the Git action)"
+  "[warn] global core.hooksPath not checked: git does not read all of its configuration (see the Git action)"
+  "[warn] global gitignore: whether the managed $gi_managed is in effect is not checked: git does not read all of its configuration (see the Git action)"
+  "~[info] == next actions ("
+  ! "user.useConfigOnly is not true" "global core.hooksPath is not set" "git cannot parse it" "$gi_ok"
+)
+printf '[user]\n\tname = x\n\temail = x@example.invalid\n' > "$gi_home/.config/git/work.gitconfig"
+mkfifo "$gi_home/.gitconfig"
+doctor_expect "a pipe in place of ~/.gitconfig is not checked, and does not stop doctor" gi_wait_doctor -- \
+  "[warn] $gi_home/.gitconfig is not a regular file, so git was not asked: when that is a pipe, every git command waits there without end; $gi_wait_keys" \
+  "        \$ ls -ld $(shell_quote_safe "$gi_home/.gitconfig")   # move what is there out of the way" "${gi_wait_lines[@]}"
+mv "$gi_home/.gitconfig" "$gi_home/pipe"
+printf '[include]\n\tpath = pipe\n' > "$gi_home/.gitconfig"
+doctor_expect "a pipe that ~/.gitconfig includes is not checked, and does not stop doctor" gi_wait_doctor -- \
+  "[warn] git gave no answer about its global and system configuration within 2s and was ended: the system file, or one that is included, may be a pipe, and every git command waits there without end; $gi_wait_keys" \
+  "        look at the files the global and the system configuration include (path, under [include] and [includeIf]), and move the one that is not a regular file out of the way" "${gi_wait_lines[@]}"
+rm -rf "$gi_home/.gitconfig" "$gi_home/pipe" "$gi_home/.config/git/work.gitconfig" "$gi_wait_root"
+gi_check personal "$gi_ok" "GIT_CONFIG_GLOBAL=/dev/null means no file -> ok" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # GI-3d) XDG_CONFIG_HOME moves git's default location away from ~/.config.
 gi_check personal "[warn] global gitignore: git reads another file, not the managed $gi_managed (core.excludesFile in the global or system config, value not shown, or XDG_CONFIG_HOME, redirects it) — the managed agent local-only patterns are not in effect" "redirected by XDG_CONFIG_HOME -> warn" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$gi_home/xdg"
 # GI-3d2) ... but XDG_CONFIG_HOME naming ~/.config itself is the managed file,
@@ -7107,6 +7154,28 @@ if gs_out="$(env -i PATH="$PATH" HOME="$gs_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_
 else
   doctor_exit_fail "Git section" "$?" "$gs_out"
 fi
+rm -rf "$gs_home"
+
+# GS-1b) doctor started inside a repository, with the variables of a git hook
+#        and a GIT_CONFIG_COUNT that has git include a broken file there
+#        (#787): each repository, and the identity file, is read all the same.
+#        Of a URL with a newline in it only the remote's name is shown.
+gs_repo() { env -i PATH="$PATH" HOME="$gs_home" GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+mkdir -p "$gs_home/.config/git"
+gs_repo init -q --template= "$gs_home/src/personal/flagged"
+gs_repo -C "$gs_home/src/personal/flagged" remote add origin "https://example.invalid/"$'\n'"https://user:$gs_canary@example.invalid/x"
+gs_repo init -q --template= "$gs_home/src/work/clean"
+printf '[user\n' > "$gs_home/broken"
+printf '[user]\n\tname = x\n\temail = x@example.invalid\n' > "$gs_home/.config/git/work.gitconfig"
+gs_inside() (
+  cd "$gs_home/src/work/clean"
+  env -i PATH="$PATH" HOME="$gs_home" GIT_CONFIG_NOSYSTEM=1 GIT_DIR="$gs_home/src/work/clean/.git" GIT_CONFIG="$gs_home/broken" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="includeIf.gitdir:clean/.git.path" GIT_CONFIG_VALUE_0="$gs_home/broken" "$SCRIPT_DIR/doctor.sh" personal
+)
+doctor_expect "from inside a repository that git is told to read, the others are read as they are" gs_inside -- \
+  "[warn] credential-like userinfo in remote URL: repo=$gs_home/src/personal/flagged remote=origin (URL not shown)" \
+  "[ok] identity file exists: $gs_home/.config/git/work.gitconfig" \
+  ! "$gs_canary" "remote=https" "git cannot parse it" "repo=$gs_home/src/work/clean"
 rm -rf "$gs_home"
 
 # GS-2) remote URL scan INCOMPLETE (#359): a remote config that cannot be

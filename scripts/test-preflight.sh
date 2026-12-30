@@ -887,7 +887,7 @@ pf_cv_case() {
   done
   shift
   pf_rc=0
-  pf_out="$(env -i PATH="$pf_cv_bin:$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "${vars[@]}" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  pf_out="$(ends_within 120 env -i PATH="$pf_cv_bin:$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "${vars[@]}" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "$@"; then
     pass "values: $label"
   else
@@ -907,6 +907,22 @@ pf_cv_case "a git that does not run answers nothing" PF_GIT_FAIL= PF_GIT_RC=1 --
 pf_cv_case "a relative XDG_CONFIG_HOME is not checked" PF_GIT_RC=0 XDG_CONFIG_HOME=.config -- \
   "$pf_cv_unread XDG_CONFIG_HOME is a relative path, so which file git reads depends on the directory it runs in" \
   ! "user.name not set" "user.email not set"
+#     A pipe in place of ~/.gitconfig is not asked about: git waits for it
+#     without end (#787). /dev/null, which is no regular file either, is how
+#     GIT_CONFIG_GLOBAL says that there is none.
+mkfifo "$pf_cv_home/.gitconfig"
+pf_cv_case "a pipe in place of ~/.gitconfig is not checked, and does not stop preflight" PF_GIT_RC=0 -- \
+  "$pf_cv_unread $pf_cv_home/.gitconfig is not a regular file, so git was not asked: when that is a pipe, every git command waits there without end" \
+  "~[warn] whether core.excludesFile is set is not checked: " "[info] == commands ==" ! "user.name not set" "core.hooksPath is set to"
+pf_cv_case "GIT_CONFIG_GLOBAL=/dev/null means no file" PF_GIT_RC=0 GIT_CONFIG_GLOBAL=/dev/null -- \
+  "[ok] global user.name not set" "[ok] global user.email not set" ! "not checked"
+rm -f "$pf_cv_home/.gitconfig"
+#     The managed path with a newline behind it is another path (#787).
+printf '[core]\n\thooksPath = "%s\\n"\n\texcludesFile = "%s\\n"\n' "$pf_cv_home/.config/git-hook-gates/hooks" "$pf_cv_home/.config/git/ignore" > "$pf_cv_home/.gitconfig"
+pf_cv_case "a managed path with a newline at its end is not the managed one" PF_GIT_RC=0 -- \
+  "[warn] global core.hooksPath is set to something else (value not shown) — apply replaces ~/.gitconfig and the managed include takes over; diff first" \
+  "~[warn] core.excludesFile is set (value not shown; global or system config)" ! "already points at the managed" "points at the managed global gitignore"
+rm -f "$pf_cv_home/.gitconfig"
 rm -rf "$pf_cv_bin"
 
 # 6. The only non-zero path: a failing policy validation aborts (a broken

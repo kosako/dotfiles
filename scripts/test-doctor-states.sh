@@ -475,6 +475,125 @@ if [[ "$(id -u)" != "0" ]]; then # root reads them anyway
   chmod 700 "$git_home/shut"
 fi
 
+section "unit: a file that git would wait for (#787)"
+# status_of COMMAND... — its exit status.
+status_of() { local rc=0; "$@" > /dev/null 2>&1 || rc=$?; echo "$rc"; }
+check_state "a program that ends by the deadline keeps its exit status" 3 status_of with_deadline 20 sh -c 'exit 3'
+check_state "one that does not is ended" 142 status_of ends_within 30 with_deadline 1 sleep 60
+alarm_ignored() ( trap '' ALRM; "$@" )
+check_state "also where the caller ignores the signal" 142 alarm_ignored status_of ends_within 30 with_deadline 1 sleep 60
+check_state "one that is not there" 127 status_of with_deadline 20 no-such-program-787
+# soon COMMAND... — with the deadline after 2 seconds. A git that is not ended
+# there is stopped by ends_within.
+soon() (
+  git_deadline_seconds=2
+  ends_within 30 "$@"
+)
+git_new
+mkfifo "$git_home/pipe"
+ln -s "$git_home/pipe" "$main"
+check_state "a pipe in place of ~/.gitconfig" "special $main" soon git_says git_config_state
+check_state "answers no key" error soon git_says git_path_setting core.hooksPath
+check_state "one that GIT_CONFIG_GLOBAL names" "special $git_home/pipe" soon git_says GIT_CONFIG_GLOBAL="$git_home/pipe" git_config_state
+check_state "GIT_CONFIG_GLOBAL leaves out the one in place of ~/.gitconfig" ok soon git_says GIT_CONFIG_GLOBAL=/dev/null git_config_state
+mv "$main" "$second"
+check_state "a pipe in place of the second file" "special $second" soon git_says git_config_state
+check_state "XDG_CONFIG_HOME leaves it out" ok soon git_says XDG_CONFIG_HOME="$git_home/xdg" git_config_state
+rm -f "$second"
+ln -s /dev/null "$main"
+check_state "a link to /dev/null is an empty file" ok soon git_says git_config_state
+rm -f "$main"
+printf '[include]\n\tpath = pipe\n' > "$main"
+check_state "a pipe that is included" silent soon git_says git_config_state
+check_state "answers no key either" error soon git_says git_path_setting core.hooksPath
+rm -f "$main"
+check_state "a pipe in place of the system file" silent soon git_says GIT_CONFIG_NOSYSTEM= GIT_CONFIG_SYSTEM="$git_home/pipe" git_config_state
+check_state "GIT_CONFIG_NOSYSTEM leaves it out" ok soon git_says GIT_CONFIG_SYSTEM="$git_home/pipe" git_config_state
+ln -s "$git_home/pipe" "$as_home/.gitconfig"
+check_state "nor does git tell what an apply writes from then" unread soon as_says "$as_src"
+rm -f "$as_home/.gitconfig"
+
+section "unit: git's answers, whole and from the place asked about (#787)"
+# asked COMMAND... — git_config_ask's exit status and records.
+asked() {
+  git_config_ask "$@"
+  printf '%s' "$git_config_rc"
+  [[ ${#git_config_records[@]} -eq 0 ]] || printf ' [%s]' "${git_config_records[@]}"
+  echo
+}
+check_state "a value with a newline at its end, no value, and an empty one" $'0 [k\nv\n] [k] [k\n]' asked printf 'k\nv\n\0k\0k\n\0'
+check_state "an answer that looks like an exit status" "0 [128]" asked printf '128\0'
+check_state "no answer" 0 asked true
+check_state "a git that fails after a part of its answer" "128 [a]" asked sh -c 'printf "a\0b"; exit 128'
+utf8_asked() ( export LC_ALL=en_US.UTF-8; asked "$@" )
+check_state "a byte that starts a character, at the end of a value" $'0 [\343] [x]' utf8_asked printf '\343\0x\0'
+git_new
+printf '[core]\n\thooksPath = "%s\\n"\n\texcludesFile = "/a\\n/b"\n' "$git_home/system" > "$main"
+: > "$git_home/system"
+check_state "a path with a newline at its end is another one" other git_says git_path_setting core.hooksPath
+check_state "and one with a newline in it" other git_says git_path_setting core.excludesFile
+check_state "which names no managed file" other setting_is other "$git_home/system"
+#   A question about one file, from a repository that these variables name or
+#   that includes a broken file for them (GIT_CONFIG_COUNT).
+repo="$git_home/repo"
+repo_git() { env -u GIT_DIR GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$repo" "$@"; }
+mkdir "$repo" "$git_home/around"
+repo_git init -q --template=
+repo_git remote add origin https://user:pass@example.invalid/x
+printf '[user\n' > "$git_home/broken"
+printf '[user]\n\tname = "a\\nb"\n' > "$git_home/one"
+here=(GIT_DIR="$repo/.git" GIT_CONFIG="$git_home/one" GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=includeIf.gitdir:repo/.git.path" GIT_CONFIG_VALUE_0="$git_home/broken")
+in_repo() ( cd "$repo" && "$@" )
+one_file() {
+  git_config_in_file "$git_home/one" --list
+  printf '%s [%s]\n' "$git_config_rc" "${git_config_records[*]-}"
+}
+plain_git() { git config --file "$git_home/one" --list > /dev/null 2>&1; echo "$?"; }
+check_state "git itself fails that question there" 128 in_repo git_says "${here[@]}" plain_git
+check_state "one file is read by itself there" $'0 [user.name\na\nb]' in_repo git_says "${here[@]}" one_file
+mkfifo "$main.pipe"
+mv "$main.pipe" "$main"
+check_state "and beside a pipe in place of ~/.gitconfig" $'0 [user.name\na\nb]' soon git_says one_file
+# remotes_of REPO — git_remotes_with_credentials' exit status and names.
+remotes_of() {
+  local names rc=0
+  names="$(git_remotes_with_credentials "$1")" || rc=$?
+  printf '%s\n' "$rc:${names//$'\n'/ }"
+}
+check_state "so are the remotes of a repository" 0:origin soon git_says remotes_of "$repo"
+rm -f "$main"
+printf '[broken\n' > "$main"
+check_state "beside a ~/.gitconfig with a syntax error" 0:origin git_says remotes_of "$repo"
+rm -f "$main"
+mv "$repo" "$git_home/around/repo"
+mkdir "$repo"
+repo_git init -q --template=
+check_state "a repository without remotes" 0: git_says remotes_of "$repo"
+check_state "GIT_DIR and the rest name another one" 0:origin in_repo git_says "${here[@]}" remotes_of "$git_home/around/repo"
+printf 'gitdir: ../around/repo/.git\n' > "$git_home/around/link"
+mkdir "$git_home/linked" "$repo/inner" "$repo/inner/.git"
+mv "$git_home/around/link" "$git_home/linked/.git"
+check_state "a .git file with a relative path" 0:origin git_says remotes_of "$git_home/linked"
+repo_git remote add origin https://user:pass@example.invalid/x
+check_state "a .git that is no repository, in one that has remotes" 1: git_says remotes_of "$repo/inner"
+#   The second line of the first URL looks like the answer for another remote.
+cat > "$repo/.git/config" <<'EOF'
+[remote "two lines"]
+	url = "https://example.invalid/\nremote.none.url https://user:pass@example.invalid/x"
+	pushurl = https://user:pass@example.invalid/y
+[remote "https://user:pass@example.invalid"]
+	url
+[remote "clean.url"]
+	url = https://example.invalid/x@y:z
+[remote "a.b"]
+	pushurl = https://user:pass@example.invalid/x
+EOF
+printf '[remote "byte"]\n\turl = https://us\377er:pass@example.invalid/x\n' >> "$repo/.git/config"
+check_state "each remote is named once, by its name alone" "0:two lines a.b byte" git_says LC_ALL=en_US.UTF-8 remotes_of "$repo"
+rm -f "$repo/.git/config"
+mkfifo "$repo/.git/config"
+check_state "a pipe in place of a repository's config" 1: soon git_says remotes_of "$repo"
+
 section "unit: whether settings.json turns every hook off (#766)"
 hooks_dir="$step_dir/hooks" # step_dir is removed at the end
 mkdir "$hooks_dir"

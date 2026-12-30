@@ -187,7 +187,8 @@ fatal: no email was given and auto-detection is disabled
     `=` 無しの値なし key を action として出す(#202 / #241。git が parse できない file はその旨を warn)。
   - global の設定の照会は repo の外(`/`)から行うので、doctor をどの repo の中で実行しても、`gitdir` の条件の
     includeIf が指す identity file は読まない(#767。[local-overrides](local-overrides.md) の「共通原則」)。identity file の
-    中身の検査(`git config --file`)と remote の検査は、git の環境変数の影響を受けることがある(#787 で直す)。
+    中身の検査(`git config --file`)と remote の検査も `/` から行い、git hook の中のように `GIT_DIR` などが
+    付いた環境でも同じ結果になる(#787)。
 - `scripts/preflight.sh` は apply 前に既存の home Git config(`~/.gitconfig`、`~/.config/git/config`)と
   global identity の設定有無を検知する。値そのものは表示しない。
 - `scripts/test-gitconfig.sh` は `dot_gitconfig` の安全設定と includeIf の挙動を local fixture で検証する
