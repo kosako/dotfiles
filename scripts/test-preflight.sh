@@ -850,7 +850,7 @@ if [[ "$(id -u)" != "0" ]]; then # root reads it anyway
   pf_out="$(env -i PATH="$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" \
     "[warn] whether global user.name, user.email and core.hooksPath are set is not checked: git may not read $pf_cv_home/.gitconfig and goes on without it, with no message, so what it sets is not in effect" \
-    "[warn] whether core.excludesFile is set is not checked: git cannot read it, or its global or system configuration — fix that before apply (see docs/git-ignore.md)" \
+    "[warn] whether core.excludesFile is set is not checked: git may not read $pf_cv_home/.gitconfig and goes on without it, with no message, so what it sets is not in effect" \
     ! "global user.name not set" "global user.name is set" "global user.email not set" "global user.email is set" "global core.hooksPath already" "global core.hooksPath is set"; then
     pass "values: a configuration file git may not read is not checked, never not set"
   else
@@ -877,6 +877,7 @@ mkdir -p "$pf_cv_bin"
 printf '#!/bin/sh\ncase " $* " in *"${PF_GIT_FAIL-<none>}"*) exit "$PF_GIT_RC" ;; esac\nexec %s "$@"\n' \
   "$(shell_single_quote "$(command -v git)")" > "$pf_cv_bin/git"
 chmod +x "$pf_cv_bin/git"
+pf_cv_scripts="$SCRIPT_DIR"
 # pf_cv_case LABEL VAR=value... -- EXPECT... [! ABSENT...]
 pf_cv_case() {
   local label="$1" vars=()
@@ -887,7 +888,7 @@ pf_cv_case() {
   done
   shift
   pf_rc=0
-  pf_out="$(ends_within 120 env -i PATH="$pf_cv_bin:$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "${vars[@]}" "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  pf_out="$(ends_within 120 env -i PATH="$pf_cv_bin:$PATH" HOME="$pf_cv_home" GIT_CONFIG_NOSYSTEM=1 "${vars[@]}" "$pf_cv_scripts/preflight.sh" personal 2>&1)" || pf_rc=$?
   if [[ "$pf_rc" -eq 0 ]] && expect_report "$pf_out" "$@"; then
     pass "values: $label"
   else
@@ -901,7 +902,8 @@ pf_cv_case "a key git fails to read is not checked, never not set" PF_GIT_FAIL="
   "[warn] whether global user.name is set is not checked: git cannot read it" \
   "[warn] whether global user.email is set is not checked: git cannot read it" \
   "[warn] whether global core.hooksPath is set is not checked: git cannot read its value (none, or a ~user that is not there)" \
-  "~[warn] whether core.excludesFile is set is not checked: " ! "user.name not set" "user.email not set"
+  "[warn] whether core.excludesFile is set is not checked: git cannot read its value (none, or a ~user that is not there) — fix that before apply (see docs/git-ignore.md)" \
+  ! "user.name not set" "user.email not set"
 pf_cv_case "a git that does not run answers nothing" PF_GIT_FAIL= PF_GIT_RC=1 -- \
   "$pf_cv_unread git is on PATH but does not run" ! "user.name not set" "user.email not set"
 pf_cv_case "a relative XDG_CONFIG_HOME is not checked" PF_GIT_RC=0 XDG_CONFIG_HOME=.config -- \
@@ -913,7 +915,20 @@ pf_cv_case "a relative XDG_CONFIG_HOME is not checked" PF_GIT_RC=0 XDG_CONFIG_HO
 mkfifo "$pf_cv_home/.gitconfig"
 pf_cv_case "a pipe in place of ~/.gitconfig is not checked, and does not stop preflight" PF_GIT_RC=0 -- \
   "$pf_cv_unread $pf_cv_home/.gitconfig is not a regular file, so git was not asked: when that is a pipe, every git command waits there without end" \
-  "~[warn] whether core.excludesFile is set is not checked: " "[info] == commands ==" ! "user.name not set" "core.hooksPath is set to"
+  "[warn] whether core.excludesFile is set is not checked: $pf_cv_home/.gitconfig is not a regular file, so git was not asked: when that is a pipe, every git command waits there without end" \
+  "[info] == commands ==" ! "user.name not set" "core.hooksPath is set to"
+#     Without the perl that keeps the deadline git is not asked, and nothing
+#     calls that a configuration to fix.
+pf_cv_root="$fixture_home/no-perl"
+copy_repo_fixture "$pf_cv_root"
+sed 's|^deadline_perl=/usr/bin/perl$|deadline_perl=/no-perl-787|' "$SCRIPT_DIR/lib-policy.sh" > "$pf_cv_root/scripts/lib-policy.sh"
+pf_cv_scripts="$pf_cv_root/scripts"
+pf_cv_case "without perl git is not asked" PF_GIT_RC=0 -- \
+  "$pf_cv_unread git was not asked: /no-perl-787, which ends a git that waits without end, is not there" \
+  "[warn] whether core.excludesFile is set is not checked: git was not asked: /no-perl-787, which ends a git that waits without end, is not there" \
+  "[info] == commands ==" ! "user.name not set" "fix that before apply"
+pf_cv_scripts="$SCRIPT_DIR"
+rm -rf "$pf_cv_root"
 pf_cv_case "GIT_CONFIG_GLOBAL=/dev/null means no file" PF_GIT_RC=0 GIT_CONFIG_GLOBAL=/dev/null -- \
   "[ok] global user.name not set" "[ok] global user.email not set" ! "not checked"
 rm -f "$pf_cv_home/.gitconfig"

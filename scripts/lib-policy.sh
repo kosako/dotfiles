@@ -2868,7 +2868,9 @@ installed_inventory() {
         query_status=$?
         # A detail of the warning each caller gives for a failed inventory. Not
         # a warn: this runs in the caller's $(...), past its count (#763).
-        if [[ "$query_status" -eq 142 ]]; then
+        if [[ ! -x "$deadline_perl" ]]; then
+          item "npm was not asked for its global inventory: $deadline_perl, which ends an npm that waits without end, is not there" >&2
+        elif [[ "$query_status" -eq 142 ]]; then
           item "npm global inventory query did not end within ${npm_deadline_seconds}s and was ended (npm reads ~/.gitconfig, and waits there when that is a pipe)" >&2
         else
           item "npm global inventory query failed (exit $query_status); run 'npm ls -g --depth=0' manually to inspect dependency-tree problems" >&2

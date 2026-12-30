@@ -366,7 +366,7 @@ git_home="$step_dir/git"
 # git_says [VAR=value...] FUNCTION [ARG...] — its answer in $git_home, with
 # these variables alone.
 git_says() (
-  unset XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
+  unset XDG_CONFIG_HOME ${!GIT_@}
   export HOME="$git_home" GIT_CONFIG_NOSYSTEM=1
   while [[ "$1" == *=* ]]; do
     export "${1?}"
@@ -580,9 +580,9 @@ mkdir "$repo"
 repo_git init -q --template=
 check_state "a repository without remotes" 0: git_says remotes_of "$repo"
 check_state "GIT_DIR and the rest name another one" 0:origin in_repo git_says "${here[@]}" remotes_of "$git_home/around/repo"
-check_state "so do these, for git itself" 128 git_says GIT_OBJECT_DIRECTORY=objects \
+check_state "so do these, for git itself" 128 git_says GIT_OBJECT_DIRECTORY="$git_home/none" \
   status_of git --git-dir="$git_home/around/repo/.git" config --local --list
-check_state "but not here" 0:origin git_says GIT_OBJECT_DIRECTORY=objects GIT_REFERENCE_BACKEND=none GIT_COMMON_DIR=x remotes_of "$git_home/around/repo"
+check_state "but not here" 0:origin git_says GIT_OBJECT_DIRECTORY="$git_home/none" GIT_REFERENCE_BACKEND=none GIT_COMMON_DIR=x remotes_of "$git_home/around/repo"
 check_state "nor for one file" $'0 [user.name\na\nb]' git_says GIT_REFERENCE_BACKEND=none GIT_DISCOVERY_ACROSS_FILESYSTEM=x one_file
 printf 'gitdir: ../around/repo/.git\n' > "$git_home/around/link"
 mkdir "$git_home/linked" "$repo/inner" "$repo/inner/.git"

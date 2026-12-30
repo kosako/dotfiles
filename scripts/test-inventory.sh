@@ -379,6 +379,16 @@ if ! grep -Fq 'npm global inventory query did not end within 1s and was ended' <
   exit 1
 fi
 ok "an npm that waits is ended at the deadline, and its inventory is INCOMPLETE"
+expect_ok "catalog drift without the perl of the deadline" bash -c \
+  'set -euo pipefail; source "$1"; deadline_perl=/no-perl-787; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+if ! grep -Fq 'npm was not asked for its global inventory: /no-perl-787, which ends an npm that waits without end, is not there' <<< "$output" \
+  || ! grep -Fq 'catalog inventory INCOMPLETE: npm_global' <<< "$output" \
+  || grep -Eq "npm ls -g|not installed: fixture-npm|no catalog drift" <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "without perl npm must not be asked, and no step may be shown that waits as it would"
+  exit 1
+fi
+ok "without the perl of the deadline npm is not asked, and its inventory is INCOMPLETE"
 # npm root -g: one absolute path is the root, also with a blank in it. What
 # else a successful call prints is no path to show (Codex review, PR #780).
 for npm_root_case in '/x y/lib/node_modules:/x y/lib/node_modules' ':unknown' '  :unknown' 'npm says hello:unknown' \

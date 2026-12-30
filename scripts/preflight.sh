@@ -247,7 +247,11 @@ elif [[ "$git_ignore_rc" -eq 0 ]]; then
         warn "core.excludesFile is explicitly empty (global or system config) — git reads no global excludes file, so the managed $global_ignore would not be in effect; unset the key (see docs/git-ignore.md)"
         ;;
       error)
-        warn "whether core.excludesFile is set is not checked: git cannot read it, or its global or system configuration — fix that before apply (see docs/git-ignore.md)"
+        if [[ "$git_config_answer" == ok ]]; then
+          warn "whether core.excludesFile is set is not checked: git cannot read its value (none, or a ~user that is not there) — fix that before apply (see docs/git-ignore.md)"
+        else
+          warn "whether core.excludesFile is set is not checked: $(git_config_problem "$git_config_answer")"
+        fi
         ;;
     esac
   fi
