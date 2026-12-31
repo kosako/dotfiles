@@ -85,23 +85,31 @@ sed -i -e "s/^listen-address=.*/listen-address=$ip/" -e "s|^address=/colima\.int
 printf 'nameserver %s\n' "$ip" > /etc/resolv.conf
 systemctl restart dnsmasq
 SH
-# The clock script (#828): Lima's guest agent loses the right to set the
-# clock, timesyncd gets the Mac's NTP server and a short poll interval, and
-# both restart. Run below against fakes.
+# The clock script (#828): timesyncd gets the Mac's NTP server and a short
+# poll interval, and once it runs Lima's guest agent loses the right to set
+# the clock; it gets it back when a step fails. Run below against fakes.
 IFS= read -r -d '' expected_clock_script <<'SH' || true
 set -eu
-sudo mkdir -p /etc/systemd/system/lima-guestagent.service.d /etc/systemd/timesyncd.conf.d
-sudo tee /etc/systemd/system/lima-guestagent.service.d/dotfiles.conf >/dev/null <<'CONF'
-[Service]
-CapabilityBoundingSet=~CAP_SYS_TIME
-CONF
-sudo tee /etc/systemd/timesyncd.conf.d/dotfiles.conf >/dev/null <<'CONF'
+agent=/etc/systemd/system/lima-guestagent.service.d
+sync=/etc/systemd/timesyncd.conf.d
+give_back() {
+  sudo rm -f "$agent/dotfiles.conf" && sudo systemctl daemon-reload && sudo systemctl restart lima-guestagent
+}
+trap '[ "$?" -eq 0 ] || give_back' EXIT
+sudo mkdir -p "$agent" "$sync"
+sudo tee "$sync/dotfiles.conf" >/dev/null <<'CONF'
 [Time]
 NTP=time.apple.com
 PollIntervalMaxSec=64
 CONF
+sudo systemctl restart systemd-timesyncd
+sudo systemctl is-active --quiet systemd-timesyncd
+sudo tee "$agent/dotfiles.conf" >/dev/null <<'CONF'
+[Service]
+CapabilityBoundingSet=~CAP_SYS_TIME
+CONF
 sudo systemctl daemon-reload
-sudo systemctl restart lima-guestagent systemd-timesyncd
+sudo systemctl restart lima-guestagent
 SH
 # The two go in as one JSON string each, so their text is pinned once, above.
 expected_dns_json="$(v="$expected_dns_script" yq -n -o json -I0 'strenv(v)')"
@@ -360,11 +368,15 @@ done
 
 # 4f) The clock script (#828): the third provision script, after-boot. Run
 #     here with its /etc moved into a fixture, a sudo that only runs its
-#     command, and a systemctl that only logs (one that fails must fail the
-#     script, or Colima's start output says nothing). Twice: a later start
-#     finds the files there, here with other text in them.
+#     command, and a systemctl that only logs, or fails for the arguments it
+#     is told to. Lima's guest agent may lose the clock only while timesyncd
+#     runs: any failing step must take the agent's file away again, also one
+#     an earlier start left, and fail the script, or Colima's start output
+#     says nothing (Codex review, PR #836).
 clock_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-vm-clock.XXXXXX")"
 tmp_roots+=("$clock_root")
+clock_agent="$clock_root/etc/systemd/system/lima-guestagent.service.d/dotfiles.conf"
+clock_sync="$clock_root/etc/systemd/timesyncd.conf.d/dotfiles.conf"
 mkdir -p "$clock_root/bin" "$clock_root/etc"
 # shellcheck disable=SC2016
 yq -r '.provision[2].script' "$managed" | sed 's#/etc/#"$CLOCK_TEST_ROOT"/etc/#g' > "$clock_root/script"
@@ -375,7 +387,7 @@ SH
 cat > "$clock_root/bin/systemctl" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> $(shell_single_quote "$clock_root/systemctl-calls")
-[ "\$1" != "\$(cat $(shell_single_quote "$clock_root/systemctl-fails"))" ]
+[ "\$*" != "\$(cat $(shell_single_quote "$clock_root/systemctl-fails"))" ]
 SH
 chmod +x "$clock_root/bin/"*
 for clock_tool in sudo systemctl; do
@@ -392,36 +404,86 @@ clock_run() {
   clock_rc=0
   CLOCK_TEST_ROOT="$clock_root" PATH="$clock_root/bin:$PATH" sh "$clock_root/script" 2>/dev/null || clock_rc=$?
 }
+# clock_state none|kept|old — /etc as before the first start, after a start
+# that went through, or with other text in the two files.
+clock_state() {
+  rm -rf "$clock_root/etc/systemd"
+  [[ "$1" != none ]] || return 0
+  mkdir -p "${clock_agent%/*}" "${clock_sync%/*}"
+  if [[ "$1" == kept ]]; then
+    printf '[Service]\nCapabilityBoundingSet=~CAP_SYS_TIME\n' > "$clock_agent"
+    printf '[Time]\nNTP=time.apple.com\nPollIntervalMaxSec=64\n' > "$clock_sync"
+  else
+    printf 'old\n' | tee "$clock_agent" > "$clock_sync"
+  fi
+}
+# clock_report — what the last run left, for a failed case.
+clock_report() {
+  printf 'rc=%s\nsystemctl:\n%s\n' "$clock_rc" "$(cat "$clock_root/systemctl-calls")" >&2
+  find "$clock_root/etc" -type f -exec sh -c 'printf "%s:\n" "$1"; cat "$1"' sh {} \; >&2
+}
 if [[ "$(yq -r '.provision[2].mode' "$managed")" == "after-boot" ]]; then
   ok "test passed: the clock script is the third provision script, in after-boot mode"
 else
   fail "test failed: the clock script must be the third provision script, in after-boot mode"
   status=1
 fi
-for clock_start in first later; do
+clock_give_back=$'daemon-reload\nrestart lima-guestagent'
+for clock_before in none kept old; do
+  clock_state "$clock_before"
   clock_run ''
   if [[ "$clock_rc" -eq 0 \
-    && "$(cat "$clock_root/etc/systemd/system/lima-guestagent.service.d/dotfiles.conf")" == $'[Service]\nCapabilityBoundingSet=~CAP_SYS_TIME' \
-    && "$(cat "$clock_root/etc/systemd/timesyncd.conf.d/dotfiles.conf")" == $'[Time]\nNTP=time.apple.com\nPollIntervalMaxSec=64' \
-    && "$(cat "$clock_root/systemctl-calls")" == $'daemon-reload\nrestart lima-guestagent systemd-timesyncd' ]]; then
-    ok "test passed: the clock script at a $clock_start start -> both files written, units re-read, both services restarted"
+    && "$(cat "$clock_agent")" == $'[Service]\nCapabilityBoundingSet=~CAP_SYS_TIME' \
+    && "$(cat "$clock_sync")" == $'[Time]\nNTP=time.apple.com\nPollIntervalMaxSec=64' \
+    && "$(cat "$clock_root/systemctl-calls")" == $'restart systemd-timesyncd\nis-active --quiet systemd-timesyncd\n'"$clock_give_back" ]]; then
+    ok "test passed: the clock script with its files before the start: $clock_before -> timesyncd restarted and running, then the agent without the clock"
   else
-    printf 'rc=%s\nsystemctl:\n%s\n' "$clock_rc" "$(cat "$clock_root/systemctl-calls")" >&2
-    find "$clock_root/etc" -type f -exec sh -c 'printf "%s:\n" "$1"; cat "$1"' sh {} \; >&2
-    fail "test failed: the clock script at a $clock_start start must write both files, then run daemon-reload and restart both services"
-    status=1
-  fi
-  printf 'old\n' | tee "$clock_root/etc/systemd/system/lima-guestagent.service.d/dotfiles.conf" > "$clock_root/etc/systemd/timesyncd.conf.d/dotfiles.conf" || exit 1
-done
-for clock_failing in daemon-reload restart; do
-  clock_run "$clock_failing"
-  if [[ "$clock_rc" -ne 0 ]]; then
-    ok "test passed: the clock script with systemctl $clock_failing failing -> fails, so Colima's start warns"
-  else
-    fail "test failed: the clock script must fail when systemctl $clock_failing fails"
+    clock_report
+    fail "test failed: the clock script (files before the start: $clock_before) must write both files, and restart the agent only after timesyncd runs"
     status=1
   fi
 done
+# Each step failing, at the first start and at one that finds the agent's
+# file there. `restart lima-guestagent` fails again while giving back: the
+# file must be gone even so.
+for clock_before in none kept; do
+  for clock_failing in 'restart systemd-timesyncd' 'is-active --quiet systemd-timesyncd' daemon-reload 'restart lima-guestagent'; do
+    clock_state "$clock_before"
+    clock_run "$clock_failing"
+    clock_want="$clock_give_back"
+    [[ "$clock_failing" != daemon-reload ]] || clock_want=daemon-reload
+    if [[ "$clock_rc" -ne 0 && ! -e "$clock_agent" && "$(cat "$clock_root/systemctl-calls")" == *$'\n'"$clock_want" ]]; then
+      ok "test passed: the clock script, systemctl $clock_failing failing (files before the start: $clock_before) -> fails, and the agent's file is gone"
+    else
+      clock_report
+      fail "test failed: with systemctl $clock_failing failing (files before the start: $clock_before) the clock script must fail and take the agent's file away again"
+      status=1
+    fi
+  done
+  # A file that cannot be written: a directory is in its place.
+  clock_state "$clock_before"
+  rm -f "$clock_sync"
+  mkdir -p "$clock_sync"
+  clock_run ''
+  if [[ "$clock_rc" -ne 0 && ! -e "$clock_agent" && "$(cat "$clock_root/systemctl-calls")" == "$clock_give_back" ]]; then
+    ok "test passed: the clock script, timesyncd's file not writable (files before the start: $clock_before) -> fails, and the agent's file is gone"
+  else
+    clock_report
+    fail "test failed: with timesyncd's file not writable (files before the start: $clock_before) the clock script must fail and take the agent's file away again"
+    status=1
+  fi
+done
+# After a start that failed, the next one goes through.
+clock_state kept
+clock_run 'restart systemd-timesyncd'
+clock_run ''
+if [[ "$clock_rc" -eq 0 && "$(cat "$clock_agent")" == $'[Service]\nCapabilityBoundingSet=~CAP_SYS_TIME' ]]; then
+  ok "test passed: the clock script after a start at which timesyncd failed -> the agent without the clock again"
+else
+  clock_report
+  fail "test failed: the clock script must take the clock from the agent again once timesyncd runs"
+  status=1
+fi
 
 # 5) Modes: a stock Colima home is 0755 with 0644 configs; apply changes no
 #    permission on such a host.

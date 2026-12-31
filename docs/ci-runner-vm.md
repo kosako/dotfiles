@@ -124,6 +124,8 @@ VM の時計を合わせるのは、VM の中の `systemd-timesyncd` だけに�
     5 ms)。問い合わせの間隔は最大 64 秒にする(既定は約 34 分)。Mac がスリープから戻ったとき、VM の時計の遅れを直すものが
     ほかに無いため。
 - 起動のたびに 2 つの service を起動し直す。作ったばかりの VM は、2 つの file が無いまま起動するため。
+- `lima-guestagent` から外すのは、`timesyncd` が動いているのを見た後にする。途中で失敗したら、前の起動で書いた file も消して
+  `lima-guestagent` に戻し、時計を合わせるものが無い VM にしない。そのとき `colima start` は warning を出し、時計は飛びうる。
 - 2 つの file は VM の disk に残る。script を外しても元には戻らないので、戻すときは VM の中の file を消して起動し直す。
 
 実測(2026-12-31、使い捨ての profile)では、Mac より 160 ms 進んだ時刻を返す NTP の server を VM に置いて 55 秒測った。今までの設定では
@@ -136,7 +138,7 @@ VM の時計を合わせるのは、VM の中の `systemd-timesyncd` だけに�
   同じ)。`--save-config=false` を付けると、作るときも、起動し直すときも、file に触れない。
 - `mounts: []` は `$HOME` を書き込み可で共有する。`mounts: null` は何も共有しない。
 - provision の script が失敗しても、`colima start` は成功で終わる(exit 0)。after-boot は warning を 1 行出し、system は何も
-  出さない。VM は規則なしで動く。`mode: dependency` の失敗は、VM の中の `/var/log/cloud-init-output.log` にだけ残る。
+  出さない。VM は、失敗した script の設定(塞ぐ規則など)が無いまま動く。`mode: dependency` の失敗は、VM の中の `/var/log/cloud-init-output.log` にだけ残る。
 - `autoActivate: false` で、docker の context は変わらない。context `colima-ci` は作られる。
 - `portForwarder: none` でも、docker の context は使える。lima は host の port を 1 つも持たない。
 
@@ -193,7 +195,7 @@ action も同じ command で見分けて、どちらかの手順を出す。読�
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
 | 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(上の「VM を起動し直す」)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
 | 動いている VM の DNS(`colima ssh --profile ci -- sh -c '…'` で、`github.com`、`colima.internal` の順に `getent` で引く) | `github.com` を引ければ ok。VM の dnsmasq だけが答える `colima.internal` しか引けない → warn(Mac が offline か)。どちらも引けない → action(上の「VM を起動し直す」)。答えない・読めない、`getent` が名前が無い(exit 2)以外で失敗した → 未確認 |
-| 動いている VM の時計を変えられるもの(`colima ssh --profile ci -- systemctl show lima-guestagent systemd-timesyncd …`) | `lima-guestagent` に `cap_sys_time` が無く、`timesyncd` が動いていれば ok。`cap_sys_time` があるか、`timesyncd` が動いていなければ action(上の「VM を起動し直す」)。答えない・読めない、どちらかの service が答えに無い → 未確認 |
+| 動いている VM の時計を変えられるもの(`colima ssh --profile ci -- systemctl show lima-guestagent systemd-timesyncd …`) | `lima-guestagent` に `cap_sys_time` が無く、`timesyncd` が動いていれば ok。ほかの組み合わせ(2 つとも合わせる、`lima-guestagent` だけ、どちらも合わせない)は、それぞれの理由で action(上の「VM を起動し直す」)。答えない・読めない、どちらかの service が答えに無い → 未確認 |
 | 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(上の「VM を起動し直す」)。route が読めない、default route が 1 つでない → 未確認 |
 
 login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。
@@ -209,7 +211,8 @@ login の常駐の登録の有無は、別の節「CI runner autostart」が見�
 - DNS の script が IP を書くのは起動のときだけ。動いている間に DHCP の IP が変わると、次の起動まで名前を引けない(起きたことは無い)。
 - 時計は、`timesyncd` の仕方で変わる。小さいずれは少しずつ直すが、大きいずれは一気に直す(実測では、160 ms は少しずつ、2.5 秒は
   一気だった)。VM の時計が大きく進んでいれば、後ろへ飛ぶこともありうる。
-- NTP の server に届かない間は、VM の時計を直すものが無い。Mac がスリープから戻った後は、次の問い合わせまで最大 64 秒ほど遅れたままに
+- NTP の server に届かない間と、起動の後に `timesyncd` が止まったときは、VM の時計を直すものが無い(後のほうは doctor が action を出す)。
+  Mac がスリープから戻った後は、次の問い合わせまで最大 64 秒ほど遅れたままに
   なる見込み(スリープは試していない)。起動の直後も、最初の同期までは 0.1〜0.5 秒ずれていた。
 - Mac の時計と 100 ms を超えてずれている間、Lima の log と VM の journal に、書き換えの失敗の warning が 10 秒ごとに出る。
 - doctor が時計で見るのは、systemd が持つ設定の値で、動いている process の capability ではない。script が service を起動し直すので、
@@ -229,7 +232,8 @@ login の常駐の登録の有無は、別の節「CI runner autostart」が見�
 - `scripts/test-ci-runner-vm.sh`: personal だけが apply すること、managed-by の見出し、pin した値、守りの値の 1 つずつ、
   mode(0644 / 0755)、`~/.colima` のほかの file に触れないこと。DNS の script は、ダミーの `ip` と `systemctl` で動かし、IP が
   変わったとき・同じとき・決まらないとき・`ip` が失敗したとき・初回の 5 つを見る。DNS を検査する command も、ダミーの `getent` で動かす。
-  時計の script は、ダミーの `sudo` と `systemctl` で動かし、書く file の中身と、`systemctl` が失敗したら script も失敗することを見る。
+  時計の script は、ダミーの `sudo` と `systemctl` で動かし、書く file の中身と順番、どの段で失敗しても
+  `lima-guestagent` の file が残らず、script も失敗することを見る。
 - `scripts/test-doctor.sh` の CV の case: 偽の colima で、上の doctor の表の分岐と、読み取りだけの command を走らせることを
   見る。規則の table は、実測の表示と、managed の script から取り出したものの 2 つで ok になる。
 - 実機の確かめ方は上の「初回の手順」の 3 と 4。

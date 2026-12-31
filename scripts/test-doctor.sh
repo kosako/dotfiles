@@ -3100,9 +3100,17 @@ cv_expect "an unexpected DNS answer -> not checked" -- \
 # CV-11e) who may set the VM's clock (#828): Lima's guest agent too -> action
 #         with the restart steps, wherever its capability stands and with the
 #         units in the other order; timesyncd not running -> action too,
-#         since then nothing sets it.
+#         with what sets the clock then (the agent, or nothing) and why
+#         timesyncd does not run: its load state when it is not loaded
+#         (Codex review, PR #836).
 cv_two_setters="[warn] CI runner VM clock has two setters: Lima's guest agent may set it as well as the VM's timesyncd — while the Mac and the NTP server disagree the clock jumps back every 10 seconds, and CI jobs that measure time fail at random; the managed file's provision script takes the right from the agent at every start"
-cv_no_setter="[warn] CI runner VM clock has no setter: timesyncd is inactive in the VM, and Lima's guest agent may not set the clock — it drifts, and stays behind after the Mac sleeps; the managed file's provision script starts timesyncd at every start"
+# cv_no_setter / cv_agent_only TIMESYNCD — the reasons without timesyncd.
+cv_no_setter() {
+  printf '%s' "[warn] CI runner VM clock has no setter: timesyncd is $1 in the VM, and Lima's guest agent may not set the clock — it drifts, and stays behind after the Mac sleeps; the managed file's provision script starts timesyncd at every start"
+}
+cv_agent_only() {
+  printf '%s' "[warn] CI runner VM clock is left to Lima's guest agent: timesyncd is $1 in the VM — the agent steps the clock to the Mac's whenever the two are over 100 ms apart, so it can jump back; the managed file's provision script starts timesyncd at every start, and Colima starts the VM even when it fails"
+}
 cv_clock_case() {
   local label="$1" reason="$2" rc=0 out
   cv_healthy
@@ -3122,8 +3130,12 @@ cv_clock_case "the guest agent with every capability" "$cv_two_setters" "$cv_age
 cv_clock_case "timesyncd's block first" "$cv_two_setters" "$cv_sync_unit"$'\n\n'"$cv_agent_all"
 cv_clock_case "the guest agent's capability last in its set" "$cv_two_setters" \
   "$(cv_unit lima-guestagent.service loaded active 'cap_chown cap_sys_time')"$'\n\n'"$cv_sync_unit"
-cv_clock_case "timesyncd not running" "$cv_no_setter" \
-  "$cv_agent_fixed"$'\n\n'"$(cv_unit systemd-timesyncd.service loaded inactive cap_sys_time)"
+for cv_sync in 'loaded inactive inactive' 'loaded failed failed' 'not-found inactive not-found' 'masked inactive masked'; do
+  read -r cv_sync_load cv_sync_active cv_sync_shown <<< "$cv_sync"
+  cv_sync_off="$(cv_unit systemd-timesyncd.service "$cv_sync_load" "$cv_sync_active" cap_sys_time)"
+  cv_clock_case "timesyncd $cv_sync_load / $cv_sync_active, the agent without the capability" "$(cv_no_setter "$cv_sync_shown")" "$cv_agent_fixed"$'\n\n'"$cv_sync_off"
+  cv_clock_case "timesyncd $cv_sync_load / $cv_sync_active, the agent with it" "$(cv_agent_only "$cv_sync_shown")" "$cv_agent_all"$'\n\n'"$cv_sync_off"
+done
 # An answer that does not describe both -> not checked, never ok, never an
 # action: no service of that name (systemctl show answers for it with every
 # capability, measured), no set of capabilities, one of the units missing,
@@ -3134,7 +3146,7 @@ cv_clock_unread() {
   printf '%s\n' "$2" > "$cv_state/clock-out"
   cv_expect "clock, $1 -> not checked" -- \
     "[warn] CI runner VM clock not checked: systemctl show did not describe Lima's guest agent and timesyncd (does this Lima name its service otherwise?)" \
-    ! "$cv_clock_ok" "clock has"
+    ! "$cv_clock_ok" "clock has" "clock is left"
 }
 cv_clock_unread "no service of the agent's name" "$(cv_unit lima-guestagent.service not-found inactive "$cv_caps_all")"$'\n\n'"$cv_sync_unit"
 cv_clock_unread "the agent without a set of capabilities" "$(cv_unit lima-guestagent.service loaded active '')"$'\n\n'"$cv_sync_unit"

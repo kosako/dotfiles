@@ -118,23 +118,34 @@ provision:
   # from the server the Mac uses too (the default, ntp.ubuntu.com, answered
   # in 259 ms, this one in 5). It asks at least every 64 seconds, not every
   # 34 minutes: after the Mac sleeps, nothing else brings the VM's clock
-  # forward. Both services restart at every start, since the first start
-  # boots without the two files.
+  # forward. The agent loses the right only once timesyncd runs, and gets it
+  # back when any step fails (also when an earlier start's file took it
+  # away): the VM starts all the same, and one setter must be left. Both
+  # services restart at every start, since the first start boots without the
+  # two files.
   - mode: after-boot
     script: |
       set -eu
-      sudo mkdir -p /etc/systemd/system/lima-guestagent.service.d /etc/systemd/timesyncd.conf.d
-      sudo tee /etc/systemd/system/lima-guestagent.service.d/dotfiles.conf >/dev/null <<'CONF'
-      [Service]
-      CapabilityBoundingSet=~CAP_SYS_TIME
-      CONF
-      sudo tee /etc/systemd/timesyncd.conf.d/dotfiles.conf >/dev/null <<'CONF'
+      agent=/etc/systemd/system/lima-guestagent.service.d
+      sync=/etc/systemd/timesyncd.conf.d
+      give_back() {
+        sudo rm -f "$agent/dotfiles.conf" && sudo systemctl daemon-reload && sudo systemctl restart lima-guestagent
+      }
+      trap '[ "$?" -eq 0 ] || give_back' EXIT
+      sudo mkdir -p "$agent" "$sync"
+      sudo tee "$sync/dotfiles.conf" >/dev/null <<'CONF'
       [Time]
       NTP=time.apple.com
       PollIntervalMaxSec=64
       CONF
+      sudo systemctl restart systemd-timesyncd
+      sudo systemctl is-active --quiet systemd-timesyncd
+      sudo tee "$agent/dotfiles.conf" >/dev/null <<'CONF'
+      [Service]
+      CapabilityBoundingSet=~CAP_SYS_TIME
+      CONF
       sudo systemctl daemon-reload
-      sudo systemctl restart lima-guestagent systemd-timesyncd
+      sudo systemctl restart lima-guestagent
 sshConfig: false
 sshPort: 0
 # null, not []: [] is Colima's default, which mounts $HOME writable. null is
