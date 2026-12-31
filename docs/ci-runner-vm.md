@@ -195,7 +195,7 @@ action も同じ command で見分けて、どちらかの手順を出す。読�
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
 | 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(上の「VM を起動し直す」)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
 | 動いている VM の DNS(`colima ssh --profile ci -- sh -c '…'` で、`github.com`、`colima.internal` の順に `getent` で引く) | `github.com` を引ければ ok。VM の dnsmasq だけが答える `colima.internal` しか引けない → warn(Mac が offline か)。どちらも引けない → action(上の「VM を起動し直す」)。答えない・読めない、`getent` が名前が無い(exit 2)以外で失敗した → 未確認 |
-| 動いている VM の時計を変えられるもの(`colima ssh --profile ci -- systemctl show lima-guestagent systemd-timesyncd …`) | `lima-guestagent` に `cap_sys_time` が無く、`timesyncd` が動いていれば ok。ほかの組み合わせ(2 つとも合わせる、`lima-guestagent` だけ、どちらも合わせない)は、それぞれの理由で action(上の「VM を起動し直す」)。答えない・読めない、どちらかの service が答えに無い → 未確認 |
+| 動いている VM の時計を変えられるもの(`colima ssh --profile ci -- systemctl show lima-guestagent systemd-timesyncd …`) | `lima-guestagent` に `cap_sys_time` が無く、`timesyncd` が動いていれば ok。ほかの組み合わせ(2 つとも合わせる、`lima-guestagent` だけ、どちらも合わせない、止まっている `lima-guestagent` が動けば 2 つになる)は、それぞれの理由で action(上の「VM を起動し直す」)。答えない・読めない、どちらかの service が答えに無い → 未確認 |
 | 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(上の「VM を起動し直す」)。route が読めない、default route が 1 つでない → 未確認 |
 
 login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。

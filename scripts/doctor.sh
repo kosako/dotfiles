@@ -4946,9 +4946,10 @@ report_ci_vm_dns() {
 # for a unit that does not exist too, with every capability: only a loaded
 # agent counts, and only a set that names some capability is one. The
 # agent keeps the clock when timesyncd does not run (the provision script
-# sees to it), so what is wrong depends on both.
+# sees to it), and one that does not run sets nothing, whatever it may do
+# (Codex review, PR #836): what is wrong depends on both.
 report_ci_vm_clock() {
-  local line id="" load="" active="" caps="" agent_load="" agent_caps="" sync=""
+  local line id="" load="" active="" caps="" agent_load="" agent="" agent_caps="" may_set=0 agent_not="may not set the clock" sync=""
   bounded_probe colima ssh --profile "$ci_vm_profile" -- systemctl show lima-guestagent systemd-timesyncd -p Id -p LoadState -p ActiveState -p CapabilityBoundingSet
   if [[ "$probe_rc" != "0" ]]; then
     warn "CI runner VM clock not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
@@ -4962,7 +4963,7 @@ report_ci_vm_clock() {
       CapabilityBoundingSet=*) caps=" ${line#*=} " ;;
       "")
         case "$id" in
-          lima-guestagent.service) agent_load="$load" agent_caps="$caps" ;;
+          lima-guestagent.service) agent_load="$load" agent="$active" agent_caps="$caps" ;;
           systemd-timesyncd.service)
             # active, or why it is not: not-found and masked are load states.
             sync="$active"
@@ -4973,14 +4974,20 @@ report_ci_vm_clock() {
         ;;
     esac
   done <<< "$probe_text"
-  if [[ "$agent_load" != loaded || "$agent_caps" != *" cap_"* || -z "$sync" ]]; then
+  if [[ "$agent_caps" == *" cap_sys_time "* ]]; then
+    may_set=1
+    agent_not="is $(display_safe "$agent")"
+  fi
+  if [[ "$agent_load" != loaded || -z "$agent" || "$agent_caps" != *" cap_"* || -z "$sync" ]]; then
     warn "CI runner VM clock not checked: systemctl show did not describe Lima's guest agent and timesyncd (does this Lima name its service otherwise?)"
-  elif [[ "$agent_caps" == *" cap_sys_time "* && "$sync" != active ]]; then
+  elif [[ "$sync" != active && "$agent" == active && "$may_set" -eq 1 ]]; then
     ci_vm_restart_action "CI runner VM clock is left to Lima's guest agent: timesyncd is $(display_safe "$sync") in the VM — the agent steps the clock to the Mac's whenever the two are over 100 ms apart, so it can jump back; the managed file's provision script starts timesyncd at every start, and Colima starts the VM even when it fails"
-  elif [[ "$agent_caps" == *" cap_sys_time "* ]]; then
-    ci_vm_restart_action "CI runner VM clock has two setters: Lima's guest agent may set it as well as the VM's timesyncd — while the Mac and the NTP server disagree the clock jumps back every 10 seconds, and CI jobs that measure time fail at random; the managed file's provision script takes the right from the agent at every start"
   elif [[ "$sync" != active ]]; then
-    ci_vm_restart_action "CI runner VM clock has no setter: timesyncd is $(display_safe "$sync") in the VM, and Lima's guest agent may not set the clock — it drifts, and stays behind after the Mac sleeps; the managed file's provision script starts timesyncd at every start"
+    ci_vm_restart_action "CI runner VM clock has no setter: timesyncd is $(display_safe "$sync") in the VM, and Lima's guest agent $agent_not — it drifts, and stays behind after the Mac sleeps; the managed file's provision script starts both services at every start"
+  elif [[ "$may_set" -eq 1 && "$agent" != active ]]; then
+    ci_vm_restart_action "CI runner VM clock gets a second setter once Lima's guest agent runs again: it is $(display_safe "$agent") in the VM and may still set the clock, as the VM's timesyncd does; the managed file's provision script starts it without that right at every start"
+  elif [[ "$may_set" -eq 1 ]]; then
+    ci_vm_restart_action "CI runner VM clock has two setters: Lima's guest agent may set it as well as the VM's timesyncd — while the Mac and the NTP server disagree the clock jumps back every 10 seconds, and CI jobs that measure time fail at random; the managed file's provision script takes the right from the agent at every start"
   else
     ok "CI runner VM: only timesyncd sets the VM's clock"
   fi
