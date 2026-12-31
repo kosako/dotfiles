@@ -30,7 +30,8 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
     転送し、host の全 interface に出る port もある。CI の VM は host に何も出す必要がない。
   - `sshConfig: false`。`~/.ssh/config` を書き換えない。
   - 下の「塞ぐ規則」の provision の script。
-- provision の script はもう 1 つあり、VM の DNS を今の IP に合わせる(下の「VM の DNS」)。
+- provision の script はほかに 2 つある。1 つは VM の DNS を今の IP に合わせ(下の「VM の DNS」)、もう 1 つは VM の時計を
+  合わせるものを `timesyncd` だけにする(下の「VM の時計」)。
 - Colima 0.10.3 が書く key をすべて書く。書かない key は Colima の既定になり、既定は上の守りを外す。
 
 ## 初回の手順
@@ -47,11 +48,11 @@ apply は file を置くだけで、VM を作りも起動もしない。personal
    colima start --profile ci --save-config=false
    ```
 
-   出力に `error running after-boot provision script(s)` の warning が出たら、塞ぐ規則がかかっていない。VM は起動して
+   出力に `error running after-boot provision script(s)` の warning が出たら、塞ぐ規則か、時計の設定が入っていない。VM は起動して
    しまうので、止めて原因を見る(`colima stop --profile ci`)。
 
-3. 確かめる。`./scripts/doctor.sh` の「CI runner VM」の節が、host の共有なし、規則あり、名前を引けることを ok で出す。docker の context が
-   `colima` のままであることも見る(`docker context show`)。
+3. 確かめる。`./scripts/doctor.sh` の「CI runner VM」の節が、host の共有なし、規則あり、名前を引けること、時計を合わせるのが
+   `timesyncd` だけであることを ok で出す。docker の context が `colima` のままであることも見る(`docker context show`)。
 
 4. 塞いでいることを、container から確かめる。default の profile の otel backend が動いていて、host の `127.0.0.1:4318` が
    答える状態で行う(答える相手がいないと、塞いだのか待ち受けがないのかを見分けられない)。
@@ -109,6 +110,27 @@ VM と container は、VM の中の dnsmasq に、VM 自身の IP(`192.168.5.x`)
 実測(2026-12-22、使い捨ての profile)では、2 つの file に使われていない IP を書いて起動し直すと、script が無いときは dnsmasq が
 止まって名前を引けず、あるときは VM からも container からも引けた。塞ぐ規則も効いたままだった。
 
+## VM の時計
+
+VM の時計を合わせるのは、VM の中の `systemd-timesyncd` だけにする(#828)。
+
+- 何もしないと、時計を合わせるものが 2 つある。Lima の `lima-guestagent` は、Mac の時計と 100 ms を超えてずれると、10 秒ごとに
+  VM の時計を Mac に合わせて一気に変える。`timesyncd` は、NTP の server の時刻へ少しずつ寄せる。Mac と NTP がそれより大きく
+  ずれている間は 2 つが引き合い、VM の時計は速く進んでは 10 秒ごとに後ろへ飛ぶ。時間を測る test が、まれに落ちる。
+- `ci` では 2.5 日の間に、Lima が 1,884 回書き換え、158 件の job のうち 41 件の途中で起きていた(2026-12-31 に Lima の log を集計)。
+- そこで 3 つ目の provision の script(`mode: after-boot`)が、systemd の設定の file を 2 つ書き、2 つの service を起動し直す。
+  - `lima-guestagent` から、時計を変える capability(`CAP_SYS_TIME`)だけを外す。ほかの仕事は続く。
+  - `timesyncd` の server を `time.apple.com` にする。Mac が使う server と同じで、既定の `ntp.ubuntu.com` より近い(応答が 259 ms と
+    5 ms)。問い合わせの間隔は最大 64 秒にする(既定は約 34 分)。Mac がスリープから戻ったとき、VM の時計の遅れを直すものが
+    ほかに無いため。
+- 起動のたびに 2 つの service を起動し直す。作ったばかりの VM は、2 つの file が無いまま起動するため。
+- `lima-guestagent` から外すのは、`timesyncd` が動いているのを見た後にする。途中で失敗したら、前の起動で書いた file も消して
+  `lima-guestagent` に戻し、時計を合わせるものが無い VM にしない。そのとき `colima start` は warning を出し、時計は飛びうる。
+- 2 つの file は VM の disk に残る。script を外しても元には戻らないので、戻すときは VM の中の file を消して起動し直す。
+
+実測(2026-12-31、使い捨ての profile)では、Mac より 160 ms 進んだ時刻を返す NTP の server を VM に置いて 55 秒測った。今までの設定では
+時計が 118〜139 ms ずつ 5 回後ろへ飛び、この設定では 0 回だった。その間、Lima の書き換えは `operation not permitted` で失敗し続けた。
+
 ## Colima の動き(実測、colima 0.10.3)
 
 - `~/.colima/<profile>/colima.yaml` が先にあれば、`colima start --profile <profile>` はそれで VM を作る。
@@ -116,7 +138,7 @@ VM と container は、VM の中の dnsmasq に、VM 自身の IP(`192.168.5.x`)
   同じ)。`--save-config=false` を付けると、作るときも、起動し直すときも、file に触れない。
 - `mounts: []` は `$HOME` を書き込み可で共有する。`mounts: null` は何も共有しない。
 - provision の script が失敗しても、`colima start` は成功で終わる(exit 0)。after-boot は warning を 1 行出し、system は何も
-  出さない。VM は規則なしで動く。`mode: dependency` の失敗は、VM の中の `/var/log/cloud-init-output.log` にだけ残る。
+  出さない。VM は、失敗した script の設定(塞ぐ規則など)が無いまま動く。`mode: dependency` の失敗は、VM の中の `/var/log/cloud-init-output.log` にだけ残る。
 - `autoActivate: false` で、docker の context は変わらない。context `colima-ci` は作られる。
 - `portForwarder: none` でも、docker の context は使える。lima は host の port を 1 つも持たない。
 
@@ -173,6 +195,7 @@ action も同じ command で見分けて、どちらかの手順を出す。読�
 | profile の状態(`colima list --json`) | 無い → item(未作成)。止まっている → item。ほかの状態 → warn。読めない・答えない → 未確認の warn |
 | 動いている VM の host の共有(`colima ssh --profile ci -- mount`) | 無ければ ok。virtiofs・9p・sshfs の行が 1 つでもあれば action(上の「VM を起動し直す」)。root の file system の行が無い答え(空、mount の一覧でない)は未確認 |
 | 動いている VM の DNS(`colima ssh --profile ci -- sh -c '…'` で、`github.com`、`colima.internal` の順に `getent` で引く) | `github.com` を引ければ ok。VM の dnsmasq だけが答える `colima.internal` しか引けない → warn(Mac が offline か)。どちらも引けない → action(上の「VM を起動し直す」)。答えない・読めない、`getent` が名前が無い(exit 2)以外で失敗した → 未確認 |
+| 動いている VM の時計を変えられるもの(`colima ssh --profile ci -- systemctl show lima-guestagent systemd-timesyncd …`) | `lima-guestagent` に `cap_sys_time` が無く、`timesyncd` が動いていれば ok。ほかの組み合わせ(2 つとも合わせる、`lima-guestagent` だけ、どちらも合わせない、止まっている `lima-guestagent` が動けば 2 つになる)は、それぞれの理由で action(上の「VM を起動し直す」)。答えない・読めない、どちらかの service が答えに無い → 未確認 |
 | 動いている VM の規則(`ip -4 route show default` と `sudo -n nft list table inet dotfiles_ci_guard`) | table が file の書く形と行ごとに同じで、落とす address が今の gateway なら ok。table が無い、ほかの規則がある、address が違う → action(上の「VM を起動し直す」)。route が読めない、default route が 1 つでない → 未確認 |
 
 login の常駐の登録の有無は、別の節「CI runner autostart」が見る([ci-runner-autostart](ci-runner-autostart.md))。
@@ -186,6 +209,15 @@ login の常駐の登録の有無は、別の節「CI runner autostart」が見�
 - 規則は VM の中にある。VM の中で root になれる process は外せる。job は container の中で、capability を持たずに動く
   (runner が `--cap-drop ALL` と `no-new-privileges` で起動する)ので、container の中からは VM の規則を変えられない。
 - DNS の script が IP を書くのは起動のときだけ。動いている間に DHCP の IP が変わると、次の起動まで名前を引けない(起きたことは無い)。
+- 時計は、`timesyncd` の仕方で変わる。小さいずれは少しずつ直すが、大きいずれは一気に直す(実測では、160 ms は少しずつ、2.5 秒は
+  一気だった)。VM の時計が大きく進んでいれば、後ろへ飛ぶこともありうる。
+- NTP の server に届かない間と、起動の後に `timesyncd` が止まったときは、VM の時計を直すものが無い(後のほうは doctor が action を出す)。
+  Mac がスリープから戻った後は、次の問い合わせまで最大 64 秒ほど遅れたままに
+  なる見込み(スリープは試していない)。起動の直後も、最初の同期までは 0.1〜0.5 秒ずれていた。
+- Mac の時計と 100 ms を超えてずれている間、Lima の log と VM の journal に、書き換えの失敗の warning が 10 秒ごとに出る。
+- doctor が時計で見るのは、systemd が持つ設定の値で、動いている process の capability ではない。script が service を起動し直すので、
+  ふだんは同じになる。自動起動の wrapper は時計を見ない。見ると、file を apply した後、VM を起動し直すまでの間に、runner が
+  1 つも起動しなくなるため。
 - 規則の script が失敗しても VM は起動する。doctor が見るのは doctor を走らせた時点だけ。
   手で `personal-ci-runner serve` や `once` を起動するときは、起動前に守りを確かめない。
   自動起動では wrapper が `serve` の起動前に VM の守りを確かめる。合わなければ `serve` を起動しない
@@ -200,6 +232,8 @@ login の常駐の登録の有無は、別の節「CI runner autostart」が見�
 - `scripts/test-ci-runner-vm.sh`: personal だけが apply すること、managed-by の見出し、pin した値、守りの値の 1 つずつ、
   mode(0644 / 0755)、`~/.colima` のほかの file に触れないこと。DNS の script は、ダミーの `ip` と `systemctl` で動かし、IP が
   変わったとき・同じとき・決まらないとき・`ip` が失敗したとき・初回の 5 つを見る。DNS を検査する command も、ダミーの `getent` で動かす。
+  時計の script は、ダミーの `sudo` と `systemctl` で動かし、書く file の中身と順番、どの段で失敗しても
+  `lima-guestagent` の file が残らず、script も失敗することを見る。
 - `scripts/test-doctor.sh` の CV の case: 偽の colima で、上の doctor の表の分岐と、読み取りだけの command を走らせることを
   見る。規則の table は、実測の表示と、managed の script から取り出したものの 2 つで ok になる。
 - 実機の確かめ方は上の「初回の手順」の 3 と 4。

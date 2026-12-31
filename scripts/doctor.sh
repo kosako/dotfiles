@@ -4711,8 +4711,9 @@ section "CI runner VM (report-only)"
 # profile's state (`colima list --json`) and, for a running VM, its host
 # shares (`colima ssh --profile ci -- mount`), its default route and the
 # guard's nftables table (`... ip -4 route show default`, `... sudo -n nft
-# list table inet dotfiles_ci_guard`), and whether it resolves names
-# (`... sh -c` with two `getent` lookups, #710). Each read goes through
+# list table inet dotfiles_ci_guard`), whether it resolves names (`... sh -c`
+# with two `getent` lookups, #710), and who may set its clock (`... systemctl
+# show` for Lima's guest agent and timesyncd, #828). Each read goes through
 # bounded_probe with a fixed argv, and doctor neither starts nor changes
 # anything. No value of the file or the VM is printed (no address, no
 # share path). Drift of the managed file — a start without
@@ -4812,12 +4813,13 @@ report_ci_vm_runtime() {
       report_ci_vm_shares
       report_ci_vm_guard
       report_ci_vm_dns
+      report_ci_vm_clock
       ;;
     Stopped)
-      item "CI runner VM: profile $ci_vm_profile is stopped (its host shares, guard and DNS are checked while it runs)"
+      item "CI runner VM: profile $ci_vm_profile is stopped (its host shares, guard, DNS and clock are checked while it runs)"
       ;;
     *)
-      warn "CI runner VM: profile $ci_vm_profile is $(display_safe "$state"), neither running nor stopped (host shares, guard and DNS not checked)"
+      warn "CI runner VM: profile $ci_vm_profile is $(display_safe "$state"), neither running nor stopped (host shares, guard, DNS and clock not checked)"
       ;;
   esac
 }
@@ -4933,6 +4935,62 @@ report_ci_vm_dns() {
       warn "CI runner VM DNS not checked: the check gave an unexpected answer"
       ;;
   esac
+}
+# report_ci_vm_clock — only the VM's timesyncd may set its clock (#828):
+# with Lima's guest agent setting it too, it jumps back while the Mac and the
+# NTP server disagree, and CI jobs that measure time fail at random. The
+# autostart wrapper does not check this: a VM started before the file changed
+# would then run no job at all. `systemctl show` prints one block per unit,
+# its properties in systemd's own order and a blank line after it, so the
+# blocks come from probe_text (probe_lines has no blank lines). It answers
+# for a unit that does not exist too, with every capability: only a loaded
+# agent counts, and only a set that names some capability is one. The
+# agent keeps the clock when timesyncd does not run (the provision script
+# sees to it), and one that does not run sets nothing, whatever it may do
+# (Codex review, PR #836): what is wrong depends on both.
+report_ci_vm_clock() {
+  local line id="" load="" active="" caps="" agent_load="" agent="" agent_caps="" may_set=0 agent_not="may not set the clock" sync=""
+  bounded_probe colima ssh --profile "$ci_vm_profile" -- systemctl show lima-guestagent systemd-timesyncd -p Id -p LoadState -p ActiveState -p CapabilityBoundingSet
+  if [[ "$probe_rc" != "0" ]]; then
+    warn "CI runner VM clock not checked: colima ssh gave no usable answer (exit ${probe_rc:-none within ${probe_deadline}s})"
+    return 0
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      Id=*) id="${line#*=}" ;;
+      LoadState=*) load="${line#*=}" ;;
+      ActiveState=*) active="${line#*=}" ;;
+      CapabilityBoundingSet=*) caps=" ${line#*=} " ;;
+      "")
+        case "$id" in
+          lima-guestagent.service) agent_load="$load" agent="$active" agent_caps="$caps" ;;
+          systemd-timesyncd.service)
+            # active, or why it is not: not-found and masked are load states.
+            sync="$active"
+            [[ "$active" == active || "$load" == loaded ]] || sync="$load"
+            ;;
+        esac
+        id="" load="" active="" caps=""
+        ;;
+    esac
+  done <<< "$probe_text"
+  if [[ "$agent_caps" == *" cap_sys_time "* ]]; then
+    may_set=1
+    agent_not="is $(display_safe "$agent")"
+  fi
+  if [[ "$agent_load" != loaded || -z "$agent" || "$agent_caps" != *" cap_"* || -z "$sync" ]]; then
+    warn "CI runner VM clock not checked: systemctl show did not describe Lima's guest agent and timesyncd (does this Lima name its service otherwise?)"
+  elif [[ "$sync" != active && "$agent" == active && "$may_set" -eq 1 ]]; then
+    ci_vm_restart_action "CI runner VM clock is left to Lima's guest agent: timesyncd is $(display_safe "$sync") in the VM — the agent steps the clock to the Mac's whenever the two are over 100 ms apart, so it can jump back; the managed file's provision script starts timesyncd at every start, and Colima starts the VM even when it fails"
+  elif [[ "$sync" != active ]]; then
+    ci_vm_restart_action "CI runner VM clock has no setter: timesyncd is $(display_safe "$sync") in the VM, and Lima's guest agent $agent_not — it drifts, and stays behind after the Mac sleeps; the managed file's provision script starts both services at every start"
+  elif [[ "$may_set" -eq 1 && "$agent" != active ]]; then
+    ci_vm_restart_action "CI runner VM clock gets a second setter once Lima's guest agent runs again: it is $(display_safe "$agent") in the VM and may still set the clock, as the VM's timesyncd does; the managed file's provision script starts it without that right at every start"
+  elif [[ "$may_set" -eq 1 ]]; then
+    ci_vm_restart_action "CI runner VM clock has two setters: Lima's guest agent may set it as well as the VM's timesyncd — while the Mac and the NTP server disagree the clock jumps back every 10 seconds, and CI jobs that measure time fail at random; the managed file's provision script takes the right from the agent at every start"
+  else
+    ok "CI runner VM: only timesyncd sets the VM's clock"
+  fi
 }
 if module_active_for_profile "$profile" ci-runner-vm; then
   if [[ -f "$ci_vm_config" ]]; then
