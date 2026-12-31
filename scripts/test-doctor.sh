@@ -2740,12 +2740,14 @@ if doctor_part 3; then
 #     unreadable (guard not checked), the guard's table missing (action),
 #     one with an extra rule or another address than the VM's gateway
 #     (action), and the table as the managed script writes it (ok, both as
-#     nft prints it and as taken from the managed file). colima is a
-#     PATH-front fake that answers from files and logs every call, so the
-#     read-only contract is checked: only `colima list --json` and the four
-#     fixed `colima ssh --profile ci -- ...` reads are ever run. CV-14 runs
-#     the answers of test-lib.sh's ci_vm_case table, on which the autostart
-#     wrapper (test-ci-runner-autostart.sh) must give the same verdict (#721).
+#     nft prints it and as taken from the managed file). The names it
+#     resolves (#710) and who may set its clock (#828) are at CV-11c to
+#     CV-11e. colima is a PATH-front fake that answers from files and logs
+#     every call, so the read-only contract is checked: only `colima list
+#     --json` and the five fixed `colima ssh --profile ci -- ...` reads are
+#     ever run. CV-14 runs the answers of test-lib.sh's ci_vm_case table, on
+#     which the autostart wrapper (test-ci-runner-autostart.sh) must give the
+#     same verdict (#721).
 cv_home="$fixture_home/cv"
 cv_dir="$cv_home/.colima/ci"
 cv_managed="$cv_dir/colima.yaml"
@@ -2781,6 +2783,11 @@ case "\$*" in
     [ -e "\$d/dns-out" ] && cat "\$d/dns-out"
     exit "\$(cat "\$d/dns-rc")"
     ;;
+  "ssh --profile ci -- systemctl show "*)
+    [ -e "\$d/clock-hang" ] && exec sleep 30
+    [ -e "\$d/clock-out" ] && cat "\$d/clock-out"
+    exit "\$(cat "\$d/clock-rc")"
+    ;;
 esac
 exit 97
 SH
@@ -2794,12 +2801,24 @@ cv_nft_measured="$ci_vm_nft_measured"
 # its `table ... {` to the closing brace), so the script and doctor's
 # expectation cannot drift apart.
 cv_nft_from_script="$(yq -r '.provision[0].script' "$cv_managed" | sed -n '/^table inet dotfiles_ci_guard {$/,/^}$/p')"
+# Who may set the VM's clock, as systemctl show prints it there (systemd
+# 255, measured 2026-12-31): the properties in its own order, whatever the
+# order asked for, and a blank line between the units. Lima's guest agent has
+# every capability until the managed script takes cap_sys_time from it;
+# timesyncd's own set holds nothing else.
+cv_caps_all='cap_chown cap_dac_override cap_dac_read_search cap_fowner cap_fsetid cap_kill cap_setgid cap_setuid cap_setpcap cap_linux_immutable cap_net_bind_service cap_net_broadcast cap_net_admin cap_net_raw cap_ipc_lock cap_ipc_owner cap_sys_module cap_sys_rawio cap_sys_chroot cap_sys_ptrace cap_sys_pacct cap_sys_admin cap_sys_boot cap_sys_nice cap_sys_resource cap_sys_time cap_sys_tty_config cap_mknod cap_lease cap_audit_write cap_audit_control cap_setfcap cap_mac_override cap_mac_admin cap_syslog cap_wake_alarm cap_block_suspend cap_audit_read cap_perfmon cap_bpf cap_checkpoint_restore'
+cv_caps_agent="${cv_caps_all/ cap_sys_time / }"
+# cv_unit ID LOAD ACTIVE CAPS — one unit's block.
+cv_unit() {
+  printf 'CapabilityBoundingSet=%s\nId=%s\nLoadState=%s\nActiveState=%s\n' "$4" "$1" "$2" "$3"
+}
+cv_sync_unit="$(cv_unit systemd-timesyncd.service loaded active cap_sys_time)"
 # cv_healthy — the fake answers as a guarded running VM: both profiles in
 # the list, a mount table without host shares, the default route via the
-# host gateway, the guard's table as measured, and github.com resolving. The
-# call log starts empty.
+# host gateway, the guard's table as measured, github.com resolving, and
+# only timesyncd setting the clock. The call log starts empty.
 cv_healthy() {
-  rm -f "$cv_state/list-hang" "$cv_state/nft-hang" "$cv_state/dns-hang"
+  rm -f "$cv_state/list-hang" "$cv_state/nft-hang" "$cv_state/dns-hang" "$cv_state/clock-hang"
   printf '%s\n%s\n' "$cv_list_default" "$cv_list_ci_running" > "$cv_state/list-out"
   printf '0' > "$cv_state/list-rc"
   printf '%s\n' "$ci_vm_mount_healthy" > "$cv_state/mount-out"
@@ -2810,6 +2829,8 @@ cv_healthy() {
   printf '0' > "$cv_state/nft-rc"
   printf '%s\n' "$ci_vm_dns_healthy" > "$cv_state/dns-out"
   printf '0' > "$cv_state/dns-rc"
+  printf '%s\n\n%s\n' "$(cv_unit lima-guestagent.service loaded active "$cv_caps_agent")" "$cv_sync_unit" > "$cv_state/clock-out"
+  printf '0' > "$cv_state/clock-rc"
   : > "$cv_state/calls"
 }
 cv_doctor() {
@@ -2825,6 +2846,7 @@ cv_running="[ok] CI runner VM: profile ci is running"
 cv_no_share="[ok] CI runner VM: no host directory is shared with the VM"
 cv_guard_ok="[ok] CI runner VM: the guard drops forwarded traffic to the VM's gateway, and all forwarded IPv6"
 cv_dns_ok="[ok] CI runner VM: the VM resolves github.com"
+cv_clock_ok="[ok] CI runner VM: only timesyncd sets the VM's clock"
 cv_restart_steps=("        \$ colima stop --profile ci" "        \$ chezmoi apply $(shell_quote_safe "$cv_managed") && chezmoi apply -P $(shell_quote_safe "$cv_home/.config/dotfiles/ci-runner-autostart")" "        \$ colima start --profile ci --save-config=false")
 cv_unguarded_other="[warn] CI runner VM unguarded: the guard's nftables table is not the one the managed file writes (another rule, or not the VM's current gateway) — a CI job may reach the services on this host's loopback"
 # cv_calls_are LINE... — the call log holds exactly these lines, in order.
@@ -2845,17 +2867,19 @@ cv_mount_call='colima ssh --profile ci -- mount'
 cv_route_call='colima ssh --profile ci -- ip -4 route show default'
 cv_nft_call='colima ssh --profile ci -- sudo -n nft list table inet dotfiles_ci_guard'
 cv_dns_call="colima ssh --profile ci -- sh -c $ci_vm_dns_script"
+cv_clock_call='colima ssh --profile ci -- systemctl show lima-guestagent systemd-timesyncd -p Id -p LoadState -p ActiveState -p CapabilityBoundingSet'
 # CV-1) a guarded running VM -> ok for the file, the state, the shares, the
-#       guard and the DNS, and exactly the five read-only commands, in order.
+#       guard, the DNS and the clock, and exactly the six read-only commands,
+#       in order.
 cv_healthy
-cv_expect "healthy -> ok for the file, the running profile, no share, the guard and the DNS" -- \
-  "$cv_present" "$cv_running" "$cv_no_share" "$cv_guard_ok" "$cv_dns_ok" \
-  ! "CI runner VM not checked" "unguarded" "CI runner VM shares " "not created" "CI runner VM definition missing"
-if cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_nft_call" "$cv_dns_call"; then
-  ok "test passed: CI runner VM check runs only colima list --json and the four fixed colima ssh reads"
+cv_expect "healthy -> ok for the file, the running profile, no share, the guard, the DNS and the clock" -- \
+  "$cv_present" "$cv_running" "$cv_no_share" "$cv_guard_ok" "$cv_dns_ok" "$cv_clock_ok" \
+  ! "CI runner VM not checked" "unguarded" "CI runner VM shares " "not created" "CI runner VM definition missing" "CI runner VM clock"
+if cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_nft_call" "$cv_dns_call" "$cv_clock_call"; then
+  ok "test passed: CI runner VM check runs only colima list --json and the five fixed colima ssh reads"
 else
   cat "$cv_state/calls" >&2
-  fail "test failed: CI runner VM check must run exactly colima list --json, then colima ssh for mount, the default route, the guard's table and the DNS check"
+  fail "test failed: CI runner VM check must run exactly colima list --json, then colima ssh for mount, the default route, the guard's table, the DNS check and the clock's units"
   status=1
 fi
 # CV-1b) the guard's table as the managed script writes it -> ok as well.
@@ -2904,8 +2928,8 @@ cv_expect "an empty profile list -> not created" -- "~[info] - CI runner VM not 
 cv_healthy
 printf '%s\n%s\n' "$cv_list_default" "${cv_list_ci_running/Running/Stopped}" > "$cv_state/list-out"
 cv_expect "stopped -> item, shares and guard left for when it runs" -- \
-  "[info] - CI runner VM: profile ci is stopped (its host shares, guard and DNS are checked while it runs)" \
-  ! "$cv_running" "$cv_no_share" "unguarded" "$cv_dns_ok"
+  "[info] - CI runner VM: profile ci is stopped (its host shares, guard, DNS and clock are checked while it runs)" \
+  ! "$cv_running" "$cv_no_share" "unguarded" "$cv_dns_ok" "$cv_clock_ok"
 if ! cv_calls_are "$cv_list_call"; then
   cat "$cv_state/calls" >&2
   fail "test failed: a stopped profile must not be asked over colima ssh"
@@ -2915,7 +2939,7 @@ fi
 cv_healthy
 printf '%s\n' "${cv_list_ci_running/Running/Broken}" > "$cv_state/list-out"
 cv_expect "a state other than running / stopped -> warn" -- \
-  "[warn] CI runner VM: profile ci is Broken, neither running nor stopped (host shares, guard and DNS not checked)" ! "$cv_running"
+  "[warn] CI runner VM: profile ci is Broken, neither running nor stopped (host shares, guard, DNS and clock not checked)" ! "$cv_running"
 # CV-6) colima list failing, hung, or not one JSON object per profile -> not
 #       checked (never "not created").
 cv_healthy
@@ -2978,7 +3002,7 @@ cv_healthy
 printf '255' > "$cv_state/route-rc"
 cv_expect "default route unreadable -> guard not checked" -- \
   "[warn] CI runner VM guard not checked: the VM's default route could not be read (exit 255)" ! "$cv_guard_ok" "unguarded"
-if ! cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_dns_call"; then
+if ! cv_calls_are "$cv_list_call" "$cv_mount_call" "$cv_route_call" "$cv_dns_call" "$cv_clock_call"; then
   cat "$cv_state/calls" >&2
   fail "test failed: without a default route the guard's table must not be read"
   status=1
@@ -3073,8 +3097,61 @@ cv_healthy
 printf 'hello\n' > "$cv_state/dns-out"
 cv_expect "an unexpected DNS answer -> not checked" -- \
   "[warn] CI runner VM DNS not checked: the check gave an unexpected answer" ! "$cv_dns_ok" "resolves no names"
-# CV-11e) with the autostart job loaded, every restart action (shares, guard,
-#         DNS) takes the job down before the stop and brings the VM back
+# CV-11e) who may set the VM's clock (#828): Lima's guest agent too -> action
+#         with the restart steps, wherever its capability stands and with the
+#         units in the other order; timesyncd not running -> action too,
+#         since then nothing sets it.
+cv_two_setters="[warn] CI runner VM clock has two setters: Lima's guest agent may set it as well as the VM's timesyncd — while the Mac and the NTP server disagree the clock jumps back every 10 seconds, and CI jobs that measure time fail at random; the managed file's provision script takes the right from the agent at every start"
+cv_no_setter="[warn] CI runner VM clock has no setter: timesyncd is inactive in the VM, and Lima's guest agent may not set the clock — it drifts, and stays behind after the Mac sleeps; the managed file's provision script starts timesyncd at every start"
+cv_clock_case() {
+  local label="$1" reason="$2" rc=0 out
+  cv_healthy
+  printf '%s\n' "$3" > "$cv_state/clock-out"
+  out="$(cv_doctor "$cv_path" personal 2>&1)" || rc=$?
+  if [[ "$rc" -eq 0 ]] && cv_restart_action_ok "$out" "$reason" && ! grep -Fq -- "$cv_clock_ok" <<< "$out"; then
+    ok "test passed: CI runner VM clock, $label -> action with stop, apply, start steps"
+  else
+    printf '%s\n' "${out:-<no output>}" >&2
+    fail "test failed: CI runner VM clock, $label -> expected the action with its three consecutive steps: $reason"
+    status=1
+  fi
+}
+cv_agent_all="$(cv_unit lima-guestagent.service loaded active "$cv_caps_all")"
+cv_agent_fixed="$(cv_unit lima-guestagent.service loaded active "$cv_caps_agent")"
+cv_clock_case "the guest agent with every capability" "$cv_two_setters" "$cv_agent_all"$'\n\n'"$cv_sync_unit"
+cv_clock_case "timesyncd's block first" "$cv_two_setters" "$cv_sync_unit"$'\n\n'"$cv_agent_all"
+cv_clock_case "the guest agent's capability last in its set" "$cv_two_setters" \
+  "$(cv_unit lima-guestagent.service loaded active 'cap_chown cap_sys_time')"$'\n\n'"$cv_sync_unit"
+cv_clock_case "timesyncd not running" "$cv_no_setter" \
+  "$cv_agent_fixed"$'\n\n'"$(cv_unit systemd-timesyncd.service loaded inactive cap_sys_time)"
+# An answer that does not describe both -> not checked, never ok, never an
+# action: no service of that name (systemctl show answers for it with every
+# capability, measured), no set of capabilities, one of the units missing,
+# nothing at all; and the read failing or hung.
+# cv_clock_unread LABEL ANSWER
+cv_clock_unread() {
+  cv_healthy
+  printf '%s\n' "$2" > "$cv_state/clock-out"
+  cv_expect "clock, $1 -> not checked" -- \
+    "[warn] CI runner VM clock not checked: systemctl show did not describe Lima's guest agent and timesyncd (does this Lima name its service otherwise?)" \
+    ! "$cv_clock_ok" "clock has"
+}
+cv_clock_unread "no service of the agent's name" "$(cv_unit lima-guestagent.service not-found inactive "$cv_caps_all")"$'\n\n'"$cv_sync_unit"
+cv_clock_unread "the agent without a set of capabilities" "$(cv_unit lima-guestagent.service loaded active '')"$'\n\n'"$cv_sync_unit"
+cv_clock_unread "no answer for timesyncd" "$cv_agent_fixed"
+cv_clock_unread "no answer for the agent" "$cv_sync_unit"
+cv_clock_unread "an empty answer" ''
+cv_healthy
+printf '1' > "$cv_state/clock-rc"
+cv_expect "the clock read failing -> not checked" -- \
+  "[warn] CI runner VM clock not checked: colima ssh gave no usable answer (exit 1)" ! "$cv_clock_ok" "clock has"
+cv_healthy
+: > "$cv_state/clock-hang"
+cv_expect "the clock read hung -> not checked within the deadline" -- \
+  "~[warn] CI runner VM clock not checked: colima ssh gave no usable answer (exit none within " ! "$cv_clock_ok" "clock has"
+rm -f "$cv_state/clock-hang"
+# CV-11f) with the autostart job loaded, every restart action (shares, guard,
+#         DNS, clock) takes the job down before the stop and brings the VM back
 #         through the job: launchd must not start the VM from the old file
 #         between the stop and the apply. A job a person took down for this
 #         login (the plist stays, launchctl print exits 113) stays down: the
@@ -3106,6 +3183,7 @@ for cv_launchctl_rc in 0 5 113; do
   printf '%s\n%s\n' '/dev/vda1 on / type ext4 (rw,relatime)' 'lima-1 on /a type virtiofs (rw)' > "$cv_state/mount-out"
   printf '1' > "$cv_state/nft-rc"
   printf 'none\n' > "$cv_state/dns-out"
+  printf '%s\n\n%s\n' "$cv_agent_all" "$cv_sync_unit" > "$cv_state/clock-out"
   printf '%s' "$cv_launchctl_rc" > "$cv_state/launchctl-rc"
   case "$cv_launchctl_rc" in
     0) cv_want="bootout, stop, apply, bootstrap" cv_want_note="$cv_note" cv_want_steps="$cv_loaded_steps" ;;
@@ -3115,7 +3193,7 @@ for cv_launchctl_rc in 0 5 113; do
   cv_rc=0
   cv_out="$(cv_doctor "$cv_path" personal 2>&1)" || cv_rc=$?
   cv_auto=0
-  for cv_reason in "CI runner VM shares 1 host directory" "CI runner VM unguarded: " "CI runner VM resolves no names: "; do
+  for cv_reason in "CI runner VM shares 1 host directory" "CI runner VM unguarded: " "CI runner VM resolves no names: " "CI runner VM clock has two setters: "; do
     # The action's line in the numbered summary and its steps after it.
     cv_block="$(awk -v reason="$cv_reason" '
       /^        / { if (on) print; next }
@@ -3127,11 +3205,11 @@ for cv_launchctl_rc in 0 5 113; do
       cv_auto=$((cv_auto + 1))
     fi
   done
-  if [[ "$cv_rc" -eq 0 && "$cv_auto" -eq 3 ]]; then
+  if [[ "$cv_rc" -eq 0 && "$cv_auto" -eq 4 ]]; then
     ok "test passed: CI runner VM restart actions with the autostart's plist, launchctl print exit $cv_launchctl_rc -> $cv_want"
   else
     printf '%s\n' "${cv_out:-<no output>}" >&2
-    fail "test failed: CI runner VM restart actions with the autostart's plist, launchctl print exit $cv_launchctl_rc -> expected on all three (got $cv_auto, exit $cv_rc): $cv_want_steps"
+    fail "test failed: CI runner VM restart actions with the autostart's plist, launchctl print exit $cv_launchctl_rc -> expected on all four (got $cv_auto, exit $cv_rc): $cv_want_steps"
     status=1
   fi
 done

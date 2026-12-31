@@ -12,9 +12,10 @@ set -euo pipefail
 # Colima's default and shares $HOME writable), the active docker context
 # left alone, no port forwarded to the host, ~/.ssh/config left alone, one
 # after-boot provision script whose guard drops the address the file names
-# as the host gateway, and one that sets the VM's DNS to its address at
-# every start (#710; both run here against fakes), (5) land 0644 in 0755 directories, and (6)
-# leave the rest of ~/.colima (the default profile, Colima's state)
+# as the host gateway, one that sets the VM's DNS to its address at every
+# start (#710), and one that leaves the VM's clock to timesyncd alone (#828;
+# these two run here against fakes), (5) land 0644 in 0755 directories, and
+# (6) leave the rest of ~/.colima (the default profile, Colima's state)
 # untouched. Renders into throwaway destinations; never touches the real
 # home and never talks to Colima.
 
@@ -84,9 +85,28 @@ sed -i -e "s/^listen-address=.*/listen-address=$ip/" -e "s|^address=/colima\.int
 printf 'nameserver %s\n' "$ip" > /etc/resolv.conf
 systemctl restart dnsmasq
 SH
-# The DNS script goes in as one JSON string, so its text is pinned once, above.
+# The clock script (#828): Lima's guest agent loses the right to set the
+# clock, timesyncd gets the Mac's NTP server and a short poll interval, and
+# both restart. Run below against fakes.
+IFS= read -r -d '' expected_clock_script <<'SH' || true
+set -eu
+sudo mkdir -p /etc/systemd/system/lima-guestagent.service.d /etc/systemd/timesyncd.conf.d
+sudo tee /etc/systemd/system/lima-guestagent.service.d/dotfiles.conf >/dev/null <<'CONF'
+[Service]
+CapabilityBoundingSet=~CAP_SYS_TIME
+CONF
+sudo tee /etc/systemd/timesyncd.conf.d/dotfiles.conf >/dev/null <<'CONF'
+[Time]
+NTP=time.apple.com
+PollIntervalMaxSec=64
+CONF
+sudo systemctl daemon-reload
+sudo systemctl restart lima-guestagent systemd-timesyncd
+SH
+# The two go in as one JSON string each, so their text is pinned once, above.
 expected_dns_json="$(v="$expected_dns_script" yq -n -o json -I0 'strenv(v)')"
-expected_settings='{"arch":"aarch64","autoActivate":false,"binfmt":true,"cpu":4,"cpuType":"","disk":40,"diskImage":"","docker":{},"env":{},"forceDiskImage":false,"forwardAgent":false,"hostname":"colima-ci","kubernetes":{"enabled":false,"k3sArgs":["--disable=traefik"],"port":0,"version":"v1.35.0+k3s1"},"memory":6,"modelRunner":"docker","mountInotify":false,"mountType":"virtiofs","mounts":null,"nestedVirtualization":false,"network":{"address":false,"dns":null,"dnsHosts":{},"gatewayAddress":"192.168.5.2","hostAddresses":false,"interface":"en0","mode":"shared","preferredRoute":false},"portForwarder":"none","provision":[{"mode":"after-boot","script":"set -eu\nsudo nft -f - <<'"'"'NFT'"'"'\ntable inet dotfiles_ci_guard\ndelete table inet dotfiles_ci_guard\ntable inet dotfiles_ci_guard {\n  chain forward {\n    type filter hook forward priority filter - 10; policy accept;\n    ip daddr 192.168.5.2 drop\n    meta nfproto ipv6 drop\n  }\n}\nNFT\n"},{"mode":"dependency","script":'"$expected_dns_json"'}],"rootDisk":20,"rosetta":false,"runtime":"docker","sshConfig":false,"sshPort":0,"vmType":"vz"}'
+expected_clock_json="$(v="$expected_clock_script" yq -n -o json -I0 'strenv(v)')"
+expected_settings='{"arch":"aarch64","autoActivate":false,"binfmt":true,"cpu":4,"cpuType":"","disk":40,"diskImage":"","docker":{},"env":{},"forceDiskImage":false,"forwardAgent":false,"hostname":"colima-ci","kubernetes":{"enabled":false,"k3sArgs":["--disable=traefik"],"port":0,"version":"v1.35.0+k3s1"},"memory":6,"modelRunner":"docker","mountInotify":false,"mountType":"virtiofs","mounts":null,"nestedVirtualization":false,"network":{"address":false,"dns":null,"dnsHosts":{},"gatewayAddress":"192.168.5.2","hostAddresses":false,"interface":"en0","mode":"shared","preferredRoute":false},"portForwarder":"none","provision":[{"mode":"after-boot","script":"set -eu\nsudo nft -f - <<'"'"'NFT'"'"'\ntable inet dotfiles_ci_guard\ndelete table inet dotfiles_ci_guard\ntable inet dotfiles_ci_guard {\n  chain forward {\n    type filter hook forward priority filter - 10; policy accept;\n    ip daddr 192.168.5.2 drop\n    meta nfproto ipv6 drop\n  }\n}\nNFT\n"},{"mode":"dependency","script":'"$expected_dns_json"'},{"mode":"after-boot","script":'"$expected_clock_json"'}],"rootDisk":20,"rosetta":false,"runtime":"docker","sshConfig":false,"sshPort":0,"vmType":"vz"}'
 
 # seed_colima_state HOME_DIR — Colima's own files next to the managed one:
 # the default profile's config and the lima state. The same bytes go to
@@ -183,14 +203,14 @@ gateway="$(yq -r '.network.gatewayAddress' "$managed")"
 # Command substitution drops the trailing newlines on both sides; the exact
 # bytes are pinned by the settings check above.
 script="$(yq -r '.provision[0].script' "$managed")"
-if [[ "$(yq '.provision | length' "$managed")" == "2" \
+if [[ "$(yq '.provision | length' "$managed")" == "3" \
   && "$(yq -r '.provision[0].mode' "$managed")" == "after-boot" \
   && "$script" == "${expected_script%$'\n'}" ]] \
   && grep -Fxq "    ip daddr $gateway drop" <<< "$script"; then
   ok "test passed: the after-boot provision script's guard drops the file's gateway address ($gateway)"
 else
   printf 'expected script:\n%s\nactual:\n%s\n' "$expected_script" "$script" >&2
-  fail "test failed: the guard must be the first of two provision scripts, after-boot, dropping forwarded traffic to network.gatewayAddress"
+  fail "test failed: the guard must be the first of three provision scripts, after-boot, dropping forwarded traffic to network.gatewayAddress"
   status=1
 fi
 
@@ -334,6 +354,71 @@ for dns_path in "$dns_root/bin:$PATH" "$dns_root/empty"; do
     ok "test passed: the DNS check with getent $([[ "$dns_path" == "$dns_root/empty" ]] && echo missing || echo failing) -> fails, does not say none"
   else
     fail "test failed: the DNS check must fail when getent cannot answer, got '$dns_out' (exit $dns_rc)"
+    status=1
+  fi
+done
+
+# 4f) The clock script (#828): the third provision script, after-boot. Run
+#     here with its /etc moved into a fixture, a sudo that only runs its
+#     command, and a systemctl that only logs (one that fails must fail the
+#     script, or Colima's start output says nothing). Twice: a later start
+#     finds the files there, here with other text in them.
+clock_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-vm-clock.XXXXXX")"
+tmp_roots+=("$clock_root")
+mkdir -p "$clock_root/bin" "$clock_root/etc"
+# shellcheck disable=SC2016
+yq -r '.provision[2].script' "$managed" | sed 's#/etc/#"$CLOCK_TEST_ROOT"/etc/#g' > "$clock_root/script"
+cat > "$clock_root/bin/sudo" <<'SH'
+#!/bin/sh
+exec "$@"
+SH
+cat > "$clock_root/bin/systemctl" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> $(shell_single_quote "$clock_root/systemctl-calls")
+[ "\$1" != "\$(cat $(shell_single_quote "$clock_root/systemctl-fails"))" ]
+SH
+chmod +x "$clock_root/bin/"*
+for clock_tool in sudo systemctl; do
+  if [[ "$(PATH="$clock_root/bin:$PATH" command -v "$clock_tool")" != "$clock_root/bin/$clock_tool" ]]; then
+    fail "test stopped: the fake $clock_tool is not first on PATH (a ':' in TMPDIR?)"
+    exit 1
+  fi
+done
+# clock_run FAILING — run the script with `systemctl FAILING` failing (none
+# for an empty word); sets clock_rc.
+clock_run() {
+  printf '%s\n' "$1" > "$clock_root/systemctl-fails"
+  : > "$clock_root/systemctl-calls"
+  clock_rc=0
+  CLOCK_TEST_ROOT="$clock_root" PATH="$clock_root/bin:$PATH" sh "$clock_root/script" 2>/dev/null || clock_rc=$?
+}
+if [[ "$(yq -r '.provision[2].mode' "$managed")" == "after-boot" ]]; then
+  ok "test passed: the clock script is the third provision script, in after-boot mode"
+else
+  fail "test failed: the clock script must be the third provision script, in after-boot mode"
+  status=1
+fi
+for clock_start in first later; do
+  clock_run ''
+  if [[ "$clock_rc" -eq 0 \
+    && "$(cat "$clock_root/etc/systemd/system/lima-guestagent.service.d/dotfiles.conf")" == $'[Service]\nCapabilityBoundingSet=~CAP_SYS_TIME' \
+    && "$(cat "$clock_root/etc/systemd/timesyncd.conf.d/dotfiles.conf")" == $'[Time]\nNTP=time.apple.com\nPollIntervalMaxSec=64' \
+    && "$(cat "$clock_root/systemctl-calls")" == $'daemon-reload\nrestart lima-guestagent systemd-timesyncd' ]]; then
+    ok "test passed: the clock script at a $clock_start start -> both files written, units re-read, both services restarted"
+  else
+    printf 'rc=%s\nsystemctl:\n%s\n' "$clock_rc" "$(cat "$clock_root/systemctl-calls")" >&2
+    find "$clock_root/etc" -type f -exec sh -c 'printf "%s:\n" "$1"; cat "$1"' sh {} \; >&2
+    fail "test failed: the clock script at a $clock_start start must write both files, then run daemon-reload and restart both services"
+    status=1
+  fi
+  printf 'old\n' | tee "$clock_root/etc/systemd/system/lima-guestagent.service.d/dotfiles.conf" > "$clock_root/etc/systemd/timesyncd.conf.d/dotfiles.conf" || exit 1
+done
+for clock_failing in daemon-reload restart; do
+  clock_run "$clock_failing"
+  if [[ "$clock_rc" -ne 0 ]]; then
+    ok "test passed: the clock script with systemctl $clock_failing failing -> fails, so Colima's start warns"
+  else
+    fail "test failed: the clock script must fail when systemctl $clock_failing fails"
     status=1
   fi
 done

@@ -43,7 +43,8 @@ launchd が読んで起動する。**module を personal の profile に列挙�
    `colima ssh --profile ci -- sh -c '…'` の 1 回で `github.com`、`colima.internal` の順に引き、最初に引けた名前を答えさせる。
    `github.com` を引けたときだけ先へ進む。`colima.internal` は VM の dnsmasq だけが答える名前で、これだけ引けるなら Mac が offline
    など VM の外の理由、どちらも引けないなら VM の DNS の故障として、log の文言を分ける。doctor の「CI runner VM」の節も同じ
-   command と同じ判定を使い、`ci_vm_case` の表でそろえる。
+   command と同じ判定を使い、`ci_vm_case` の表でそろえる。VM の時計は doctor だけが見る(理由は
+   [ci-runner-vm](ci-runner-vm.md) の「限界」)。
 7. どれかを確かめられなければ、理由を log に 1 行書いて exit 1 で止まり、`serve` を起こさない。provision の script が失敗しても
    `colima start` は成功で終わり、自動起動では起動の出力を誰も読まないため(2026-11-29 に人が決めた)。
 8. バッテリーのある Mac では、`serve` の直前にもう一度電源を見る。VM の起動中に抜かれていれば、`serve` を起こさずに exit 0 で終わる。
