@@ -630,7 +630,7 @@ for mode in dry-run apply; do
     || ! grep -Fxq "[warn] skip fixture-unknown-key: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip fixture-split-row: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip fixture-split-value: the catalog entry has a | or a control character in a value; refusing to install (run validate-policy)" <<< "$output" \
-    || ! grep -Fxq "[warn] skip fixture-unlisted: the catalog entry has a list or a map as a value; refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-unlisted: the catalog entry has a value that is a list, a map or tagged !!null; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip (no name): the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
     || grep -Eq 'install: fixture-(un|split)' <<< "$output" || grep -Eq 'fixture-(un|split)' "$fixture/installs"; then
     printf '%s\n' "$output" >&2
