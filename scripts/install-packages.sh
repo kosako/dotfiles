@@ -116,7 +116,7 @@ main() {
   local rows
   rows="$(catalog_packages)" || { fail "could not read catalog packages"; return 1; }
 
-  local name source pkg bin track_only canonical bincmd cap
+  local name source pkg bin track_only canonical bincmd cap problem
   local planned=0 installed_now=0 skipped=0 failed=0 presence_status
   local INSTALL_CMD=()
   # The catalog rows come in on fd 3, not stdin: the inventory probes and the
@@ -124,7 +124,9 @@ main() {
   # swallow the remaining rows, which then go unprocessed while the run
   # still closes as "failed 0" (#329). They get this script's own stdin.
   while IFS='|' read -r -u 3 name source pkg bin track_only; do
-    [[ -z "$name$source" ]] && continue
+    # Of a catalog without entries <<< makes one blank line. An entry always
+    # has its row, |||| at the least, and none is passed over (#837).
+    [[ -n "$rows" ]] || break
     canonical="${pkg:-$name}"
     bincmd="${bin:-$name}"
 
@@ -139,8 +141,13 @@ main() {
       warn "skip $name: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
+    if problem="$(catalog_entry_problem "$track_only")"; then
+      # A mistyped track_only, say, would read as absent (#837).
+      warn "skip ${name:-(no name)}: the catalog entry $problem; refusing to install (run validate-policy)"
+      failed=$((failed + 1)); continue
+    fi
     if ! catalog_track_only_valid "$track_only"; then
-      warn "skip $name: track_only must be true or false, not '$track_only'; refusing to install (run validate-policy)"
+      warn "skip ${name:-(no name)}: track_only must be true or false, not '$track_only'; refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
 

@@ -45,7 +45,7 @@ managed file `~/.config/herdr/config.toml`(source: `private_dot_config/herdr/con
 
 - **personal のみ列挙**。work は非列挙: 会社 Mac にも herdr はあるが、既存の config を diff 無しで
   置き換えないため。採用するときは `preflight` で既存 file を確認し、残したい設定を managed file に
-  入れてから profile に module を列挙する。
+  入れてから、`modules.yaml` の `environmentKinds` に work を足し、profile に module を列挙する。
 - module 列挙だけで gate する(capability は無い。git-ignore / opencode-settings と同型)。managed-by の
   見出しを持つので、profile 切替で非 active になった残置は doctor の managed-path orphan scan が拾う。
 

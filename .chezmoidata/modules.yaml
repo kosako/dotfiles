@@ -7,28 +7,37 @@
 # description: one line saying what the module is, ending with the docs that
 # say how it behaves and why; base has no docs of its own (where a
 # description goes: AGENTS.md, #755).
+# environmentKinds: the kinds of environment the module may be put in, in
+# every module; validate-policy refuses a profile of another kind that lists
+# it (how to choose them: docs/policy-model.md, #837).
 modules:
   base:
     description: 全環境共通の最小設定。
+    environmentKinds: [personal, work, client, sandbox, agent]
   git-profile:
     description: directory ごとの Git identity の分離と、非 personal context の identity reset(docs/git-identity.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
     paths:
       - .gitconfig
       - .config/git-profile/identity-reset.gitconfig
   git-ignore:
     description: AI agent の local-only file を全 repo から外す global gitignore(docs/git-ignore.md)。
+    environmentKinds: [personal, work]
     paths:
       - .config/git/ignore
   herdr-config:
     description: herdr の UI の設定と OS 通知の配信先(docs/herdr-config.md)。
+    environmentKinds: [personal]
     paths:
       - .config/herdr/config.toml
   agent-tools-usage-reader:
     description: agent-tools が残量を読むときに起動する command の設定(docs/agent-tools-usage-reader.md)。
+    environmentKinds: [personal]
     paths:
       - .config/agent-tools/usage-reader.json
   otel-backend:
     description: AI agent の telemetry を手元で受ける OpenTelemetry backend と dashboard の定義(docs/otel-backend.md)。
+    environmentKinds: [personal]
     paths:
       - .colima/_lima/_config/override.yaml
       - .config/otel-lgtm/compose.yaml
@@ -43,40 +52,50 @@ modules:
       - .config/otel-lgtm/grafana/dashboards/usage.json
   ci-runner-vm:
     description: CI の self-hosted runner 用の Colima の profile ci(docs/ci-runner-vm.md)。
+    environmentKinds: [personal]
     paths:
       - .colima/ci/colima.yaml
   ci-runner-autostart:
     description: CI の runner を login のときに起動する launchd の登録と wrapper(docs/ci-runner-autostart.md)。
+    environmentKinds: [personal]
     paths:
       - Library/LaunchAgents/local.dotfiles.ci-runner.plist
       - .config/dotfiles/ci-runner-autostart
   private-backup-auto:
     description: private backup を自動で取る launchd の登録と wrapper(docs/private-backup.md)。
+    environmentKinds: [personal]
     paths:
       - Library/LaunchAgents/local.dotfiles.private-backup.plist
       - .config/dotfiles/private-backup-auto
   supply-chain-git:
     description: Git credential 漏洩防止と remote URL 検査(docs/supply-chain-git.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   supply-chain-npm:
     description: npm hardening の report / enforce(docs/supply-chain-npm.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
     paths:
       - .npmrc
     requires:
       npmHardeningMode: enforce
   supply-chain-corepack:
     description: Corepack availability と packageManager policy(docs/supply-chain-corepack.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   doctor:
     description: 導入後の健康診断(scripts/README.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   preflight:
     description: 導入前の危険検知(scripts/README.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   runtime:
     description: mise による runtime 管理(docs/runtime.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
     paths:
       - .config/mise/config.toml
     requires:
       enableRuntimeManagement: true
   shell-extra:
     description: zsh と starship の設定(docs/shell.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
     paths:
       - .zshenv
       - .zshrc
@@ -84,48 +103,63 @@ modules:
       - .config/starship.toml
   ssh-1password:
     description: 1Password SSH Agent 用の SSH 設定。秘密鍵は管理しない(docs/ssh.md)。
+    environmentKinds: [personal, work]
     paths:
       - .ssh/config
   direnv-policy:
     description: direnv 利用方針。direnv allow は自動化しない(docs/runtime.md、docs/secrets.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   update-policy:
     description: 自動 upgrade を避ける更新方針(docs/update-policy.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   gui-apps:
     description: opt-in の GUI app install(scripts/README.md)。
+    # the kinds that may set installGuiApps (lib-policy.sh)
+    environmentKinds: [personal, sandbox]
   git-signing:
     description: 1Password の SSH の鍵で commit と tag に署名する仕組み(docs/git-identity.md)。
+    environmentKinds: [personal, work]
     paths:
       - .config/git/signing.gitconfig
     requires:
       enableGitSigning: true
   gh-credential-helper:
     description: GitHub の HTTPS の credential helper を gh にする設定(docs/git-identity.md)。
+    environmentKinds: [personal, work]
     paths:
       - .config/git/gh-credential.gitconfig
   ai-policy:
     description: AI agent 権限方針(docs/ai-policy.md)。
+    environmentKinds: [personal, work, client, sandbox, agent]
   codex-requirements:
     description: 人が sudo で /etc に置く Codex の managed requirements。paths は持たない(docs/ai-environment-boundary.md)。
+    environmentKinds: [personal]
   streamdeck-heal:
     description: アプリから外れた Stream Deck を再認識で戻す launchd の登録と wrapper(docs/streamdeck.md)。
+    environmentKinds: [personal]
     paths:
       - Library/LaunchAgents/local.dotfiles.streamdeck-heal.plist
       - .config/dotfiles/streamdeck-heal
   dev-tunnel:
     description: 別の Mac の開発サーバーを手元の同じ localhost のポートに SSH で転送する CLI(docs/dev-tunnel.md)。
+    environmentKinds: [personal]
     paths:
       - .local/bin/dev-tunnel
   claude-settings:
     description: Claude Code の settings.json と、新しい session の model / effort の基準(docs/claude-settings.md)。
+    # whether work gets it is undecided, so nothing is ruled out yet (#837)
+    environmentKinds: [personal, work, client, sandbox, agent]
     paths:
       - .claude/settings.json
       - .config/dotfiles/claude-launch-baseline
   opencode-settings:
     description: OpenCode の permission の床と共通の設定(docs/opencode-settings.md)。
+    environmentKinds: [personal]
     paths:
       - .config/opencode/opencode.json
   git-hook-gates:
     description: commit のときに agent-tools の gate を呼ぶ Git hook の配線(docs/git-hook-gates.md)。
+    environmentKinds: [personal]
     paths:
       - .config/git-hook-gates/hooks.gitconfig
       - .config/git-hook-gates/hooks/pre-commit
@@ -153,6 +187,8 @@ modules:
       - .config/git-hook-gates/hooks/p4-pre-submit
   codex-settings:
     description: Codex の hook の登録、承認 rules の baseline、review / worker 用の profile file(docs/ai-policy.md、docs/policy-model.md)。
+    # undecided for work, like claude-settings (#837)
+    environmentKinds: [personal, work, client, sandbox, agent]
     paths:
       - .codex/hooks.json
       - .codex/rules/default.rules

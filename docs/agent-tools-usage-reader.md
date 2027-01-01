@@ -45,7 +45,7 @@ managed file `~/.config/agent-tools/usage-reader.json`(source:
 ## profile
 
 - **personal のみ列挙**。work は非列挙: 会社機には tacho がまだ無い。読み取り口を持たせるときは、tacho の
-  導入と合わせて改めて列挙を決める(手で置いた file も wrapper は読む)。
+  導入と合わせて、`modules.yaml` の `environmentKinds` と profile の列挙を決める(手で置いた file も wrapper は読む)。
 - module 列挙だけで gate する(capability は無い。herdr-config / git-ignore と同型)。managed-by の見出しが
   無いので、profile 切替で非 active になった残置は managed-path orphan scan では拾えない(#201 の残置と同じ
   扱い。doctor の非 active profile の表示が「在る」ことだけを中立に出す。`XDG_CONFIG_HOME` で読み先がずれて

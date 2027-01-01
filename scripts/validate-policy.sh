@@ -53,6 +53,117 @@ check_name_map() {
   return 1
 }
 
+# has_line LINE LIST — whether LINE is one of the lines of LIST. No process,
+# unlike grep -Fxq: it runs for every module of every profile.
+has_line() {
+  [[ $'\n'"$2"$'\n' == *$'\n'"$1"$'\n'* ]]
+}
+
+# entry_takes_key MAP KEY — whether an entry of MAP takes KEY, written as
+# policy_entry_records prints it. A key nobody reads is a typo or a
+# declaration that drives nothing, so a new key is added here together with
+# its reader (#837). The keys of a package are in catalog_packages.
+entry_takes_key() {
+  case "$1 $2" in
+    'modules "description"' | 'modules "environmentKinds"' | 'modules "paths"' | 'modules "requires"') ;;
+    'capabilities "type"' | 'capabilities "implemented"' | 'capabilities "values"') ;;
+    'profiles "environmentKind"' | 'profiles "claudeLaunchBaseline"' | 'profiles "modules"' | 'profiles "capabilities"') ;;
+    *) return 1 ;;
+  esac
+}
+
+# load_entry_records — read policy_entry_records once, into the lists
+# the checks below look up (lines of tab-separated fields; the names hold no
+# control character, check_name_map). Returns 1 when the read fails.
+#   entry_maps        MAP NAME of each entry that is a map
+#   entry_twice       MAP NAME of each entry written more than once
+#   entry_bad         MAP NAME WHAT of each thing wrong with an entry's keys
+#   module_kinds      NAME KIND of each environment kind a module allows
+#   module_kinds_bad  NAME TEXT of each element that is not one
+# A line that is no record of policy_entry_records is a failed read as well:
+# left out, what it says would go unchecked.
+entry_maps="" entry_twice="" entry_bad="" module_kinds="" module_kinds_bad=""
+load_entry_records() {
+  local records line record map name node text fields kind entries="" keys="" t=$'\t'
+  records="$(policy_entry_records)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "entry${t}modules$t"* | "entry${t}capabilities$t"* | "entry${t}profiles$t"*) fields=4 ;;
+      "key${t}modules$t"* | "key${t}capabilities$t"* | "key${t}profiles$t"*) fields=5 ;;
+      "kind${t}modules$t"*) fields=5 ;;
+      *) return 1 ;;
+    esac
+    policy_record_fields "$line" "$fields" || return 1
+    # read takes a run of tabs as one, so an empty field leaves the last one
+    # empty. What is JSON of a string is in quotes.
+    IFS=$'\t' read -r record map name node text <<< "$line"
+    [[ "$node" == \"*\" && ("$fields" -eq 4 || "$text" == \"*\") ]] || return 1
+    case "$record" in
+      entry)
+        if has_line "$map$t$name" "$entries"; then entry_twice+="$map$t$name"$'\n'; fi
+        entries+="$map$t$name"$'\n'
+        if [[ "$node" == '"map !!map"' ]]; then entry_maps+="$map$t$name"$'\n'; fi
+        ;;
+      key)
+        if has_line "$map$t$name$t$text" "$keys"; then entry_bad+="$map$t$name${t}repeated key $text"$'\n'; fi
+        keys+="$map$t$name$t$text"$'\n'
+        if [[ "$node" != '"scalar !!str"' ]] || ! entry_takes_key "$map" "$text"; then
+          entry_bad+="$map$t$name${t}unknown key $text"$'\n'
+        fi
+        ;;
+      kind)
+        kind="${text#\"}"
+        kind="${kind%\"}"
+        if [[ "$node" == '"scalar !!str"' ]] && is_allowed_environment_kind "$kind"; then
+          module_kinds+="$name$t$kind"$'\n'
+        else
+          module_kinds_bad+="$name$t$text"$'\n'
+        fi
+        ;;
+    esac
+  done <<< "$records"
+}
+
+# check_entry MAP NAME LABEL — whether the entry NAME of MAP is written once,
+# as a map that holds only the keys it takes, each once; LABEL names it in
+# the report. An alias in place of an entry is refused, since the keys behind
+# it are not seen here, and so is a merge key (<<), which is no key an entry
+# takes. Of a key written twice yq gives the readers the last.
+check_entry() {
+  local map="$1" name="$2" label="$3" in_map in_name what found=0
+  if ! has_line "$map"$'\t'"$name" "$entry_maps"; then
+    fail "$label must be a map written in place (no YAML alias): $name"
+    return 1
+  fi
+  if has_line "$map"$'\t'"$name" "$entry_twice"; then
+    fail "$label is written more than once: $name"
+    return 1
+  fi
+  while IFS=$'\t' read -r in_map in_name what; do
+    [[ "$in_map" == "$map" && "$in_name" == "$name" ]] || continue
+    fail "$label $name: $what"
+    found=1
+  done <<< "$entry_bad"
+  [[ "$found" -eq 0 ]]
+}
+
+# check_module_kinds MODULE — whether MODULE says which kinds of environment
+# it may be put in, as a list of known ones (#837). What else stands there
+# (nothing, a word, a map, an alias, an empty list) allows no profile.
+check_module_kinds() {
+  local module="$1" in_name text found=0
+  while IFS=$'\t' read -r in_name text; do
+    [[ -n "$text" && "$in_name" == "$module" ]] || continue
+    fail "unknown environment kind in module $module: $text"
+    found=1
+  done <<< "$module_kinds_bad"
+  [[ "$found" -eq 0 ]] || return 1
+  if [[ $'\n'"$module_kinds" != *$'\n'"$module"$'\t'* ]]; then
+    fail "module environmentKinds must be a list of personal, work, client, sandbox or agent, with one at least: $module"
+    return 1
+  fi
+}
+
 # Modules that declare paths drive .chezmoiignore generation, so their
 # declarations must be valid on their own (independent of any profile).
 validate_modules() {
@@ -65,6 +176,9 @@ validate_modules() {
 
   while IFS= read -r module; do
     [[ -z "$module" ]] && continue
+
+    check_entry modules "$module" module || status=1
+    check_module_kinds "$module" || status=1
 
     paths_count=0
     # Same shape check as a profile's modules (#412, #422): a string, bool or
@@ -231,6 +345,7 @@ validate_capability_registry() {
   local doctor_script="$DOTFILES_ROOT/scripts/doctor.sh"
   while IFS= read -r capability; do
     [[ -z "$capability" ]] && continue
+    check_entry capabilities "$capability" capability || status=1
     # An enum's values are listed one per line (capability_allowed_values),
     # so a value holding a newline would allow two values (#428), and an
     # empty value lists as a blank line and could never be set (#438).
@@ -287,7 +402,7 @@ validate_capability_registry() {
 # or app id), and names must be unique.
 validate_packages() {
   local status=0
-  local name source pkg bin track_only entry_ok rows
+  local name source pkg bin track_only entry_ok rows problem
   local sources names=""
   sources="$(known_package_sources)"
 
@@ -303,7 +418,6 @@ validate_packages() {
   fi
 
   while IFS='|' read -r name source pkg bin track_only; do
-    [[ -z "$name$source$pkg$bin$track_only" ]] && continue
     entry_ok=1
     if [[ -z "$name" ]]; then
       fail "package missing name (source=${source:-none})"
@@ -326,6 +440,12 @@ validate_packages() {
       # (<<): yq versions resolve it differently, so track_only cannot be
       # trusted (#724).
       fail "package catalog must not use YAML anchors, aliases or merge keys (<<): $name"
+      status=1
+      entry_ok=0
+    elif problem="$(catalog_entry_problem "$track_only")"; then
+      # catalog_packages marks the entry instead of giving its track_only
+      # (#837).
+      fail "package $problem: $name"
       status=1
       entry_ok=0
     elif ! catalog_track_only_valid "$track_only"; then
@@ -433,7 +553,7 @@ validate_backup_paths() {
 validate_profile() {
   local profile="$1"
   local status=0
-  local environment_kind module capability value type forbidden ek_violations ek_list modules_shape modules_list caps_shape cap_values_shape
+  local environment_kind module capability value type forbidden ek_violations=0 ek_list modules_shape modules_list caps_shape cap_values_shape
 
   if ! profile_exists "$profile"; then
     fail "unknown profile: $profile"
@@ -441,6 +561,8 @@ validate_profile() {
   fi
 
   ok "profile exists: $profile"
+
+  check_entry profiles "$profile" profile || status=1
 
   # One yq process reads this profile's shapes, listings and values (#695);
   # under --all each profile replaces the memo of the one before.
@@ -471,11 +593,18 @@ validate_profile() {
     0)
       while IFS= read -r module; do
         [[ -z "$module" ]] && continue
-        if grep -Fxq -- "$module" <<< "$known_modules_list"; then
-          ok "module allowed: $module"
-        else
+        if ! has_line "$module" "$known_modules_list"; then
           fail "unknown module in $profile: $module"
           status=1
+        elif is_allowed_environment_kind "$environment_kind" \
+          && ! has_line "$module"$'\t'"$environment_kind" "$module_kinds"; then
+          # The module's own environmentKinds leave this kind out (#837). An
+          # unknown kind has failed above, and no module could name it.
+          fail "environmentKind $environment_kind does not allow module $module (profile $profile)"
+          status=1
+          ek_violations=$((ek_violations + 1))
+        else
+          ok "module allowed: $module"
         fi
       done <<< "$modules_list"
       ;;
@@ -584,8 +713,8 @@ validate_profile() {
   # rather than a convention (see docs/policy-model.md). Only meaningful for
   # a valid kind; an unknown/missing environmentKind has already failed
   # above, and must not print "satisfied".
+  # ek_violations already counts the modules the kind is not allowed (above).
   if is_allowed_environment_kind "$environment_kind"; then
-    ek_violations=0
     # The boolean rows go through the listing the runtime gates refuse on
     # (profile_environment_kind_violations, #357), so the static check and
     # install / private-backup cannot apply the table differently. A failed
@@ -697,6 +826,12 @@ if [[ -z "$known_modules_list" ]]; then
 fi
 if [[ -z "$known_caps_list" ]]; then
   fail "no capabilities parsed from $CAPABILITIES_FILE"
+  exit 1
+fi
+
+# The keys of every entry and the environmentKinds of every module (#837).
+if ! load_entry_records; then
+  fail "cannot read the entries of the modules, capabilities and profiles"
   exit 1
 fi
 

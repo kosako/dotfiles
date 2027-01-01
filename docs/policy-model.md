@@ -20,6 +20,7 @@ modules は装飾ラベルではなく、管理対象 path を宣言する単位
 - ある path が chezmoi の管理対象になるのは、profile がその module を列挙し、かつ module の `requires:` にある capability 条件をすべて満たすときだけ。
 - `.chezmoiignore` は **allowlist**(#207): 先頭の `**` で source の全 target を ignore し、活性 module の宣言 path だけを `!<path>` で戻す。宣言されていない source entry(repo 管理 file、`~/.claude/settings.local.json` のような managed file の隣の local file、commit 済み・untracked を問わず宣言し忘れた file)は、どの profile にも apply されない(fail closed)。
 - 宣言 path の祖先 directory(`.config` など)は template が自動で `!` に展開する。これは **通過用**であって所有ではない: 祖先行は directory entry 自身だけを通し、その下の他の file は個別の宣言がなければ落ちる(directory を宣言しても subtree は入らない。exact のみ)。
+- module は `environmentKinds:` に、入れてよい環境の種類を list で書く。すべての module で必須で、profile の `environmentKind` がこの中に無い module を列挙すると `validate-policy.sh` が fail にする。選び方と限界は、下の「module を入れてよい環境」にある(#837)。
 - `paths:` を持たない module には、chezmoi が配る file が無い。情報ラベルか、file を人が置く module(`codex-requirements`)のどちらかで、chezmoi が配る file を持つ時点で `paths:` を宣言する。
 - `requires:` は map で、省略・null・空の map は条件なし。それ以外の型は `validate-policy.sh` が fail にし、capability 名・値も schema と突き合わせて検証する。key と文字列の値に制御文字(改行など)があっても fail にする(条件は 1 行に 1 つで列挙するので、改行を含む値は 2 つの条件に分かれ、値そのものを比べる `.chezmoiignore` とずれるため。#428)。同じ理由で、key が空か空白を含むか、文字列の値の前後に空白があっても fail にする(各条件は最初の空白で key と値に分かれ、前後の空白は読み取りで落ちるため。#430)。条件の列挙失敗も fail とし、runtime の active 判定は不正な型・列挙失敗のどちらも非 active にする。複数 module による同一 path の宣言は fail。
 - 宣言し忘れは `scripts/test-render.sh` が CI で止める: source の全 entry を `chezmoi target-path` で target に変換し、全 module の宣言 path ∪ その祖先に含まれなければ fail。chezmoi の未使用の source 種別(`run_` script、`symlink_` / `modify_` / `exact_` などの属性、`.chezmoiscripts` / `.chezmoiexternal*`)も `**` に黙って落ちないよう fail にする(使うときは契約を広げてから)。例外は path で名指しした source だけで、今は `dot_claude/modify_settings.json.tmpl`(`~/.claude/settings.json` の modify script。手元の key を apply で残す。#360)の 1 つ。ほかの `modify_` は従来どおり fail。
@@ -28,6 +29,8 @@ modules は装飾ラベルではなく、管理対象 path を宣言する単位
 ## データ読み取り
 
 `.chezmoidata/*.yaml`(profiles / modules / capabilities.schema / packages / backup-paths / cli-checked-versions)の読み取りは shell script 側では mikefarah/yq v4 で行う(chezmoi template 側は Go template が読む)。yq が無い・別 variant の場合は `require_yq` が fail closed する。profile / module / capability 名は `strenv()` 経由で渡し、yq 式へ展開しない(injection 防止)。
+
+module・capability・profile・package の entry に書ける key は決まっていて、知らない key は `validate-policy.sh` が fail にする(#837)。`requires:` を `require:` と書いた module が条件の無い module になり、`track_only:` を `trackonly:` と書いた package が導入の対象になるのを防ぐため。key は file に書いたとおりに見るので、entry そのものや key を alias で書いたものと、merge key(`<<`)も fail になる。同じ entry や同じ key を 2 回書いたものも fail にする(yq は最後のものだけを読む)。package は 1 行 1 件、`|` 区切りで読むので、値に `|` か制御文字がある entry も fail にする。新しい key を足すときは、読む側と一緒に `validate-policy.sh` の `entry_takes_key`(package は `lib-policy.sh` の `catalog_packages`)に足す。見るのは entry の key だけで、file の直下の key と、`claudeLaunchBaseline` の中は見ない。profile の key は、検証する profile の分だけを見る。
 
 boolean capability、module の boolean `requires:`、schema の `implemented:` は YAML の boolean 型を、引用符なしの小文字 `true` / `false` で指定する。`validate-policy.sh` は型と綴りを検査し、文字列 `"true"` / `"false"`、数値、null に加え、`True` / `FALSE` などの大文字を含む綴りも拒否する。直接の `chezmoi apply` / template 展開は共通 `require-profile` guard でデコード後の型を検査するため、文字列 `"false"` を truthy とみなして hook を有効化しない。install / secret access の runtime gate も YAML の小文字 boolean `true` だけを許可する。この gate は environmentKind の禁止の表も当て、表が禁じる capability は値の書き方(YAML の alias / merge key 経由を含む)によらず許可しない(#357。下記「environmentKind の制約」)。enum の値は従来どおり文字列で指定する。enum も `require-profile` が schema の値に含まれるかを検査し、未知の値・型違い・欠落なら直接の apply でも fail する(値をそのまま書く template があるため。#264)。
 
@@ -41,9 +44,9 @@ boolean capability、module の boolean `requires:`、schema の `implemented:` 
 
 catalog から何も入れない profile(`installPackages` と `installGuiApps` がどちらも false。今は work)では、未 install と台帳外を 1 件ずつ警告せず、2 つの件数を 1 行の `info` にまとめる(#767)。その profile では、どちらも直す必要が無いため。
 
-照合は source ごとの canonical id(`pkg`、無ければ `name`)で行う。 inventory の取得・解析に失敗した source は未 install / 台帳外と判定せず、`INCOMPLETE` を警告して検査を skip する。他の source は引き続き検査し、doctor は exit 0 を維持する。依存 tree の不整合による `npm ls` の nonzero も inventory 不明として扱い、任意の stderr は転載せず exit code と固定ヒントを表示するので、`npm ls -g --depth=0` を手動実行して診断する。
+照合は source ごとの canonical id(`pkg`、無ければ `name`)で行う。 inventory の取得・解析に失敗した source は未 install / 台帳外と判定せず、`INCOMPLETE` を警告して検査を skip する。`track_only` を信用できない entry(上の key と値の検査に通らないもの、`track_only` が true / false でないもの)も、警告して判定しない。ただし、通常の doctor は先頭の `validate-policy.sh` がその catalog を拒否した時点で exit 1 になり、ここまで進まない。他の source は引き続き検査し、doctor は exit 0 を維持する。依存 tree の不整合による `npm ls` の nonzero も inventory 不明として扱い、任意の stderr は転載せず exit code と固定ヒントを表示するので、`npm ls -g --depth=0` を手動実行して診断する。
 
-install は `install-packages.sh`(手動起動・`chezmoi apply` 非結合)が担う。catalog の未 install entry を、`installPackages`(brew_formula / npm_global / go_install)と `installGuiApps`(brew_cask / mas)で gate して install する。**dry-run 既定**(`--apply` で実行)、既 install は skip して**更新しない**(install と update の分離、[update-policy](update-policy.md))、track-only / manual は対象外、npm/go の manager 不在時は skip+warn。environmentKind 制約で work / client / agent は gate(installPackages/installGuiApps)が false 必須なので install されない(`environment_kind_forbidden_capabilities`)。data の誤りで禁じられた capability が true になった profile は、validate-policy を経ていなくても `install-packages.sh` が冒頭で拒否する(exit 1、manager を probe しない。#357)。catalog の `track_only` が true / false でない entry も、validate-policy を経ていなくても導入を計画せず、失敗として数える(validate-policy と同じ判定を共有する。#577)。明示した空の文字列と null も、この「true / false でない」に入る(false とみなすのは key が無いときだけ。#724)。sandbox は install 制約の対象外(secret のみ禁止)で、profile が install gate を true にすれば install されうる。
+install は `install-packages.sh`(手動起動・`chezmoi apply` 非結合)が担う。catalog の未 install entry を、`installPackages`(brew_formula / npm_global / go_install)と `installGuiApps`(brew_cask / mas)で gate して install する。**dry-run 既定**(`--apply` で実行)、既 install は skip して**更新しない**(install と update の分離、[update-policy](update-policy.md))、track-only / manual は対象外、npm/go の manager 不在時は skip+warn。environmentKind 制約で work / client / agent は gate(installPackages/installGuiApps)が false 必須なので install されない(`environment_kind_forbidden_capabilities`)。data の誤りで禁じられた capability が true になった profile は、validate-policy を経ていなくても `install-packages.sh` が冒頭で拒否する(exit 1、manager を probe しない。#357)。catalog の `track_only` が true / false でない entry と、上の key と値の検査に通らない entry も、validate-policy を経ていなくても導入を計画せず、失敗として数える(validate-policy と同じ判定を共有する。#577)。明示した空の文字列と null も、この「true / false でない」に入る(false とみなすのは key が無いときだけ。#724)。sandbox は install 制約の対象外(secret のみ禁止)で、profile が install gate を true にすれば install されうる。
 
 Go の install 済み判定は GOBIN(空の場合は GOPATH の先頭 entry 配下の `bin`)を調べる。そこに executable があれば PATH 外でも再 install しない。実行できる file (走らせる user が実行できる、通常の file) を指す symlink も導入済みとみなし、手で置いた版を `--apply` が置き換えない。指す先が無い symlink は導入済みに数えず、導入の条件を満たせば go install を呼ぶ。辿れない symlink (loop) や、find が通常の file と出したのに確かめられない path があれば、その inventory は「不明」になる。catalog は YAML の anchor・別名 (alias)・マージ (`<<`) を使わない。どこかに 1 つでもあれば、validate-policy と installer の両方ですべての entry を拒否する。yq の版や flag で entry 自身の key とマージの key のどちらが勝つかが変わり、`track_only` を信用できないため。マージの書き方ごとに塞ぐのでは漏れが続いたので、anchor と別名ごと使わない決まりにした。検出は保守的で、値や comment でも書き方によっては (`"<<"` という値、`<<:` を含む comment など) catalog を拒否する (catalog の値に、この文字列は要らない)。doctor は冒頭の policy の検証でこの catalog を拒否して exit 1 で止まるので、ふつうは drift の判定まで進まない。drift の関数 (`report_catalog_drift`) を単体で呼んだときも、警告を出して判定を飛ばす(#724)。逆に、PATH 上の別の場所(GOBIN だった toolchain の dir など)にある copy は導入済みとみなさない(#305。bin の dir が変わった後も、catalog が正しい場所に入れるため)。`go env` の probe は `GOTOOLCHAIN=local` / `GO111MODULE=off` / `GOWORK=off` で実行し、呼出元の `go.mod` / `go.work` による toolchain 自動取得を抑止する。query 失敗、空や不正な GOPATH は「不明」であり、`/bin` へ fallback しない。bin の dir の親を検索できず、dir が在るかを確かめられないときも「不明」で、空の inventory として扱わない(#576)。
 
@@ -90,6 +93,23 @@ enum capability には**禁止値**の制約を同じ仕組みで当てる(#45�
   required にすると稼働中のマシンが hard fail する。`corepackMode` も制約対象外
   (off は「意図的非管理」の正当な選択で、security downgrade ではない。doctor が中立報告)。
 - 将来 work 等で禁止 capability / 禁止値を正当に許したくなった場合は、warning で迂回せず、この表自体を見直す。
+
+### module を入れてよい環境(`environmentKinds`、#837)
+
+capability を持たない module は、profile に列挙しただけで有効になる。上の表では止まらないので、module の側に、入れてよい
+環境の種類を `.chezmoidata/modules.yaml` の `environmentKinds:` で書く。値は次の順に決める。
+
+1. personal と work の両方が使う土台の module は、5 種類すべて。
+2. 「personal だけ」と決めた module は `[personal]`。理由は機能の docs に書く。
+3. 上の表で決まる module は、その表に合わせる。`gui-apps` は `installGuiApps` を `true` にできる種類。
+4. 残りの、選んで入れる module は `[personal, work]`。`client`・`sandbox`・`agent` は、その profile を作るときに module ごとに
+   決めて足す。
+
+`claude-settings` と `codex-settings` は、work に配るかを決めていないので、決めるまで 5 種類すべてにして絞らない。
+
+- 種類を足すだけでは、どの profile の管理対象も変わらない。入れるには、profile の `modules:` への列挙も要る。
+- **見るのは `validate-policy.sh` だけ**。CI・doctor・preflight はこれを通るが、直接の `chezmoi apply` と、`install-packages.sh`・
+  `private-backup.sh` の実行時の拒否は、module の種類を見ない。
 
 ## Claude Code sandbox (`enforceAiSandbox`)
 
@@ -630,6 +650,8 @@ CI が止めるもの:
    宣言しても、profile への module の列挙と、期待一覧への file の追加を両方忘れると、違いが出ないので止まらない。
 3. 足した test の file が、`.github/workflows/validate.yml`(job と bash32 の matrix)か、`docs/github-workflow.md` の
    validation の一覧に無いこと。
+4. `environmentKinds` が無いことと、列挙した profile の種類がそこに無いこと(`validate-policy.sh`)。値の決め方は上の
+   「module を入れてよい環境」。
 
 CI が止めないもの(漏れたまま merge できるので、PR の前に 1 つずつ見る):
 
