@@ -139,6 +139,11 @@ main() {
       warn "skip $name: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
+    if [[ "$track_only" == unknown-key ]]; then
+      # A mistyped track_only would read as absent (#837).
+      warn "skip $name: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)"
+      failed=$((failed + 1)); continue
+    fi
     if ! catalog_track_only_valid "$track_only"; then
       warn "skip $name: track_only must be true or false, not '$track_only'; refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue

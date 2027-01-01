@@ -158,6 +158,40 @@ prepend_text() {
   mv "$1.tmp" "$1"
 }
 
+# add_entries FILE MAP TEXT — TEXT (one or more lines, written as they are)
+# as the first entries of the top-level MAP of FILE. For entries yq -i cannot
+# write: an alias, a merge key, a tagged key.
+add_entries() {
+  if ! ADD_TEXT="$3" awk -v head="$2:" '
+    { print }
+    $0 == head && !done { print ENVIRON["ADD_TEXT"]; done = 1 }
+    END { if (!done) exit 1 }
+  ' "$1" > "$1.tmp"; then
+    rm -f "$1.tmp"
+    fail "add_entries: no line $2: in $1"
+    return 1
+  fi
+  mv "$1.tmp" "$1"
+}
+
+# expect_fails NAME LINES ARGS... — in the current fixture, validate-policy
+# ARGS exits 1, and what it refuses is LINES (without "[fail] ", in any
+# order) and nothing else, so a case cannot pass on a failure it does not
+# mean. The report is left in $fixture/fails-out.
+expect_fails() {
+  local name="$1" lines="$2" rc=0 got want
+  shift 2
+  "$fixture/scripts/validate-policy.sh" "$@" > "$fixture/fails-out" 2>&1 || rc=$?
+  got="$(sed -n 's/^\[fail\] //p' "$fixture/fails-out" | LC_ALL=C sort)"
+  want="$(LC_ALL=C sort <<< "$lines")"
+  if [[ "$rc" -ne 1 || "$got" != "$want" ]]; then
+    diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true
+    fail "test failed: $name: validate-policy $* must exit 1 with exactly the lines above (exit $rc)"
+    exit 1
+  fi
+  ok "test passed: $name"
+}
+
 # expect_batch_same NAME RC LINES ARGS... — in the current fixture,
 # validate-policy ARGS prints the same with the batched reads (#695) and
 # with every batch failing, each entry then read per entry as before #695:
@@ -774,6 +808,96 @@ run_ok "yaml_read_safe_entries takes inner whitespace, non-string values and an 
 expect_read_failure "module requires entries" '.modules[strenv(m)].requires | (([to_entries' \
   "cannot read the requires of module supply-chain-npm"
 
+# environmentKinds (#837): a profile may list a module only when the module
+# allows the profile's kind. work gets one module for personal alone and one
+# that work may have too: only the first is refused, and the report does not
+# call the constraints of the kind satisfied.
+make_fixture
+yq -i '.profiles.work.modules += ["otel-backend", "git-ignore"]' "$fixture/.chezmoidata/profiles.yaml"
+expect_fails "rejects a module the profile's environmentKind is not allowed" \
+  "environmentKind work does not allow module otel-backend (profile work)
+policy validation failed for profile: work" work
+if grep -Fq 'environmentKind constraints satisfied' "$fixture/fails-out" \
+  || ! grep -Fxq '[ok] module allowed: git-ignore' "$fixture/fails-out"; then
+  cat "$fixture/fails-out" >&2
+  fail "test failed: a refused module must not read as satisfied constraints, nor an allowed one as refused"
+  exit 1
+fi
+ok "test passed: a refused module leaves the constraints unsatisfied, and git-ignore is allowed for work"
+
+# Every module says which kinds it may be put in, in a list written there:
+# what says it another way, or not at all, is refused, and not read as "any".
+# The profile lists none of these modules, so the declaration itself is
+# what fails. zz-none has one in the profiles' file, which the readers of the
+# modules do not read, so it does not count.
+make_fixture
+printf '%s\n' 'modules:' '  zz-none: {environmentKinds: [personal]}' >> "$fixture/.chezmoidata/profiles.yaml"
+prepend_text "$fixture/.chezmoidata/modules.yaml" 'x-kinds: &KINDS [personal]'
+add_entries "$fixture/.chezmoidata/modules.yaml" modules '  zz-none: {description: x}
+  zz-word: {environmentKinds: personal}
+  zz-null: {environmentKinds: null}
+  zz-empty: {environmentKinds: []}
+  zz-map: {environmentKinds: {a: personal}}
+  zz-alias: {environmentKinds: *KINDS}
+  zz-typo: {environmentKinds: [personal, persnal]}
+  zz-space: {environmentKinds: ["personal "]}
+  zz-lines: {environmentKinds: ["personal\nwork"]}
+  zz-number: {environmentKinds: [personal, 1]}
+  zz-tagged: {environmentKinds: [!x personal]}
+  zz-alias-item: {environmentKinds: [&P personal, *P]}'
+kinds_want="module environmentKinds must be a list of personal, work, client, sandbox or agent, with one at least:"
+expect_fails "rejects a module without a list of known environment kinds" \
+  "$kinds_want zz-none
+$kinds_want zz-word
+$kinds_want zz-null
+$kinds_want zz-empty
+$kinds_want zz-map
+$kinds_want zz-alias
+unknown environment kind in module zz-typo: \"persnal\"
+unknown environment kind in module zz-space: \"personal \"
+unknown environment kind in module zz-lines: \"personal\\nwork\"
+unknown environment kind in module zz-number: \"1\"
+unknown environment kind in module zz-tagged: \"personal\"
+unknown environment kind in module zz-alias-item: \"*P\"
+module validation failed" personal
+
+# A key no reader takes is refused in every entry (#837): requires: written
+# require: left a module without its condition. A key that is not a plain
+# string, an alias in place of a key or of the entry, and a merge key hide a
+# key from this check or from the readers, so they are refused as well.
+make_fixture
+prepend_text "$fixture/.chezmoidata/modules.yaml" 'x-entry: &ENTRY {environmentKinds: [personal]}
+x-key: &KEY paths'
+add_entries "$fixture/.chezmoidata/modules.yaml" modules '  zz-typo: {environmentKinds: [personal], require: {installPackages: true}}
+  zz-glob: {environmentKinds: [personal], "path?": [.zz]}
+  zz-lines: {environmentKinds: [personal], "a\nb": x}
+  zz-number: {environmentKinds: [personal], 3: x}
+  zz-tagged: {environmentKinds: [personal], !x description: x}
+  zz-alias-key: {environmentKinds: [personal], *KEY : []}
+  zz-merge: {environmentKinds: [personal], <<: *ENTRY}
+  zz-alias: *ENTRY'
+yq -i '.capabilities.enableDirenv.valus = ["x"]' "$fixture/.chezmoidata/capabilities.schema.yaml"
+yq -i '.profiles.work.module = ["base"]' "$fixture/.chezmoidata/profiles.yaml"
+keys_want='unknown key in module zz-typo: "require"
+unknown key in module zz-glob: "path?"
+unknown key in module zz-lines: "a\nb"
+unknown key in module zz-number: "3"
+unknown key in module zz-tagged: "description"
+unknown key in module zz-alias-key: "*KEY"
+unknown key in module zz-merge: "<<"
+module must be a map written in place (no YAML alias): zz-alias
+module environmentKinds must be a list of personal, work, client, sandbox or agent, with one at least: zz-alias
+module validation failed
+unknown key in capability enableDirenv: "valus"
+capability registry validation failed'
+expect_fails "rejects unknown keys of modules and capabilities, and leaves another profile's alone" "$keys_want" personal
+expect_fails "rejects an unknown key of a profile" "$keys_want
+unknown key in profile work: \"module\"
+policy validation failed for profile: work" --all
+
+expect_read_failure "entries" 'environmentKinds' \
+  "cannot read the entries of the modules, capabilities and profiles"
+
 fi # end of part 1
 
 # ---- part 2 of 2 (TEST_POLICY_PART=2): from the empty names (#438) to the
@@ -1016,6 +1140,21 @@ for bad in '""' 'null'; do
     "$fixture/scripts/validate-policy.sh" personal
 done
 
+# track_only written another way would read as absent, and the package as one
+# to install (#837); the entry is named, its key is not. An entry that is not
+# a map fails the read of the catalog.
+make_fixture
+replace_once "$fixture/.chezmoidata/packages.yaml" \
+  "  - { name: chezmoi, source: brew_formula }" \
+  "  - { name: chezmoi, source: brew_formula, trackonly: true }"
+expect_fails "rejects an unknown key of a package" \
+  "package has a key other than name, source, pkg, bin and track_only: chezmoi
+package validation failed" personal
+make_fixture
+replace_once "$fixture/.chezmoidata/packages.yaml" "  - { name: chezmoi, source: brew_formula }" "  - chezmoi"
+expect_fails "rejects a package that is not a map" \
+  "could not parse packages from $(cd "$fixture" && pwd)/.chezmoidata/packages.yaml" personal
+
 # The catalog uses no YAML anchors, aliases or merge keys (#724 review): yq
 # resolves a merge key differently by version and flag, and each new way of
 # writing one slipped past a check for the one before. Any of them anywhere
@@ -1202,20 +1341,22 @@ for ek_kind in work client agent; do
 done
 
 # sandbox が禁止するのは allowSecretsAccess だけ。sandbox にも profile はまだ無いので、
-# personal (elevated) を付け替えてこの行が発火することを証明する。
+# personal (elevated) を付け替えてこの行が発火することを証明する。module は base だけにする
+# (personal だけの module も、sandbox では違反になるため。#837)。
 make_fixture
 replace_once "$fixture/.chezmoidata/profiles.yaml" "    environmentKind: personal" "    environmentKind: sandbox"
-run_fail_contains \
-  "sandbox environmentKind forbids allowSecretsAccess" \
-  "environmentKind sandbox forbids allowSecretsAccess=true" \
-  "$fixture/scripts/validate-policy.sh" personal
+yq -i '.profiles.personal.modules = ["base"]' "$fixture/.chezmoidata/profiles.yaml"
+expect_fails "sandbox environmentKind forbids allowSecretsAccess" \
+  "environmentKind sandbox forbids allowSecretsAccess=true (profile personal)
+policy validation failed for profile: personal" personal
 
 # enum cross-check (#45): work / client / agent forbid npmHardeningMode=off
 # (report is the floor; off drops the install-script defenses). Retag the
 # committed work profile (npmHardeningMode: report, every forbidden boolean
-# false) to each kind and force off: the enum row is then the only
-# violation, so the hard fail (exit code), not just the message, is pinned
-# for every constrained kind. personal would not do for that: its forbidden
+# false) to each kind, leave it the base module alone (client and agent are
+# not allowed every module of work, #837) and force off: the enum row is then
+# the only violation, so the hard fail (exit code), not just the message, is
+# pinned for every constrained kind. personal would not do for that: its forbidden
 # booleans are true, and those rows alone already exit 1. personal is still
 # retagged to each kind with off, to pin that the enum row is reported
 # alongside the boolean rows (every violation is reported, the check does
@@ -1224,10 +1365,10 @@ for ek_kind in work client agent; do
   make_fixture
   replace_once "$fixture/.chezmoidata/profiles.yaml" "    environmentKind: work" "    environmentKind: $ek_kind"
   replace_once "$fixture/.chezmoidata/profiles.yaml" "      npmHardeningMode: report" "      npmHardeningMode: off"
-  run_fail_contains \
-    "$ek_kind environmentKind forbids npmHardeningMode=off" \
-    "environmentKind $ek_kind forbids npmHardeningMode=off" \
-    "$fixture/scripts/validate-policy.sh" work
+  yq -i '.profiles.work.modules = ["base"]' "$fixture/.chezmoidata/profiles.yaml"
+  expect_fails "$ek_kind environmentKind forbids npmHardeningMode=off" \
+    "environmentKind $ek_kind forbids npmHardeningMode=off (profile work)
+policy validation failed for profile: work" work
 
   make_fixture
   replace_once "$fixture/.chezmoidata/profiles.yaml" "    environmentKind: personal" "    environmentKind: $ek_kind"
@@ -1365,13 +1506,15 @@ run_ok \
 # enableBridgeOneHook (#508) lets a personal Bridge One host answer the AI
 # agent's permission prompts (it can return allow / deny), so client / agent
 # forbid it (the loop above pins that). personal and sandbox may set it.
-# For sandbox the personal profile's allowSecretsAccess is turned off first:
-# sandbox forbids that one, and the case must fail only on the Bridge hook.
+# For sandbox the personal profile's allowSecretsAccess is turned off first and
+# its modules are cut to base: sandbox forbids that one and the modules for
+# personal alone (#837), and the case must fail only on the Bridge hook.
 for bridge_kind in personal sandbox; do
   make_fixture
   if [[ "$bridge_kind" != personal ]]; then
     replace_once "$fixture/.chezmoidata/profiles.yaml" "    environmentKind: personal" "    environmentKind: $bridge_kind"
     replace_once "$fixture/.chezmoidata/profiles.yaml" "      allowSecretsAccess: true" "      allowSecretsAccess: false"
+    yq -i '.profiles.personal.modules = ["base"]' "$fixture/.chezmoidata/profiles.yaml"
   fi
   flip_personal_capability "$fixture" enableBridgeOneHook true
   run_ok \
@@ -1515,12 +1658,14 @@ run_fail_contains \
 # capabilities block (update this if a later capability is added below). That
 # line belongs to the last profile (work), so validate that profile — checking
 # another one would not see the inserted section at all (Codex review, PR #272).
+# It is an unknown key of the profile (#837; it was ignored before), and its
+# own key is not read as a capability.
 make_fixture
 insert_once "$fixture/.chezmoidata/profiles.yaml" "      codexWorkerEffort: off" "    extraSection:"
 insert_once "$fixture/.chezmoidata/profiles.yaml" "    extraSection:" "      sneakyKey: true"
-run_ok \
-  "ignores sections after capabilities" \
-  "$fixture/scripts/validate-policy.sh" work
+expect_fails "rejects a section after capabilities, and reads no capability in it" \
+  'unknown key in profile work: "extraSection"
+policy validation failed for profile: work' work
 
 make_fixture
 : > "$fixture/.chezmoidata/profiles.yaml"

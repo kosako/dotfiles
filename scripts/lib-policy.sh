@@ -2525,6 +2525,33 @@ is_allowed_environment_kind() {
   esac
 }
 
+# policy_entry_records — the entries of the modules, capabilities and
+# profiles maps as their files write them, for validate-policy's checks of
+# their keys and of a module's environmentKinds (#837). One yq process reads
+# the three files and prints one record per line, its fields split by tabs:
+#   entry MAP NAME TAG            the entry's own YAML tag
+#   key   MAP NAME JSON TAG       each key of an entry that is a map
+#   kind  modules NAME JSON TAG   each element of a module's environmentKinds,
+#                                 when that is a list
+# Nothing is judged or left out here: an alias has an empty tag, a merge key
+# is the key "<<" tagged !!merge, and a key or an element is JSON, so a
+# control character in it cannot split the line. The names must have passed
+# yaml_name_map. Each file gives only its own map. A tag is printed for every
+# entry, not a word for the odd ones: yq prints a literal even when the
+# select before it yields nothing (as in catalog_packages).
+policy_entry_records() {
+  yq -N 'fi as $i | to_entries | .[]
+    | select(.key == (["modules", "capabilities", "profiles"] | .[$i])) | .key as $map
+    | .value | to_entries | .[] | .key as $name | .value
+    | (("entry\t" + $map + "\t" + $name + "\t" + tag),
+      (select(tag == "!!map") | to_entries | .[]
+        | "key\t" + $map + "\t" + $name + "\t" + (.key | tostring | @json) + "\t" + (.key | tag)),
+      (select($map == "modules" and tag == "!!map") | to_entries | .[] | select(.key == "environmentKinds")
+        | .value | select(tag == "!!seq") | .[]
+        | "kind\t" + $map + "\t" + $name + "\t" + (tostring | @json) + "\t" + tag))' \
+    "$MODULES_FILE" "$CAPABILITIES_FILE" "$PROFILES_FILE"
+}
+
 # Boolean capabilities that must be false for a given environmentKind.
 # Encodes the policy that work / client / agent environments do not carry
 # elevated permissions (install, secrets, network, AI tooling) by default,
@@ -2704,10 +2731,16 @@ known_package_sources() {
 # installer refuse. ... walks map keys too; an alias node has an empty tag
 # (the alias operator is no help: it returns a scalar's value), an anchored
 # node a non-empty anchor. The merge-key syntax is also looked for as text.
-# A count that cannot be read stops the read: fail closed. The field is
-# picked by index, not with if / else (a yq older than 4.54.1 must read it
-# too) nor with a literal after select (yq emits the literal even when
-# select yields nothing).
+# A count that cannot be read stops the read: fail closed.
+#
+# An entry with any other key has "unknown-key" in the same field (#837): a
+# mistyped track_only would otherwise read as absent, and the entry as one to
+# install. validate-policy and the installer refuse it too. An entry that is
+# not a map fails the read.
+#
+# The field is picked by index, not with if / else (a yq older than 4.54.1
+# must read it too) nor with a literal after select (yq emits the literal
+# even when select yields nothing).
 catalog_packages() {
   local refs anywhere=0
   refs="$(yq '[... | select(tag == "" or anchor != "" or tag == "!!merge" or (tag == "!!str" and . == "<<") or has("<<"))] | length' "$PACKAGES_FILE")" || return 1
@@ -2718,7 +2751,8 @@ catalog_packages() {
   fi
   REFS_ANYWHERE="$anywhere" yq 'explode(.) | .packages[]?
     | ([(select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
-    | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ([$t, "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
+    | ((keys - ["name", "source", "pkg", "bin", "track_only"]) | map("unknown-key")) as $u
+    | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ([($u + [$t] | .[0]), "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as

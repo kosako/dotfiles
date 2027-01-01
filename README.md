@@ -25,7 +25,7 @@ personal project として段階的に作っている。現時点の実装状況
 | --- | --- |
 | Git identity 分離(context 別、fail-closed、[docs/git-identity.md](docs/git-identity.md)) | 実装済み・実機適用済み |
 | policy / capabilities / profile 検証(fail-closed、[docs/policy-model.md](docs/policy-model.md)) | 実装済み |
-| environmentKind による capability 制約の強制 | 実装済み |
+| environmentKind による capability と module の制約の強制 | 実装済み |
 | supply-chain([git credential scan](docs/supply-chain-git.md) / [npm hardening](docs/supply-chain-npm.md) / [Corepack policy](docs/supply-chain-corepack.md)) | 実装済み・実機適用済み(#91) |
 | mise runtime([docs/runtime.md](docs/runtime.md)) | 実装済み・実機適用済み |
 | doctor / preflight(report-only の健康診断、[scripts/README.md](scripts/README.md)) | 実装済み |
@@ -65,14 +65,14 @@ profile + environmentKind + modules + capabilities + policy
 ```
 
 - **profile**: 用途別プリセット(`personal` / `work`)。選びやすさのための入口で、権限そのものではない。
-- **environmentKind**: `personal` / `work` / `client` / `sandbox` / `agent` の環境種別。許可される capability に制約をかける(下記)。profile があるのは `personal` と `work` だけで、ほかの 3 つは制約だけを先に決めてある。
+- **environmentKind**: `personal` / `work` / `client` / `sandbox` / `agent` の環境種別。許可される capability と、入れてよい module に制約をかける(下記)。profile があるのは `personal` と `work` だけで、ほかの 3 つは制約だけを先に決めてある。
 - **modules**: 機能単位。`paths:` で管理対象 file を宣言し、`.chezmoiignore`(allowlist: 宣言した file とその祖先 directory だけを通し、宣言外の source はどの profile にも apply しない)の生成を駆動する。
-- **capabilities**: 実際に許可する操作・副作用(install、secret access、npm hardening mode など)。**何が起きるかは最終的に capabilities が決める**。
+- **capabilities**: 実際に許可する操作・副作用(install、secret access、npm hardening mode など)。module が `requires:` で capability を条件にしていれば、その値も満たしたときだけ有効になる。条件の無い module は、profile に列挙しただけで有効になる。
 - **policy**: 何を許可・禁止するかの判断基準([docs/policy-model.md](docs/policy-model.md))。
 
 ### environmentKind は制約を強制する
 
-environmentKind は飾りラベルではない。`validate-policy.sh` が、環境種別が禁止する capability を **hard fail** で検査する(違反した PR は CI で止まる)。`install-packages.sh` と `private-backup.sh` も、実行時に同じ表で違反した profile を拒否する(#357)。
+environmentKind は飾りラベルではない。`validate-policy.sh` が、環境種別が禁止する capability と、その環境に入れない module の列挙を **hard fail** で検査する(違反した PR は CI で止まる)。`install-packages.sh` と `private-backup.sh` も、実行時に、capability の同じ表で違反した profile を拒否する(#357)。
 
 例えば work の profile は、package と GUI app の install、secret access、network tunnel を許可できない。`npmHardeningMode=off` も選べない。環境種別ごとの表は [docs/policy-model.md](docs/policy-model.md) の「environmentKind の制約」にある。
 

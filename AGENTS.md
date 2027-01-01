@@ -23,6 +23,7 @@
 | どの file を誰が持ち、どこを直すか | `docs/config-ownership.md` の表 |
 | その値にした理由 | data の file(`.chezmoidata/`)の、値の横のコメント 1〜2 行 |
 | module が何か | `.chezmoidata/modules.yaml` の `description` 1 行 |
+| module を入れてよい環境の種類 | `.chezmoidata/modules.yaml` の `environmentKinds`(そう決めた理由は機能の docs) |
 | 管理しているものの一覧と状態 | `README.md` の表 1 行と、docs への link |
 | script の使い方、終了コード、`doctor` の行の意味 | `scripts/README.md` |
 | test の case と、その理由 | test の file の comment |

@@ -605,6 +605,33 @@ if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 3 failed' <<< "$output"; then
 fi
 ok "an entry with an empty or null track_only is refused (exit 1) and never planned or installed"
 
+# #837: track_only written trackonly read as absent, so the entry was one to
+# install. A key the catalog does not take refuses its entry, like a mistyped
+# value.
+cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
+  - {name: fixture-unknown-key, source: brew_formula, trackonly: true}
+YAML
+for mode in dry-run apply; do
+  args=("$installer")
+  [[ "$mode" = apply ]] && args+=(--apply)
+  : > "$fixture/installs"
+  key_exit=0
+  output="$(INVENTORY_TEST_STATE=empty run_fixture "${args[@]}" 2>&1)" || key_exit=$?
+  if [[ "$key_exit" -ne 1 ]] \
+    || ! grep -Fxq "[warn] skip fixture-unknown-key: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
+    || grep -Fq 'install: fixture-unknown-key' <<< "$output" || grep -Fq 'fixture-unknown-key' "$fixture/installs"; then
+    printf '%s\n' "$output" >&2
+    fail "an entry with a key the catalog does not take must be refused, never planned or installed ($mode)"
+    exit 1
+  fi
+done
+if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 4 failed' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "the other entries must still install next to the refused unknown key"
+  exit 1
+fi
+ok "an entry with a key the catalog does not take is refused (exit 1) and never planned or installed; the others install"
+
 # #724 review: yq resolves a merge key (<<) differently by version and flag
 # (whether the entry's own keys or the merged ones win), so a catalog that
 # uses one anywhere cannot be trusted for track_only: every entry is refused

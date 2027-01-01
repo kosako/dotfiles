@@ -346,12 +346,15 @@ else
   miss "a forbidden install capability reached through an alias must be refused (rc=$ek_rc)"
 fi
 # sandbox forbids only secret access: personal retagged to sandbox (secret
-# access off) still installs every source, so the refusal follows the table's
-# row, not "anything but personal". The retag is checked to have taken (the
-# kind reads sandbox, and the copy's validate-policy accepts personal as a
-# valid sandbox profile), so the case cannot pass on personal's empty row.
+# access off, its modules cut to base, since sandbox is not allowed the ones
+# for personal alone, #837) still installs every source, so the refusal
+# follows the table's row, not "anything but personal". The retag is checked
+# to have taken (the kind reads sandbox, and the copy's validate-policy
+# accepts personal as a valid sandbox profile), so the case cannot pass on
+# personal's empty row.
 set_environment_kind "$ek_root" personal sandbox
 set_capability_all "$ek_root" allowSecretsAccess false
+yq -i '.profiles.personal.modules = ["base"]' "$ek_root/.chezmoidata/profiles.yaml"
 ek_rc=0
 ek_out="$(env FIXTURE_LIB="$ek_root/scripts/lib-policy.sh" bash -c '
   source "$FIXTURE_LIB" || exit 2
