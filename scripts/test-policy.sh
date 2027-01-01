@@ -1174,8 +1174,9 @@ done
 # track_only written another way would read as absent, and the package as one
 # to install (#837); the entry is named, its key is not. Of a key written
 # twice yq gives the last, and a | or a newline in a value ends the field or
-# the row early, so that the entry would read as one without the odd key. An
-# entry that is not a map fails the read of the catalog.
+# the row early, so that the entry would read as one without the odd key. A
+# list or a map as a value would become text: a package named [a]. An entry
+# that is not a map fails the read of the catalog.
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" \
   "  - { name: chezmoi, source: brew_formula }" \
@@ -1188,6 +1189,10 @@ for bad_entry in \
   'bin: "zz|false"|has a | or a control character in a value' \
   'bin: "zz\n"|has a | or a control character in a value' \
   'track_only: "true\nx"|has a | or a control character in a value' \
+  'pkg: [a]|has a list or a map as a value' \
+  'pkg: []|has a list or a map as a value' \
+  'pkg: !!str [a]|has a list or a map as a value' \
+  'bin: {a: b}|has a list or a map as a value' \
   'bin: "zz|false\n", trackonly: true|has a key other than name, source, pkg, bin and track_only'; do
   bad_why="has ${bad_entry#*|has }"
   bad_keys="${bad_entry%"|$bad_why"}"
@@ -1207,6 +1212,14 @@ package validation failed" personal
 }
 expect_nameless '{track_only: ""}'
 expect_nameless '{}'
+# The name itself: a list of one name is no name.
+for bad_name in '[zz-odd]' '{zz-odd: x}'; do
+  make_fixture
+  printf '%s\n' "  - { name: $bad_name, source: brew_formula }" >> "$fixture/.chezmoidata/packages.yaml"
+  expect_fails "rejects a package with the name $bad_name" \
+    "package has a list or a map as a value: $bad_name
+package validation failed" personal
+done
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" "  - { name: chezmoi, source: brew_formula }" "  - chezmoi"
 expect_fails "rejects a package that is not a map" \
