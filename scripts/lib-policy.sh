@@ -2529,26 +2529,29 @@ is_allowed_environment_kind() {
 # profiles maps as their files write them, for validate-policy's checks of
 # their keys and of a module's environmentKinds (#837). One yq process reads
 # the three files and prints one record per line, its fields split by tabs:
-#   entry MAP NAME TAG            the entry's own YAML tag
-#   key   MAP NAME JSON TAG       each key of an entry that is a map
-#   kind  modules NAME JSON TAG   each element of a module's environmentKinds,
-#                                 when that is a list
-# Nothing is judged or left out here: an alias has an empty tag, a merge key
-# is the key "<<" tagged !!merge, and a key or an element is JSON, so a
-# control character in it cannot split the line. The names must have passed
-# yaml_name_map. Each file gives only its own map. A tag is printed for every
-# entry, not a word for the odd ones: yq prints a literal even when the
-# select before it yields nothing (as in catalog_packages).
+#   entry MAP NAME NODE             the entry itself
+#   key   MAP NAME NODE JSON        each key of an entry that is a map
+#   kind  modules NAME NODE JSON    each element of a module's
+#                                   environmentKinds, when that is a list
+# NODE is what the thing is written as, JSON of "KIND TAG": "map !!map",
+# "scalar !!str", "alias ". Both halves are needed: a tag is free text, and
+# !!seq written before a map leaves it a map. JSON is the text of a key or an
+# element. No field is raw text of the file except the names, which must have
+# passed yaml_name_map, so nothing in it can split a line (a tag can hold a
+# newline, as %0A). A thing written twice has two records. Nothing is judged
+# here, and NODE is printed for every entry, not a word for the odd ones: yq
+# prints a literal even when the select before it yields nothing (as in
+# catalog_packages). Each file gives only its own map.
 policy_entry_records() {
   yq -N 'fi as $i | to_entries | .[]
     | select(.key == (["modules", "capabilities", "profiles"] | .[$i])) | .key as $map
     | .value | to_entries | .[] | .key as $name | .value
-    | (("entry\t" + $map + "\t" + $name + "\t" + tag),
-      (select(tag == "!!map") | to_entries | .[]
-        | "key\t" + $map + "\t" + $name + "\t" + (.key | tostring | @json) + "\t" + (.key | tag)),
-      (select($map == "modules" and tag == "!!map") | to_entries | .[] | select(.key == "environmentKinds")
-        | .value | select(tag == "!!seq") | .[]
-        | "kind\t" + $map + "\t" + $name + "\t" + (tostring | @json) + "\t" + tag))' \
+    | (("entry\t" + $map + "\t" + $name + "\t" + (kind + " " + tag | @json)),
+      (select(kind == "map") | to_entries | .[] | .key
+        | "key\t" + $map + "\t" + $name + "\t" + (kind + " " + tag | @json) + "\t" + (tostring | @json)),
+      (select($map == "modules" and kind == "map") | to_entries | .[] | select(.key == "environmentKinds")
+        | .value | select(kind == "seq" and tag == "!!seq") | .[]
+        | "kind\t" + $map + "\t" + $name + "\t" + (kind + " " + tag | @json) + "\t" + (tostring | @json)))' \
     "$MODULES_FILE" "$CAPABILITIES_FILE" "$PROFILES_FILE"
 }
 
@@ -2733,10 +2736,13 @@ known_package_sources() {
 # node a non-empty anchor. The merge-key syntax is also looked for as text.
 # A count that cannot be read stops the read: fail closed.
 #
-# An entry with any other key has "unknown-key" in the same field (#837): a
-# mistyped track_only would otherwise read as absent, and the entry as one to
-# install. validate-policy and the installer refuse it too. An entry that is
-# not a map fails the read.
+# An entry that cannot be taken as written has a mark in the same field too
+# (#837; catalog_entry_problem says what each means), and validate-policy and
+# the installer refuse it: with any other key, a mistyped track_only would
+# read as absent and the entry as one to install; of a key written twice yq
+# gives the last; and a value holding a | or a control character would end
+# the field or the row early, so each of those is printed as ?. An entry that
+# is not a map fails the read.
 #
 # The field is picked by index, not with if / else (a yq older than 4.54.1
 # must read it too) nor with a literal after select (yq emits the literal
@@ -2751,8 +2757,24 @@ catalog_packages() {
   fi
   REFS_ANYWHERE="$anywhere" yq 'explode(.) | .packages[]?
     | ([(select(has("track_only")) | .track_only | tostring)] + ["false"] | .[0]) as $t
+    | [((.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), $t) | tostring] as $v
     | ((keys - ["name", "source", "pkg", "bin", "track_only"]) | map("unknown-key")) as $u
-    | [(.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), ([($u + [$t] | .[0]), "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
+    | (keys | group_by(.) | map(select(length > 1)) | map("repeated-key")) as $r
+    | ($v | map(select(test("[|\\p{Cc}]"))) | map("split-value")) as $s
+    | ($v | map(sub("[|\\p{Cc}]"; "?"))) as $v
+    | [$v[0], $v[1], $v[2], $v[3], ([($u + $r + $s + [$v[4]] | .[0]), "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
+}
+
+# catalog_entry_problem FIELD — what is wrong with one entry whose track_only
+# field, as catalog_packages prints it, is a mark of #837. Fails for any other
+# field (a track_only, or merge-key, which is of the whole catalog).
+catalog_entry_problem() {
+  case "$1" in
+    unknown-key) printf '%s\n' "has a key other than name, source, pkg, bin and track_only" ;;
+    repeated-key) printf '%s\n' "has the same key twice" ;;
+    split-value) printf '%s\n' "has a | or a control character in a value" ;;
+    *) return 1 ;;
+  esac
 }
 
 # catalog_track_only_valid VALUE — whether VALUE, a row's track_only field as
@@ -3056,7 +3078,8 @@ report_catalog_drift() {
 
   # compared: an inventory was read and held against the catalog. mas has no
   # check for undeclared apps, so only an entry of its own counts there.
-  local drift_count=0 gap_absent=0 gap_undeclared=0 compared=0
+  # unjudged: an entry validate-policy refuses was passed over.
+  local drift_count=0 gap_absent=0 gap_undeclared=0 compared=0 unjudged=0
   local name source pkg bin track_only canonical bincmd
   while IFS='|' read -r name source pkg bin track_only; do
     [[ -z "$name$source" ]] && continue
@@ -3071,6 +3094,14 @@ report_catalog_drift() {
       npm_global) decl_npm+="$canonical"$'\n' ;;
       go_install) decl_go_bins+="$bincmd"$'\n' ;;
     esac
+
+    # Whether such an entry is track-only cannot be told (#837): judged, a
+    # track-only one would read as "not installed".
+    if ! catalog_track_only_valid "$track_only"; then
+      warn "catalog entry $name cannot be used as written; not judged (run validate-policy)"
+      unjudged=1
+      continue
+    fi
 
     # track-only / manual entries are inventory only; never installed by
     # tooling, so they produce no "not installed" drift.
@@ -3214,7 +3245,7 @@ report_catalog_drift() {
   if [[ "$gap_mode" == count && $((gap_absent + gap_undeclared)) -gt 0 ]]; then
     item "catalog: $gap_absent entries not installed, $gap_undeclared installed but not in the catalog; counts only, because this profile installs nothing from it (installPackages and installGuiApps are false)"
   fi
-  if [[ "$drift_count" -eq 0 && -z "$inventory_failures" ]]; then
+  if [[ "$drift_count" -eq 0 && -z "$inventory_failures" && "$unjudged" -eq 0 ]]; then
     if [[ "$compared" -eq 1 ]]; then
       ok "no catalog drift"
     else

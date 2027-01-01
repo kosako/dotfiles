@@ -607,9 +607,13 @@ ok "an entry with an empty or null track_only is refused (exit 1) and never plan
 
 # #837: track_only written trackonly read as absent, so the entry was one to
 # install. A key the catalog does not take refuses its entry, like a mistyped
-# value.
+# value, also when a | and a newline in a value would end its row before the
+# mark (the row then read as an entry to install).
+cp "$fixture/repo/.chezmoidata/packages.yaml" "$fixture/packages-before-837"
 cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
   - {name: fixture-unknown-key, source: brew_formula, trackonly: true}
+  - {name: fixture-split-row, source: brew_formula, bin: "fixture-split-row|false\n", trackonly: true}
+  - {name: fixture-split-value, source: brew_formula, bin: "fixture-split-value|false\n"}
 YAML
 for mode in dry-run apply; do
   args=("$installer")
@@ -619,18 +623,35 @@ for mode in dry-run apply; do
   output="$(INVENTORY_TEST_STATE=empty run_fixture "${args[@]}" 2>&1)" || key_exit=$?
   if [[ "$key_exit" -ne 1 ]] \
     || ! grep -Fxq "[warn] skip fixture-unknown-key: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
-    || grep -Fq 'install: fixture-unknown-key' <<< "$output" || grep -Fq 'fixture-unknown-key' "$fixture/installs"; then
+    || ! grep -Fxq "[warn] skip fixture-split-row: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-split-value: the catalog entry has a | or a control character in a value; refusing to install (run validate-policy)" <<< "$output" \
+    || grep -Eq 'install: fixture-(unknown|split)' <<< "$output" || grep -Eq 'fixture-(unknown|split)' "$fixture/installs"; then
     printf '%s\n' "$output" >&2
     fail "an entry with a key the catalog does not take must be refused, never planned or installed ($mode)"
     exit 1
   fi
 done
-if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 4 failed' <<< "$output"; then
+if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 6 failed' <<< "$output"; then
   printf '%s\n' "$output" >&2
-  fail "the other entries must still install next to the refused unknown key"
+  fail "the other entries must still install next to the refused unknown keys"
   exit 1
 fi
 ok "an entry with a key the catalog does not take is refused (exit 1) and never planned or installed; the others install"
+# doctor's catalog drift does not judge such an entry: a track-only one would
+# read as "not installed". With it alone in the catalog, nothing is drift, and
+# the report does not say so. The entry itself is no undeclared formula.
+printf '%s\n' 'packages:' '  - {name: fixture-formula, source: brew_formula, trackonly: true}' \
+  > "$fixture/repo/.chezmoidata/packages.yaml"
+INVENTORY_TEST_STATE=refused expect_ok "catalog drift with an unknown key in an entry" bash -c \
+  'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+cp "$fixture/packages-before-837" "$fixture/repo/.chezmoidata/packages.yaml"
+if ! grep -Fxq '[warn] catalog entry fixture-formula cannot be used as written; not judged (run validate-policy)' <<< "$output" \
+  || grep -Eq 'installed: fixture-formula|undeclared: fixture-formula|no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "catalog drift must warn and judge nothing of an entry with an unknown key"
+  exit 1
+fi
+ok "catalog drift warns and judges nothing of an entry with an unknown key (exit 0)"
 
 # #724 review: yq resolves a merge key (<<) differently by version and flag
 # (whether the entry's own keys or the merged ones win), so a catalog that

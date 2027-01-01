@@ -7,7 +7,7 @@ SSH 設定(`~/.ssh/config`)の管理規約。dotfiles は **public-safe な骨�
 
 | 対象 | 置き場所 | 管理 |
 | --- | --- | --- |
-| public-safe な `~/.ssh/config` の骨格(public host への agent 設定 + 末尾 Include) | public repo(`private_dot_ssh/config.tmpl`) | ✅ chezmoi(**personal profile のみ**) |
+| public-safe な `~/.ssh/config` の骨格(public host への agent 設定 + 末尾 Include) | public repo(`private_dot_ssh/config.tmpl`) | ✅ chezmoi(`ssh-1password` module を列挙する profile。今は personal だけ) |
 | machine 固有の host(社内 VM、bastion、private IP など)、host ごとの調整 | `~/.ssh/config.local` | ❌ 非コミット・管理外([local-overrides](local-overrides.md)) |
 | 秘密鍵 / 公開鍵 / `known_hosts` | `~/.ssh/`(各マシン) | ❌ 管理外(鍵は 1Password、再セットアップ時に再配布) |
 
@@ -51,9 +51,9 @@ config.local は **github.com に接続したときしか読まれない**(他 h
 
 ## 既存 `~/.ssh/config` からの移行
 
-`ssh-1password` module を列挙する profile(personal)で `chezmoi apply` すると、`enable1PasswordSSH` の値に
+`ssh-1password` module を列挙する profile で `chezmoi apply` すると、`enable1PasswordSSH` の値に
 関わらず `~/.ssh/config` は managed 版に **置き換わる**(capability が決めるのは `Host github.com` の agent 設定を
-出すかどうかだけ)。既存の host を失わないよう、apply の前に必ず次を行う。
+出すかどうかだけ)。work に列挙するときも同じ。既存の host を失わないよう、apply の前に必ず次を行う。
 
 1. **棚卸し**: 現 `~/.ssh/config` の中身を確認する(host alias、`IdentityAgent`、`HostName` 等)。
 2. **backup / 退避**: machine 固有の host を `~/.ssh/config.local` に移す。

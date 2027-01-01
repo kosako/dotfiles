@@ -104,7 +104,7 @@ CI の `bash32` job(macOS の runner)が、`/bin/bash` を PATH の先頭に置�
   含まないこと(値は command substitution で読むので末尾の改行が落ち、`"enforce\n"` が `enforce` として通っていた。#428)。
 - すべての module が `environmentKinds:` に、許可された種類(`personal` / `work` / `client` / `sandbox` / `agent`)を 1 つ以上、
   list で書いていること。profile が列挙する module が、その profile の `environmentKind` を許していること(#837)。
-- module・capability・profile・package の entry に、決めた以外の key が無いこと。entry や key の alias と merge key も fail
+- module・capability・profile・package の entry に、決めた以外の key と、同じ key の重複が無いこと。entry や key の alias と merge key も fail
   (理由と、key を足すときの手順は [policy-model](../docs/policy-model.md) の「データ読み取り」。#837)。
 - profile が参照する capability が定義済みであること。
 - すべての定義済み capability が profile に存在すること。

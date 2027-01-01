@@ -76,51 +76,65 @@ entry_takes_key() {
 # the checks below look up (lines of tab-separated fields; the names hold no
 # control character, check_name_map). Returns 1 when the read fails.
 #   entry_maps        MAP NAME of each entry that is a map
-#   entry_unknown     MAP NAME KEY of each key its entry does not take
+#   entry_twice       MAP NAME of each entry written more than once
+#   entry_bad         MAP NAME WHAT of each thing wrong with an entry's keys
 #   module_kinds      NAME KIND of each environment kind a module allows
 #   module_kinds_bad  NAME TEXT of each element that is not one
-entry_maps="" entry_unknown="" module_kinds="" module_kinds_bad=""
+# A line that is no record of policy_entry_records is a failed read as well:
+# left out, what it says would go unchecked.
+entry_maps="" entry_twice="" entry_bad="" module_kinds="" module_kinds_bad=""
 load_entry_records() {
-  local records record map name text tag kind t=$'\t'
+  local records record map name node text extra kind entries="" keys="" t=$'\t'
   records="$(policy_entry_records)" || return 1
-  while IFS=$'\t' read -r record map name text tag; do
-    case "$record" in
+  while IFS=$'\t' read -r record map name node text extra; do
+    [[ -z "$extra" ]] || return 1
+    case "$record${text:+ text}" in
       entry)
-        if [[ "$text" == '!!map' ]]; then entry_maps+="$map$t$name"$'\n'; fi
+        if has_line "$map$t$name" "$entries"; then entry_twice+="$map$t$name"$'\n'; fi
+        entries+="$map$t$name"$'\n'
+        if [[ "$node" == '"map !!map"' ]]; then entry_maps+="$map$t$name"$'\n'; fi
         ;;
-      key)
-        if [[ "$tag" != '!!str' ]] || ! entry_takes_key "$map" "$text"; then
-          entry_unknown+="$map$t$name$t$text"$'\n'
+      'key text')
+        if has_line "$map$t$name$t$text" "$keys"; then entry_bad+="$map$t$name${t}repeated key $text"$'\n'; fi
+        keys+="$map$t$name$t$text"$'\n'
+        if [[ "$node" != '"scalar !!str"' ]] || ! entry_takes_key "$map" "$text"; then
+          entry_bad+="$map$t$name${t}unknown key $text"$'\n'
         fi
         ;;
-      kind)
+      'kind text')
         kind="${text#\"}"
         kind="${kind%\"}"
-        if [[ "$tag" == '!!str' ]] && is_allowed_environment_kind "$kind"; then
+        if [[ "$node" == '"scalar !!str"' ]] && is_allowed_environment_kind "$kind"; then
           module_kinds+="$name$t$kind"$'\n'
         else
           module_kinds_bad+="$name$t$text"$'\n'
         fi
         ;;
+      *) return 1 ;;
     esac
   done <<< "$records"
 }
 
-# check_entry MAP NAME LABEL — whether the entry NAME of MAP is a map that
-# holds only the keys it takes; LABEL names it in the report. An alias in
-# place of an entry is refused, since the keys behind it are not seen here,
-# and so is a merge key (<<), which is no key an entry takes.
+# check_entry MAP NAME LABEL — whether the entry NAME of MAP is written once,
+# as a map that holds only the keys it takes, each once; LABEL names it in
+# the report. An alias in place of an entry is refused, since the keys behind
+# it are not seen here, and so is a merge key (<<), which is no key an entry
+# takes. Of a key written twice yq gives the readers the last.
 check_entry() {
-  local map="$1" name="$2" label="$3" in_map in_name key found=0
+  local map="$1" name="$2" label="$3" in_map in_name what found=0
   if ! has_line "$map"$'\t'"$name" "$entry_maps"; then
     fail "$label must be a map written in place (no YAML alias): $name"
     return 1
   fi
-  while IFS=$'\t' read -r in_map in_name key; do
+  if has_line "$map"$'\t'"$name" "$entry_twice"; then
+    fail "$label is written more than once: $name"
+    return 1
+  fi
+  while IFS=$'\t' read -r in_map in_name what; do
     [[ "$in_map" == "$map" && "$in_name" == "$name" ]] || continue
-    fail "unknown key in $label $name: $key"
+    fail "$label $name: $what"
     found=1
-  done <<< "$entry_unknown"
+  done <<< "$entry_bad"
   [[ "$found" -eq 0 ]]
 }
 
@@ -379,7 +393,7 @@ validate_capability_registry() {
 # or app id), and names must be unique.
 validate_packages() {
   local status=0
-  local name source pkg bin track_only entry_ok rows
+  local name source pkg bin track_only entry_ok rows problem
   local sources names=""
   sources="$(known_package_sources)"
 
@@ -420,10 +434,10 @@ validate_packages() {
       fail "package catalog must not use YAML anchors, aliases or merge keys (<<): $name"
       status=1
       entry_ok=0
-    elif [[ "$track_only" == unknown-key ]]; then
+    elif problem="$(catalog_entry_problem "$track_only")"; then
       # catalog_packages marks the entry instead of giving its track_only
       # (#837).
-      fail "package has a key other than name, source, pkg, bin and track_only: $name"
+      fail "package $problem: $name"
       status=1
       entry_ok=0
     elif ! catalog_track_only_valid "$track_only"; then

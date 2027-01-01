@@ -844,6 +844,8 @@ add_entries "$fixture/.chezmoidata/modules.yaml" modules '  zz-none: {descriptio
   zz-lines: {environmentKinds: ["personal\nwork"]}
   zz-number: {environmentKinds: [personal, 1]}
   zz-tagged: {environmentKinds: [!x personal]}
+  zz-tag-line: {environmentKinds: [!!str%0Aextra personal]}
+  zz-not-a-list: {environmentKinds: !!seq {a: personal}}
   zz-alias-item: {environmentKinds: [&P personal, *P]}'
 kinds_want="module environmentKinds must be a list of personal, work, client, sandbox or agent, with one at least:"
 expect_fails "rejects a module without a list of known environment kinds" \
@@ -853,18 +855,21 @@ $kinds_want zz-null
 $kinds_want zz-empty
 $kinds_want zz-map
 $kinds_want zz-alias
+$kinds_want zz-not-a-list
 unknown environment kind in module zz-typo: \"persnal\"
 unknown environment kind in module zz-space: \"personal \"
 unknown environment kind in module zz-lines: \"personal\\nwork\"
 unknown environment kind in module zz-number: \"1\"
 unknown environment kind in module zz-tagged: \"personal\"
+unknown environment kind in module zz-tag-line: \"personal\"
 unknown environment kind in module zz-alias-item: \"*P\"
 module validation failed" personal
 
 # A key no reader takes is refused in every entry (#837): requires: written
 # require: left a module without its condition. A key that is not a plain
 # string, an alias in place of a key or of the entry, and a merge key hide a
-# key from this check or from the readers, so they are refused as well.
+# key from this check or from the readers, so they are refused as well. So is
+# a key or an entry written twice: yq gives the readers the last one.
 make_fixture
 prepend_text "$fixture/.chezmoidata/modules.yaml" 'x-entry: &ENTRY {environmentKinds: [personal]}
 x-key: &KEY paths'
@@ -875,28 +880,50 @@ add_entries "$fixture/.chezmoidata/modules.yaml" modules '  zz-typo: {environmen
   zz-tagged: {environmentKinds: [personal], !x description: x}
   zz-alias-key: {environmentKinds: [personal], *KEY : []}
   zz-merge: {environmentKinds: [personal], <<: *ENTRY}
-  zz-alias: *ENTRY'
+  zz-tag-line: {environmentKinds: [personal], !!str%0Aextra description: x}
+  zz-twice: {environmentKinds: [work], "environmentKinds": [personal]}
+  zz-not-a-map: !!map [environmentKinds]
+  zz-alias: *ENTRY
+  zz-entry: {environmentKinds: [work]}
+  zz-entry: {environmentKinds: [personal]}'
 yq -i '.capabilities.enableDirenv.valus = ["x"]' "$fixture/.chezmoidata/capabilities.schema.yaml"
 yq -i '.profiles.work.module = ["base"]' "$fixture/.chezmoidata/profiles.yaml"
-keys_want='unknown key in module zz-typo: "require"
-unknown key in module zz-glob: "path?"
-unknown key in module zz-lines: "a\nb"
-unknown key in module zz-number: "3"
-unknown key in module zz-tagged: "description"
-unknown key in module zz-alias-key: "*KEY"
-unknown key in module zz-merge: "<<"
+keys_want='module zz-typo: unknown key "require"
+module zz-glob: unknown key "path?"
+module zz-lines: unknown key "a\nb"
+module zz-number: unknown key "3"
+module zz-tagged: unknown key "description"
+module zz-tag-line: unknown key "description"
+module zz-alias-key: unknown key "*KEY"
+module zz-merge: unknown key "<<"
+module zz-twice: repeated key "environmentKinds"
+module is written more than once: zz-entry
+module is written more than once: zz-entry
+module must be a map written in place (no YAML alias): zz-not-a-map
+module environmentKinds must be a list of personal, work, client, sandbox or agent, with one at least: zz-not-a-map
+cannot enumerate module requires: zz-not-a-map
+cannot read the paths of module zz-not-a-map
 module must be a map written in place (no YAML alias): zz-alias
 module environmentKinds must be a list of personal, work, client, sandbox or agent, with one at least: zz-alias
 module validation failed
-unknown key in capability enableDirenv: "valus"
+capability enableDirenv: unknown key "valus"
 capability registry validation failed'
 expect_fails "rejects unknown keys of modules and capabilities, and leaves another profile's alone" "$keys_want" personal
 expect_fails "rejects an unknown key of a profile" "$keys_want
-unknown key in profile work: \"module\"
+profile work: unknown key \"module\"
 policy validation failed for profile: work" --all
 
-expect_read_failure "entries" 'environmentKinds' \
-  "cannot read the entries of the modules, capabilities and profiles"
+entries_unread="cannot read the entries of the modules, capabilities and profiles"
+expect_read_failure "entries" 'environmentKinds' "$entries_unread"
+# So is a read that answers with a line that is no record: what the line says
+# would otherwise go unchecked.
+for odd_line in extra 'extra\tmodules\tbase\t"map !!map"' 'key\tmodules\tbase\t"scalar !!str"' \
+  'entry\tmodules\tbase\t"map !!map"\t"x"' 'kind\tmodules\tbase\t"scalar !!str"\t"work"\tx'; do
+  make_fixture
+  printf "yq() {\n  command yq \"\$@\" || return 1\n  case \"\$*\" in *environmentKinds*) printf '%s\\\\n' ;; esac\n}\n" "$odd_line" \
+    >> "$fixture/scripts/lib-policy.sh"
+  expect_fails "rejects a read of the entries with the line $odd_line" "$entries_unread" personal
+done
 
 fi # end of part 1
 
@@ -1141,8 +1168,10 @@ for bad in '""' 'null'; do
 done
 
 # track_only written another way would read as absent, and the package as one
-# to install (#837); the entry is named, its key is not. An entry that is not
-# a map fails the read of the catalog.
+# to install (#837); the entry is named, its key is not. Of a key written
+# twice yq gives the last, and a | or a newline in a value ends the field or
+# the row early, so that the entry would read as one without the odd key. An
+# entry that is not a map fails the read of the catalog.
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" \
   "  - { name: chezmoi, source: brew_formula }" \
@@ -1150,6 +1179,20 @@ replace_once "$fixture/.chezmoidata/packages.yaml" \
 expect_fails "rejects an unknown key of a package" \
   "package has a key other than name, source, pkg, bin and track_only: chezmoi
 package validation failed" personal
+for bad_entry in \
+  'track_only: true, track_only: false|has the same key twice' \
+  'bin: "zz|false"|has a | or a control character in a value' \
+  'bin: "zz\n"|has a | or a control character in a value' \
+  'track_only: "true\nx"|has a | or a control character in a value' \
+  'bin: "zz|false\n", trackonly: true|has a key other than name, source, pkg, bin and track_only'; do
+  bad_why="has ${bad_entry#*|has }"
+  bad_keys="${bad_entry%"|$bad_why"}"
+  make_fixture
+  printf '%s\n' "  - { name: zz-odd, source: brew_formula, $bad_keys }" >> "$fixture/.chezmoidata/packages.yaml"
+  expect_fails "rejects a package with $bad_keys" \
+    "package $bad_why: zz-odd
+package validation failed" personal
+done
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" "  - { name: chezmoi, source: brew_formula }" "  - chezmoi"
 expect_fails "rejects a package that is not a map" \
@@ -1664,7 +1707,7 @@ make_fixture
 insert_once "$fixture/.chezmoidata/profiles.yaml" "      codexWorkerEffort: off" "    extraSection:"
 insert_once "$fixture/.chezmoidata/profiles.yaml" "    extraSection:" "      sneakyKey: true"
 expect_fails "rejects a section after capabilities, and reads no capability in it" \
-  'unknown key in profile work: "extraSection"
+  'profile work: unknown key "extraSection"
 policy validation failed for profile: work' work
 
 make_fixture

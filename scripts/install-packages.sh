@@ -116,7 +116,7 @@ main() {
   local rows
   rows="$(catalog_packages)" || { fail "could not read catalog packages"; return 1; }
 
-  local name source pkg bin track_only canonical bincmd cap
+  local name source pkg bin track_only canonical bincmd cap problem
   local planned=0 installed_now=0 skipped=0 failed=0 presence_status
   local INSTALL_CMD=()
   # The catalog rows come in on fd 3, not stdin: the inventory probes and the
@@ -139,9 +139,9 @@ main() {
       warn "skip $name: the catalog uses YAML anchors, aliases or merge keys (<<); refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
-    if [[ "$track_only" == unknown-key ]]; then
-      # A mistyped track_only would read as absent (#837).
-      warn "skip $name: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)"
+    if problem="$(catalog_entry_problem "$track_only")"; then
+      # A mistyped track_only, say, would read as absent (#837).
+      warn "skip $name: the catalog entry $problem; refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
     if ! catalog_track_only_valid "$track_only"; then
