@@ -3082,7 +3082,7 @@ report_catalog_drift() {
   local drift_count=0 gap_absent=0 gap_undeclared=0 compared=0 unjudged=0
   local name source pkg bin track_only canonical bincmd
   while IFS='|' read -r name source pkg bin track_only; do
-    [[ -z "$name$source" ]] && continue
+    [[ -z "$name$source$pkg$bin$track_only" ]] && continue
     canonical="${pkg:-$name}"
     bincmd="${bin:-$name}"
 
@@ -3098,7 +3098,7 @@ report_catalog_drift() {
     # Whether such an entry is track-only cannot be told (#837): judged, a
     # track-only one would read as "not installed".
     if ! catalog_track_only_valid "$track_only"; then
-      warn "catalog entry $name cannot be used as written; not judged (run validate-policy)"
+      warn "catalog entry ${name:-(no name)} cannot be used as written; not judged (run validate-policy)"
       unjudged=1
       continue
     fi

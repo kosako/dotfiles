@@ -84,24 +84,34 @@ entry_takes_key() {
 # left out, what it says would go unchecked.
 entry_maps="" entry_twice="" entry_bad="" module_kinds="" module_kinds_bad=""
 load_entry_records() {
-  local records record map name node text extra kind entries="" keys="" t=$'\t'
+  local records line record map name node text fields kind entries="" keys="" t=$'\t'
   records="$(policy_entry_records)" || return 1
-  while IFS=$'\t' read -r record map name node text extra; do
-    [[ -z "$extra" ]] || return 1
-    case "$record${text:+ text}" in
+  while IFS= read -r line; do
+    case "$line" in
+      "entry${t}modules$t"* | "entry${t}capabilities$t"* | "entry${t}profiles$t"*) fields=4 ;;
+      "key${t}modules$t"* | "key${t}capabilities$t"* | "key${t}profiles$t"*) fields=5 ;;
+      "kind${t}modules$t"*) fields=5 ;;
+      *) return 1 ;;
+    esac
+    policy_record_fields "$line" "$fields" || return 1
+    # read takes a run of tabs as one, so an empty field leaves the last one
+    # empty.
+    IFS=$'\t' read -r record map name node text <<< "$line"
+    [[ -n "$node" && ("$fields" -eq 4 || -n "$text") ]] || return 1
+    case "$record" in
       entry)
         if has_line "$map$t$name" "$entries"; then entry_twice+="$map$t$name"$'\n'; fi
         entries+="$map$t$name"$'\n'
         if [[ "$node" == '"map !!map"' ]]; then entry_maps+="$map$t$name"$'\n'; fi
         ;;
-      'key text')
+      key)
         if has_line "$map$t$name$t$text" "$keys"; then entry_bad+="$map$t$name${t}repeated key $text"$'\n'; fi
         keys+="$map$t$name$t$text"$'\n'
         if [[ "$node" != '"scalar !!str"' ]] || ! entry_takes_key "$map" "$text"; then
           entry_bad+="$map$t$name${t}unknown key $text"$'\n'
         fi
         ;;
-      'kind text')
+      kind)
         kind="${text#\"}"
         kind="${kind%\"}"
         if [[ "$node" == '"scalar !!str"' ]] && is_allowed_environment_kind "$kind"; then
@@ -110,7 +120,6 @@ load_entry_records() {
           module_kinds_bad+="$name$t$text"$'\n'
         fi
         ;;
-      *) return 1 ;;
     esac
   done <<< "$records"
 }

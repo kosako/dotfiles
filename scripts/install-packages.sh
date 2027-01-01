@@ -124,7 +124,7 @@ main() {
   # swallow the remaining rows, which then go unprocessed while the run
   # still closes as "failed 0" (#329). They get this script's own stdin.
   while IFS='|' read -r -u 3 name source pkg bin track_only; do
-    [[ -z "$name$source" ]] && continue
+    [[ -z "$name$source$pkg$bin$track_only" ]] && continue
     canonical="${pkg:-$name}"
     bincmd="${bin:-$name}"
 
@@ -141,7 +141,7 @@ main() {
     fi
     if problem="$(catalog_entry_problem "$track_only")"; then
       # A mistyped track_only, say, would read as absent (#837).
-      warn "skip $name: the catalog entry $problem; refusing to install (run validate-policy)"
+      warn "skip ${name:-(no name)}: the catalog entry $problem; refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
     if ! catalog_track_only_valid "$track_only"; then
