@@ -459,6 +459,16 @@ if ! grep -Fxq '[info] - track-only, not present: fixture-tapped (brew_formula)'
   exit 1
 fi
 ok "a formula of a tap is declared track_only under its full name"
+# The repo's own catalog writes its formulae of a tap so, terraform among them.
+tap_rows="$(bash -c 'source "$1"; catalog_packages' _ "$SCRIPT_DIR/lib-policy.sh" \
+  | awk -F'|' '$2 == "brew_formula" && $3 ~ /\//')"
+if ! grep -Fxq 'terraform|brew_formula|hashicorp/tap/terraform||true' <<< "$tap_rows" \
+  || grep -Evq '^[^|]+\|brew_formula\|[^|/]+/[^|/]+/[^|/]+\|[^|]*\|true$' <<< "$tap_rows"; then
+  printf '%s\n' "$tap_rows" >&2
+  fail "the catalog must declare terraform, and every formula of a tap, track_only under the full name"
+  exit 1
+fi
+ok "the catalog declares terraform, and every formula of a tap, track_only under the full name"
 
 rm "$fixture/gobin/fixture-go"
 INVENTORY_TEST_STATE=empty expect_ok "installer dry-run with empty inventories" "$installer"
