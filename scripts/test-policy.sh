@@ -920,7 +920,9 @@ expect_read_failure "entries" 'environmentKinds' "$entries_unread"
 for odd_line in extra entry 'extra\tmodules\tbase\t"map !!map"' 'entry\tothers\tbase\t"map !!map"' \
   'entry\tmodules\tzz-odd\t' 'entry\tmodules\t\t"map !!map"' 'entry\tmodules\tzz-odd\t"map !!map"\t"x"' \
   'key\tmodules\tbase\t"scalar !!str"' 'key\tmodules\tbase\t"scalar !!str"\t' \
-  'kind\tmodules\tbase\t"scalar !!str"\t"work"\tx' 'kind\tprofiles\totel-backend\t"scalar !!str"\t"work"'; do
+  'kind\tmodules\tbase\t"scalar !!str"\t"work"\tx' 'kind\tprofiles\totel-backend\t"scalar !!str"\t"work"' \
+  'kind\tmodules\totel-backend\t"scalar !!str"\twork' 'kind\tmodules\totel-backend\t"scalar !!str"\t"work' \
+  'entry\tmodules\tzz-odd\tmap !!map'; do
   make_fixture
   printf "yq() {\n  command yq \"\$@\" || return 1\n  case \"\$*\" in *environmentKinds*) printf '%s\\\\n' ;; esac\n}\n" "$odd_line" \
     >> "$fixture/scripts/lib-policy.sh"
@@ -1195,6 +1197,16 @@ for bad_entry in \
     "package $bad_why: zz-odd
 package validation failed" personal
 done
+# An entry that says nothing is an entry all the same. The row of the first
+# one has only empty fields.
+expect_nameless() {
+  make_fixture
+  printf '%s\n' "  - $1" >> "$fixture/.chezmoidata/packages.yaml"
+  expect_fails "rejects the package $1" "package missing name (source=none)
+package validation failed" personal
+}
+expect_nameless '{track_only: ""}'
+expect_nameless '{}'
 make_fixture
 replace_once "$fixture/.chezmoidata/packages.yaml" "  - { name: chezmoi, source: brew_formula }" "  - chezmoi"
 expect_fails "rejects a package that is not a map" \

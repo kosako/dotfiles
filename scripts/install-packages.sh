@@ -124,7 +124,9 @@ main() {
   # swallow the remaining rows, which then go unprocessed while the run
   # still closes as "failed 0" (#329). They get this script's own stdin.
   while IFS='|' read -r -u 3 name source pkg bin track_only; do
-    [[ -z "$name$source$pkg$bin$track_only" ]] && continue
+    # Of a catalog without entries <<< makes one blank line. An entry always
+    # has its row, |||| at the least, and none is passed over (#837).
+    [[ -n "$rows" ]] || break
     canonical="${pkg:-$name}"
     bincmd="${bin:-$name}"
 
@@ -145,7 +147,7 @@ main() {
       failed=$((failed + 1)); continue
     fi
     if ! catalog_track_only_valid "$track_only"; then
-      warn "skip $name: track_only must be true or false, not '$track_only'; refusing to install (run validate-policy)"
+      warn "skip ${name:-(no name)}: track_only must be true or false, not '$track_only'; refusing to install (run validate-policy)"
       failed=$((failed + 1)); continue
     fi
 

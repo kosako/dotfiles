@@ -95,9 +95,9 @@ load_entry_records() {
     esac
     policy_record_fields "$line" "$fields" || return 1
     # read takes a run of tabs as one, so an empty field leaves the last one
-    # empty.
+    # empty. What is JSON of a string is in quotes.
     IFS=$'\t' read -r record map name node text <<< "$line"
-    [[ -n "$node" && ("$fields" -eq 4 || -n "$text") ]] || return 1
+    [[ "$node" == \"*\" && ("$fields" -eq 4 || "$text" == \"*\") ]] || return 1
     case "$record" in
       entry)
         if has_line "$map$t$name" "$entries"; then entry_twice+="$map$t$name"$'\n'; fi
@@ -418,7 +418,6 @@ validate_packages() {
   fi
 
   while IFS='|' read -r name source pkg bin track_only; do
-    [[ -z "$name$source$pkg$bin$track_only" ]] && continue
     entry_ok=1
     if [[ -z "$name" ]]; then
       fail "package missing name (source=${source:-none})"

@@ -579,6 +579,7 @@ ok "an entry with a mistyped track_only is refused (exit 1) and never planned or
 cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
   - {name: fixture-empty-track, source: brew_formula, track_only: ""}
   - {name: fixture-null-track, source: brew_formula, track_only: null}
+  - {track_only: ""}
 YAML
 for mode in dry-run apply; do
   args=("$installer")
@@ -592,6 +593,7 @@ for mode in dry-run apply; do
   if [[ "$empty_exit" -ne 1 ]] \
     || ! grep -Fxq "[warn] skip fixture-empty-track: track_only must be true or false, not ''; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip fixture-null-track: track_only must be true or false, not 'null'; refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip (no name): track_only must be true or false, not ''; refusing to install (run validate-policy)" <<< "$output" \
     || grep -Fq 'install: fixture-empty-track' <<< "$output" || grep -Fq 'install: fixture-null-track' <<< "$output" \
     || grep -Fq 'fixture-empty-track' "$fixture/installs" || grep -Fq 'fixture-null-track' "$fixture/installs"; then
     printf '%s\n' "$output" >&2
@@ -599,7 +601,7 @@ for mode in dry-run apply; do
     exit 1
   fi
 done
-if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 3 failed' <<< "$output"; then
+if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 4 failed' <<< "$output"; then
   printf '%s\n' "$output" >&2
   fail "the other entries must still install next to the refused empty and null track_only"
   exit 1
@@ -634,7 +636,7 @@ for mode in dry-run apply; do
     exit 1
   fi
 done
-if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 7 failed' <<< "$output"; then
+if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 8 failed' <<< "$output"; then
   printf '%s\n' "$output" >&2
   fail "the other entries must still install next to the refused unknown keys"
   exit 1
@@ -645,18 +647,28 @@ ok "an entry with a key the catalog does not take is refused (exit 1) and never 
 # passed over keep the report from saying "no catalog drift". The first one
 # is no undeclared formula either.
 printf '%s\n' 'packages:' '  - {name: fixture-formula, source: brew_formula, trackonly: true}' \
-  '  - {pkg: fixture-unnamed, trackonly: true}' > "$fixture/repo/.chezmoidata/packages.yaml"
+  '  - {pkg: fixture-unnamed, trackonly: true}' '  - {track_only: ""}' > "$fixture/repo/.chezmoidata/packages.yaml"
 INVENTORY_TEST_STATE=formula-only expect_ok "catalog drift with an unknown key in an entry" bash -c \
   'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
 cp "$fixture/packages-before-837" "$fixture/repo/.chezmoidata/packages.yaml"
 if ! grep -Fxq '[warn] catalog entry fixture-formula cannot be used as written; not judged (run validate-policy)' <<< "$output" \
-  || ! grep -Fxq '[warn] catalog entry (no name) cannot be used as written; not judged (run validate-policy)' <<< "$output" \
+  || [[ "$(grep -Fxc '[warn] catalog entry (no name) cannot be used as written; not judged (run validate-policy)' <<< "$output")" -ne 2 ]] \
   || grep -Eq 'installed: |undeclared: |no catalog drift' <<< "$output"; then
   printf '%s\n' "$output" >&2
   fail "catalog drift must warn and judge nothing of an entry with an unknown key"
   exit 1
 fi
 ok "catalog drift warns and judges nothing of an entry with an unknown key (exit 0)"
+# A catalog without entries is none to refuse.
+printf 'packages: []\n' > "$fixture/repo/.chezmoidata/packages.yaml"
+expect_ok "installer with a catalog without entries" "$installer"
+cp "$fixture/packages-before-837" "$fixture/repo/.chezmoidata/packages.yaml"
+if ! grep -Fxq '[ok] dry-run: 0 would be installed, 0 skipped, 0 failed (pass --apply to perform)' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "a catalog without entries must install, skip and refuse nothing"
+  exit 1
+fi
+ok "a catalog without entries installs and refuses nothing (exit 0)"
 
 # #724 review: yq resolves a merge key (<<) differently by version and flag
 # (whether the entry's own keys or the merged ones win), so a catalog that

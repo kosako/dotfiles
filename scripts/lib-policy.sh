@@ -3082,7 +3082,6 @@ report_catalog_drift() {
   local drift_count=0 gap_absent=0 gap_undeclared=0 compared=0 unjudged=0
   local name source pkg bin track_only canonical bincmd
   while IFS='|' read -r name source pkg bin track_only; do
-    [[ -z "$name$source$pkg$bin$track_only" ]] && continue
     canonical="${pkg:-$name}"
     bincmd="${bin:-$name}"
 
