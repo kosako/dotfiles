@@ -2772,7 +2772,9 @@ fi
 if [[ "$(capability_value "$profile" enableAiTools)" == "true" ]]; then
   warn "enableAiTools=true but no implementation exists yet (nothing is managed; roadmap placeholder)"
 else
-  ok "AI tool install/sync not managed (enableAiTools=false)"
+  # Not an [ok] that the AI tools are not managed: they are, by other means
+  # (#837).
+  item "enableAiTools=false (a roadmap placeholder with no effect; the software catalog decides what is installed, the *-settings modules what is configured)"
 fi
 
 section "Claude launch baseline (report-only)"

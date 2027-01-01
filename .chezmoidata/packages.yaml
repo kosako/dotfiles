@@ -79,6 +79,12 @@ packages:
   # rules forbid the display and prompt for the rest (#639,
   # docs/ai-policy.md). Other ways to read a file stay open (steering).
   - { name: awscli, source: brew_formula, bin: aws }
+  # terraform (#837): from the vendor's tap, since homebrew-core no longer has
+  # it (the BUSL license). A formula of a tap is written track_only, with the
+  # full name `brew leaves` prints as its pkg, so that it is not reported as
+  # undeclared; the check for what is installed knows bare names only. On a
+  # new machine install it by hand (brew install hashicorp/tap/terraform).
+  - { name: terraform, source: brew_formula, pkg: "hashicorp/tap/terraform", track_only: true }
   - { name: 1password-cli, source: brew_cask, bin: op }
   - { name: iterm2, source: brew_cask }
   - { name: swiftbar, source: brew_cask }

@@ -353,6 +353,15 @@ else
   fail "test failed: doctor personal started $doctor_yq_calls yq processes (want at most 45): its lookups did not read the policy memo (#695)"
   status=1
 fi
+# enableAiTools drives nothing (#837): its false is told as a placeholder that
+# names what manages the AI tools, not as an [ok] that nothing does.
+if grep -Fxq "[info] - enableAiTools=false (a roadmap placeholder with no effect; the software catalog decides what is installed, the *-settings modules what is configured)" <<< "$output" \
+  && ! grep -Fq 'AI tool install/sync not managed' <<< "$output"; then
+  ok "test passed: enableAiTools=false is reported as a placeholder, not as AI tools left unmanaged"
+else
+  fail "test failed: enableAiTools=false must be reported as a placeholder that says what manages the AI tools"
+  status=1
+fi
 if grep -Fq '[info] == Codex managed requirements (report-only) ==' <<< "$output" \
   && grep -Eq '^\[(ok|warn)\] Codex managed requirements(:| not installed:| differ from the repo:| not checked as installed:| can be weakened:| not checked:)' <<< "$output"; then
   ok "test passed: active codex-requirements reports a checked state"

@@ -73,6 +73,9 @@ fi
 case "${INVENTORY_TEST_STATE:-present}:$manager:$*" in
   partial:brew:list\ --formula*) exit 1 ;;
   partial:brew:leaves) printf 'fixture-formula\nfixture-stray\n'; exit 0 ;;
+  # brew gives a formula of a tap its full name here, its bare one in list.
+  tapped:brew:list\ --formula*) printf 'fixture-formula\nfixture-tapped\n'; exit 0 ;;
+  tapped:brew:leaves) printf 'example/tap/fixture-tapped\nfixture-formula\n'; exit 0 ;;
 esac
 case "$manager:$*" in
   npm:root*) printf '%b\n' "${INVENTORY_TEST_NPM_ROOT-$INVENTORY_TEST_ROOT/npm-root}"; exit 0 ;;
@@ -431,6 +434,41 @@ if ! grep -Fxq '[ok] no catalog drift' <<< "$output" || [[ -e "$fixture/mktemp-c
   exit 1
 fi
 ok "catalog drift writes no temp file (inventories held in variables)"
+
+# #837: a formula of a tap is declared track_only under the full name that
+# brew leaves prints. It is then neither undeclared nor "not installed";
+# without the entry the same inventory reads as undeclared.
+INVENTORY_TEST_STATE=tapped expect_ok "catalog drift with an undeclared formula of a tap" bash -c \
+  'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+if ! grep -Fxq '[warn] undeclared: example/tap/fixture-tapped (brew_formula leaf not in catalog)' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "fixture: a formula of a tap outside the catalog must read as undeclared"
+  exit 1
+fi
+cp "$fixture/repo/.chezmoidata/packages.yaml" "$fixture/packages-837"
+cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
+  - {name: fixture-tapped, source: brew_formula, pkg: "example/tap/fixture-tapped", track_only: true}
+YAML
+INVENTORY_TEST_STATE=tapped expect_ok "catalog drift with a declared formula of a tap" bash -c \
+  'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
+cp "$fixture/packages-837" "$fixture/repo/.chezmoidata/packages.yaml"
+if ! grep -Fxq '[info] - track-only, not present: fixture-tapped (brew_formula)' <<< "$output" \
+  || ! grep -Fxq '[ok] no catalog drift' <<< "$output"; then
+  printf '%s\n' "$output" >&2
+  fail "a formula of a tap declared track_only under its full name must be no drift"
+  exit 1
+fi
+ok "a formula of a tap is declared track_only under its full name"
+# The repo's own catalog writes its formulae of a tap so, terraform among them.
+tap_rows="$(bash -c 'source "$1"; catalog_packages' _ "$SCRIPT_DIR/lib-policy.sh" \
+  | awk -F'|' '$2 == "brew_formula" && $3 ~ /\//')"
+if ! grep -Fxq 'terraform|brew_formula|hashicorp/tap/terraform||true' <<< "$tap_rows" \
+  || grep -Evq '^[^|]+\|brew_formula\|[^|/]+/[^|/]+/[^|/]+\|[^|]*\|true$' <<< "$tap_rows"; then
+  printf '%s\n' "$tap_rows" >&2
+  fail "the catalog must declare terraform, and every formula of a tap, track_only under the full name"
+  exit 1
+fi
+ok "the catalog declares terraform, and every formula of a tap, track_only under the full name"
 
 rm "$fixture/gobin/fixture-go"
 INVENTORY_TEST_STATE=empty expect_ok "installer dry-run with empty inventories" "$installer"
