@@ -618,6 +618,7 @@ cat >> "$fixture/repo/.chezmoidata/packages.yaml" <<'YAML'
   - {name: fixture-split-row, source: brew_formula, bin: "fixture-split-row|false\n", trackonly: true}
   - {name: fixture-split-value, source: brew_formula, bin: "fixture-split-value|false\n"}
   - {pkg: fixture-unnamed, trackonly: true}
+  - {name: fixture-unlisted, source: brew_formula, pkg: [fixture-unlisted]}
 YAML
 for mode in dry-run apply; do
   args=("$installer")
@@ -629,6 +630,7 @@ for mode in dry-run apply; do
     || ! grep -Fxq "[warn] skip fixture-unknown-key: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip fixture-split-row: the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip fixture-split-value: the catalog entry has a | or a control character in a value; refusing to install (run validate-policy)" <<< "$output" \
+    || ! grep -Fxq "[warn] skip fixture-unlisted: the catalog entry has a value that is a list, a map or tagged !!null; refusing to install (run validate-policy)" <<< "$output" \
     || ! grep -Fxq "[warn] skip (no name): the catalog entry has a key other than name, source, pkg, bin and track_only; refusing to install (run validate-policy)" <<< "$output" \
     || grep -Eq 'install: fixture-(un|split)' <<< "$output" || grep -Eq 'fixture-(un|split)' "$fixture/installs"; then
     printf '%s\n' "$output" >&2
@@ -636,7 +638,7 @@ for mode in dry-run apply; do
     exit 1
   fi
 done
-if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 8 failed' <<< "$output"; then
+if ! grep -Fxq '[ok] done: 5 installed, 2 skipped, 9 failed' <<< "$output"; then
   printf '%s\n' "$output" >&2
   fail "the other entries must still install next to the refused unknown keys"
   exit 1
@@ -647,11 +649,13 @@ ok "an entry with a key the catalog does not take is refused (exit 1) and never 
 # passed over keep the report from saying "no catalog drift". The first one
 # is no undeclared formula either.
 printf '%s\n' 'packages:' '  - {name: fixture-formula, source: brew_formula, trackonly: true}' \
-  '  - {pkg: fixture-unnamed, trackonly: true}' '  - {track_only: ""}' > "$fixture/repo/.chezmoidata/packages.yaml"
+  '  - {pkg: fixture-unnamed, trackonly: true}' '  - {track_only: ""}' \
+  '  - {name: fixture-unlisted, source: brew_formula, pkg: [fixture-unlisted]}' > "$fixture/repo/.chezmoidata/packages.yaml"
 INVENTORY_TEST_STATE=formula-only expect_ok "catalog drift with an unknown key in an entry" bash -c \
   'set -euo pipefail; source "$1"; report_catalog_drift' _ "$fixture/repo/scripts/lib-policy.sh"
 cp "$fixture/packages-before-837" "$fixture/repo/.chezmoidata/packages.yaml"
 if ! grep -Fxq '[warn] catalog entry fixture-formula cannot be used as written; not judged (run validate-policy)' <<< "$output" \
+  || ! grep -Fxq '[warn] catalog entry fixture-unlisted cannot be used as written; not judged (run validate-policy)' <<< "$output" \
   || [[ "$(grep -Fxc '[warn] catalog entry (no name) cannot be used as written; not judged (run validate-policy)' <<< "$output")" -ne 2 ]] \
   || grep -Eq 'installed: |undeclared: |no catalog drift' <<< "$output"; then
   printf '%s\n' "$output" >&2

@@ -2740,9 +2740,12 @@ known_package_sources() {
 # (#837; catalog_entry_problem says what each means), and validate-policy and
 # the installer refuse it: with any other key, a mistyped track_only would
 # read as absent and the entry as one to install; of a key written twice yq
-# gives the last; and a value holding a | or a control character would end
-# the field or the row early, so each of those is printed as ?. An entry that
-# is not a map fails the read.
+# gives the last; a list or a map (told by its kind, as its tag can be written
+# !!str) would become text, and [a] the name of a package; of a value tagged
+# !!null yq drops what it holds, a list too, and only its style, empty for a
+# null without the tag, tells; and a value holding a | or a control character
+# would end the field or the row early, so each of those is printed as ?. An
+# entry that is not a map fails the read.
 #
 # The field is picked by index, not with if / else (a yq older than 4.54.1
 # must read it too) nor with a literal after select (yq emits the literal
@@ -2760,9 +2763,10 @@ catalog_packages() {
     | [((.name // ""), (.source // ""), (.pkg // ""), (.bin // ""), $t) | tostring] as $v
     | ((keys - ["name", "source", "pkg", "bin", "track_only"]) | map("unknown-key")) as $u
     | (keys | group_by(.) | map(select(length > 1)) | map("repeated-key")) as $r
+    | ([.[] | select(kind != "scalar" or (tag == "!!null" and style != ""))] | map("not-scalar")) as $n
     | ($v | map(select(test("[|\\p{Cc}]"))) | map("split-value")) as $s
     | ($v | map(sub("[|\\p{Cc}]"; "?"))) as $v
-    | [$v[0], $v[1], $v[2], $v[3], ([($u + $r + $s + [$v[4]] | .[0]), "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
+    | [$v[0], $v[1], $v[2], $v[3], ([($u + $r + $n + $s + [$v[4]] | .[0]), "merge-key"] | .[strenv(REFS_ANYWHERE) | tonumber])] | join("|")' "$PACKAGES_FILE"
 }
 
 # catalog_entry_problem FIELD — what is wrong with one entry whose track_only
@@ -2772,6 +2776,7 @@ catalog_entry_problem() {
   case "$1" in
     unknown-key) printf '%s\n' "has a key other than name, source, pkg, bin and track_only" ;;
     repeated-key) printf '%s\n' "has the same key twice" ;;
+    not-scalar) printf '%s\n' "has a value that is a list, a map or tagged !!null" ;;
     split-value) printf '%s\n' "has a | or a control character in a value" ;;
     *) return 1 ;;
   esac
