@@ -134,18 +134,36 @@ mkdir -p "$ctl_dir"
 # Case scripts read HP_BLOCK (the block), HP_DIR2 and HP_LOG from the
 # environment; the shell starts in the case's first directory (run_case), so
 # the first-prompt hook, not a cd, names it first.
+# The prelude wraps the background run: it starts HP_START_DELAY seconds late
+# when that is set, and leaves one line in HP_DONE when it is over (#847).
 cat > "$fixture/cases/prelude.zsh" <<'ZSH'
 source "$HP_BLOCK"
+if (( $+functions[_herdr_pane_name_set] )); then
+  functions[hp_real_set]=$functions[_herdr_pane_name_set]
+  _herdr_pane_name_set() {
+    [[ -z ${HP_START_DELAY-} ]] || sleep "$HP_START_DELAY"
+    hp_real_set "$@"
+    print -r -- done >> "$HP_DONE"
+  }
+fi
 hp_registered() {
   # add-zsh-hook -d unsets an array it empties, so an absent index reads 0.
   print -r -- "chpwd=${${chpwd_functions[(Ie)_herdr_pane_name]}:-0} precmd=${${precmd_functions[(Ie)_herdr_pane_name_first]}:-0}"
 }
-# hp_wait: let this shell's background run finish before the next step
-# (bounded; the driver settles and judges by the result).
+# hp_wait: let this shell's background runs finish before the next step: one
+# run for each request it made (bounded; the driver settles and judges by the
+# result). No lock does not say that: a run that has not started has none.
+# The 0.2 s are for a run that must not come.
 hp_wait() {
-  local i=0
+  local i=0 line
+  local -a over
   sleep 0.2
-  while [[ -e ${_herdr_pane_name_state-}.lock ]] && (( i++ < 100 )); do sleep 0.05; done
+  while (( i++ < 200 )); do
+    over=()
+    [[ ! -e $HP_DONE ]] || while read -r line; do over+=("$line"); done < "$HP_DONE"
+    (( $#over < ${_herdr_pane_name_seq:-0} )) || return 0
+    sleep 0.05
+  done
 }
 ZSH
 cat > "$fixture/cases/first_then_cd.zsh" <<'ZSH'
@@ -247,15 +265,25 @@ own_label() {
 renames() {
   grep -c '^pane rename ' "$fixture/state/calls" 2>/dev/null || true
 }
-# settle — wait (up to 10 s) until the disowned background runs are over: no
-# lock, and the call log unchanged for half a second.
+# runs_over — whether as many background runs are over (HP_DONE) as the newest
+# request's number says were started.
+runs_over() {
+  local req started=0 over=0
+  for req in "$fixture"/tmp/dotfiles-herdr-pane-name/*.req; do
+    [[ ! -e "$req" ]] || started="$(cut -f1 "$req")"
+  done
+  [[ ! -e "$fixture/tmp/done" ]] || over="$(grep -c . "$fixture/tmp/done" || true)"
+  [[ "$over" -ge "$started" ]]
+}
+# settle — wait (up to 10 s) until the disowned background runs are over: one
+# for each request, no lock, and the call log unchanged for half a second.
 settle() {
   local i=0 before after
   while (( i < 100 )); do
     before="$(cat "$fixture/state/calls" 2>/dev/null || true)"
     sleep 0.5
     after="$(cat "$fixture/state/calls" 2>/dev/null || true)"
-    if [[ "$before" == "$after" ]] && ! ls "$fixture"/tmp/dotfiles-herdr-pane-name/*.lock >/dev/null 2>&1; then
+    if [[ "$before" == "$after" ]] && runs_over && ! ls "$fixture"/tmp/dotfiles-herdr-pane-name/*.lock >/dev/null 2>&1; then
       return 0
     fi
     i=$((i + 5))
@@ -273,7 +301,7 @@ run_case() {
     cd "$start_dir"
     env -i HOME="$fixture/home" PATH="$path" TMPDIR="$fixture/tmp" \
       HERDR_PANE_ID=w1:p1 HERDR_WORKSPACE_ID=w1 HERDR_FAKE="$fixture/state" \
-      HP_BLOCK="$fixture/block.zsh" HP_BLOCK_PRELUDE="$fixture/cases/prelude.zsh" HP_LOG="$fixture/log" \
+      HP_BLOCK="$fixture/block.zsh" HP_BLOCK_PRELUDE="$fixture/cases/prelude.zsh" HP_LOG="$fixture/log" HP_DONE="$fixture/tmp/done" \
       "$@" "$zsh_bin" -f -i "$fixture/cases/$case_name.zsh" > "$fixture/out" 2>&1 < /dev/null
   ) || true
   settle
@@ -281,21 +309,24 @@ run_case() {
 mkdir -p "$fixture/state"
 
 # 1) first prompt, cd, home: proj -> other -> ~; the first-prompt hook is
-#    registered before and gone after; no output from the hook.
-reset_panes ""
-run_case first_then_cd "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other"
-first_log="$(cat "$fixture/log" 2>/dev/null || true)"
-if [[ "$(own_label)" == "~" && "$(renames)" == 3 ]] \
-  && grep -Fq 'pane rename w1:p1 proj' "$fixture/state/calls" \
-  && grep -Fq 'pane rename w1:p1 other' "$fixture/state/calls" \
-  && [[ "$first_log" == $'before-first chpwd=1 precmd=1\nafter-first chpwd=1 precmd=0' ]] \
-  && [[ ! -s "$fixture/out" ]]; then
-  ok "test passed: the first prompt names the pane after the directory, each cd renames it (~ for home), the first-prompt hook removes itself, nothing is printed"
-else
-  printf 'label=%s\nlog:\n%s\ncalls:\n%s\nout:\n%s\n' "$(own_label)" "$first_log" "$(cat "$fixture/state/calls" 2>/dev/null)" "$(cat "$fixture/out")" >&2
-  fail "test failed: first prompt / cd / home naming"
-  status=1
-fi
+#    registered before and gone after; no output from the hook. Once more with
+#    each background run starting late, as on a busy Mac (#847).
+for delay in "" 0.6; do
+  reset_panes ""
+  run_case first_then_cd "$fixture/work/proj" "$fixture/bin" HP_DIR2="$fixture/work/other" HP_START_DELAY="$delay"
+  first_log="$(cat "$fixture/log" 2>/dev/null || true)"
+  if [[ "$(own_label)" == "~" && "$(renames)" == 3 ]] \
+    && grep -Fq 'pane rename w1:p1 proj' "$fixture/state/calls" \
+    && grep -Fq 'pane rename w1:p1 other' "$fixture/state/calls" \
+    && [[ "$first_log" == $'before-first chpwd=1 precmd=1\nafter-first chpwd=1 precmd=0' ]] \
+    && [[ ! -s "$fixture/out" ]]; then
+    ok "test passed: the first prompt names the pane after the directory, each cd renames it (~ for home), the first-prompt hook removes itself, nothing is printed${delay:+ (runs starting ${delay}s late)}"
+  else
+    printf 'label=%s\nlog:\n%s\ncalls:\n%s\nout:\n%s\n' "$(own_label)" "$first_log" "$(cat "$fixture/state/calls" 2>/dev/null)" "$(cat "$fixture/out")" >&2
+    fail "test failed: first prompt / cd / home naming${delay:+ (runs starting ${delay}s late)}"
+    status=1
+  fi
+done
 
 # 2) duplicates in the workspace: proj and proj-2 taken -> proj-3; a pane of
 #    another workspace is not in the list, so it does not count.
@@ -356,7 +387,7 @@ reset_panes ""
   cd "$fixture/work/proj"
   env -i HOME="$fixture/home" PATH="$fixture/bin" TMPDIR="$fixture/tmp" \
     HERDR_PANE_ID=w1:p1 HERDR_WORKSPACE_ID=w1 HERDR_FAKE="$fixture/state" \
-    HP_BLOCK="$fixture/block.zsh" HP_BLOCK_PRELUDE="$fixture/cases/prelude.zsh" HP_LOG="$fixture/log" \
+    HP_BLOCK="$fixture/block.zsh" HP_BLOCK_PRELUDE="$fixture/cases/prelude.zsh" HP_LOG="$fixture/log" HP_DONE="$fixture/tmp/done" \
     HP_DIR2="$fixture/work/other" "$zsh_bin" -f "$fixture/cases/first_then_cd.zsh" > "$fixture/out" 2>&1 < /dev/null
 ) || true
 settle
@@ -472,12 +503,13 @@ fi
 # 8) a real interactive zsh on a pseudo-terminal, with the block as its rc,
 #    and the first list call held by the gate: the driver releases herdr only
 #    after the first prompt (a fixed marker) has come, so a hook that waited
-#    for herdr would show no prompt; no job notice ("[1] <pid>") is printed,
+#    for herdr would show no prompt (the prelude only tells when the run is
+#    over); no job notice ("[1] <pid>") is printed,
 #    and the pane gets its name once released.
 reset_panes ""
 : > "$fixture/state/gate"
 mkdir -p "$fixture/zdot"
-printf 'source "$HP_BLOCK"\nPS1="HP-PROMPT> "\n' > "$fixture/zdot/.zshrc"
+printf 'source "$HP_BLOCK_PRELUDE"\nPS1="HP-PROMPT> "\n' > "$fixture/zdot/.zshrc"
 cat > "$fixture/pty.py" <<'PY'
 import os, pty, select, sys, time
 out_path, zsh, start_dir, release = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -513,6 +545,7 @@ with open(out_path, "w") as f:
 PY
 env -i HOME="$fixture/home" PATH="$fixture/bin" TMPDIR="$fixture/tmp" ZDOTDIR="$fixture/zdot" TERM=dumb \
   HERDR_PANE_ID=w1:p1 HERDR_WORKSPACE_ID=w1 HERDR_FAKE="$fixture/state" HP_BLOCK="$fixture/block.zsh" \
+  HP_BLOCK_PRELUDE="$fixture/cases/prelude.zsh" HP_DONE="$fixture/tmp/done" \
   "$python_bin" -I "$fixture/pty.py" "$fixture/pty.out" "$zsh_bin" "$fixture/work/proj" "$fixture/state/release" < /dev/null || true
 settle
 if grep -Fxq 'prompt_before_release=yes' "$fixture/pty.out" 2>/dev/null \
