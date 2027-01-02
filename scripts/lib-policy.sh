@@ -3809,13 +3809,19 @@ git_hook_gate_script_armable() {
 }
 
 # ruby_on_path — the ruby that `#!/usr/bin/env ruby` starts with this PATH
-# (#805); fails when there is none. With no executable one on PATH, type -P
-# names a file that only has the name, which env cannot start.
+# (#805); fails when there is none. PATH is walked as env does: type -P also
+# expands a literal ~ in it, and names a file without the execute bit when
+# there is nothing better.
 ruby_on_path() {
-  local path
-  path="$(type -P ruby)" || return 1
-  [[ -f "$path" && -x "$path" ]] || return 1
-  printf '%s\n' "$path"
+  local rest="$PATH:" dir
+  while [[ -n "$rest" ]]; do
+    dir="${rest%%:*}" rest="${rest#*:}"
+    if [[ -f "${dir:-.}/ruby" && -x "${dir:-.}/ruby" ]]; then
+      printf '%s\n' "${dir:-.}/ruby"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # git_hook_shim_managed SHIM STAGE — whether the file SHIM is still the
