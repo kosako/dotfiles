@@ -23,8 +23,7 @@ if ! command -v age >/dev/null 2>&1 || ! command -v age-keygen >/dev/null 2>&1; 
     fail "age/age-keygen not found on CI; the private-backup tests must run there (the workflow installs a pinned age)"
     exit 1
   fi
-  warn "age/age-keygen not found; skipping private-backup round-trip tests"
-  exit 0
+  suite_skip "age/age-keygen not found; skipping private-backup round-trip tests"
 fi
 # The rule above, checked by running this suite again with a PATH that has no
 # age (only the system dirs): CI=true must fail, a local run must skip. Done
