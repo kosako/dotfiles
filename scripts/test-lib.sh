@@ -25,20 +25,25 @@
 # a harness that sources it in a `bash -c` is no suite and is left alone.
 #   on_suite_exit COMMAND  COMMAND is the suite's cleanup, in place of `trap
 #                          COMMAND EXIT`. One that fails under set -e still
-#                          fails the suite, as in a plain trap.
+#                          fails the suite, as in a plain trap; it must not
+#                          call exit.
 #   suite_end [STATUS]     the suite's last line, in place of `exit STATUS`.
-#                          Anywhere else, or after the suite has set an EXIT
-#                          trap of its own, which would take the check away,
-#                          it fails the suite.
+#                          Anywhere else it fails the suite.
 #   suite_skip MESSAGE     the one other way to exit 0: nothing here can run.
+#   trap ...               the builtin, but an EXIT trap of the suite itself
+#                          fails it there: it would take the check away. A
+#                          subshell may have its own.
 # test-shell-syntax.sh checks that every suite sources this file first and
 # ends with suite_end.
 on_suite_exit() {
-  # shellcheck disable=SC2064 # COMMAND is the caller's text, run in the trap
-  trap "suite_exit_rc=\$?; $1; suite_exit_check" EXIT
+  suite_cleanup="$1"
+}
+suite_run_cleanup() { # of its own, so that a return in COMMAND ends only this
+  eval "$suite_cleanup"
 }
 suite_exit_check() {
-  if [[ -z "$suite_reached_end" && "$suite_exit_rc" -eq 0 ]]; then
+  suite_run_cleanup
+  if [[ -z "$suite_reached_end" && "$1" -eq 0 ]]; then
     fail "the suite stopped before its last line; the cases after that did not run"
     exit 1
   fi
@@ -46,9 +51,6 @@ suite_exit_check() {
 suite_end() {
   if [[ "${BASH_LINENO[0]}" -ne "$suite_last_line" ]]; then
     fail "suite_end is called at line ${BASH_LINENO[0]}, before the suite's last line ($suite_last_line)"
-    exit 1
-  elif [[ "$(trap -p EXIT)" != *suite_exit_check* ]]; then
-    fail "the suite has replaced the EXIT trap of on_suite_exit, so one that stops halfway would pass"
     exit 1
   fi
   suite_reached_end=1
@@ -59,10 +61,25 @@ suite_skip() {
   suite_reached_end=1
   exit 0
 }
-suite_reached_end="" suite_exit_rc=0
+suite_reached_end="" suite_cleanup=:
 if [[ "${BASH_SOURCE[1]:-}" == "$0" ]]; then
   suite_last_line="$(awk 'END { print NR }' "$0")"
-  on_suite_exit :
+  trap 'suite_exit_check "$?"' EXIT
+  trap() {
+    local word
+    if [[ "$BASH_SUBSHELL" -eq 0 && "${1-}" != -[lp] ]]; then
+      for word in "$@"; do
+        case "$word" in
+          0 | [Ee][Xx][Ii][Tt] | [Ss][Ii][Gg][Ee][Xx][Ii][Tt])
+            fail "line ${BASH_LINENO[0]} sets the suite's EXIT trap; name the cleanup with on_suite_exit"
+            exit 1
+            ;;
+        esac
+      done
+    fi
+    # shellcheck disable=SC2064 # the caller's words, as they came
+    builtin trap "$@"
+  }
 fi
 
 # set_capability_all ROOT CAP VALUE
