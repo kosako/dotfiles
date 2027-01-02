@@ -25,7 +25,8 @@
 
 remote URL から credential を取り除き、credential helper(macOS keychain、`gh auth` など)に移す。
 
-`'<…>'` は、引用符を残して中だけを置き換える。remote の名前に記号があると、shell が別の名前に読み替えるため。
+`'<…>'` は、引用符を残して中だけを置き換える。remote の名前に記号があると、shell が別の名前に読み替えるため。値に `'` が
+あれば、そこは `'\''` と書く(`O'Brien` なら `'O'\''Brien'`)。
 
 1. どの file のどの key に URL があるかを見る。値は出ない。`remote.<remote>.url` と `remote.<remote>.pushurl` を探す。
 

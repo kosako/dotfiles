@@ -417,17 +417,20 @@ while IFS= read -r line; do
   steps+=("$line")
 done < <(sed -n '/^## 検出された場合の対処$/,/^## /s/^ *\(git .*\)$/\1/p' "$steps_doc")
 # run_step TEXT REMOTE — one command of the doc with its placeholders filled
-# in, run by sh as if it were pasted: a quote the doc lost shows here.
+# in, run by sh as if it were pasted. A placeholder is filled in with the
+# quotes the doc gives it, so one that lost them stays and fails here.
 run_step() {
-  local text="$1"
-  text="${text//<repo>/$steps_repo}"
-  text="${text//<remote>/$2}"
-  text="${text//<credential を含まない URL>/https://invalid.example/repo.git}"
+  local text="$1" value
+  value="$(shell_single_quote "$steps_repo")"
+  text="${text//"'<repo>'"/$value}"
+  value="$(shell_single_quote "$2")"
+  text="${text//"'<remote>'"/$value}"
+  text="${text//"'<credential を含まない URL>'"/'https://invalid.example/repo.git'}"
   run_fixture sh -c "$text"
 }
 # A name git takes and the shell would read as something else: unquoted, it
 # is a syntax error, and without the parentheses it is the remote "team".
-steps_odd='team(qa)$unset'
+steps_odd="team(qa)\$unset O'Brien"
 run_git "$steps_repo" config "remote.$steps_odd.url" "https://user:secret-placeholder@invalid.example/repo.git"
 run_git "$steps_repo" config "remote.$steps_odd.pushurl" "https://user:secret-placeholder@invalid.example/repo.git"
 if [[ "${#steps[@]}" -ne 3 ]]; then
@@ -452,7 +455,7 @@ else
   steps_log=""
   for remote in origin "$steps_odd"; do
     run_step "${steps[1]}" "$remote" || steps_log+="url:$? "
-    fixture_remotes_with_credentials "$steps_repo" | grep -Fxq -e "$remote" || steps_log+="pushurl-not-seen "
+    fixture_remotes_with_credentials "$steps_repo" | grep -Fx -e "$remote" >/dev/null || steps_log+="pushurl-not-seen "
     run_step "${steps[2]}" "$remote" || steps_log+="pushurl:$? "
   done
   steps_flagged="$(fixture_remotes_with_credentials "$steps_repo")"
