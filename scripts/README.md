@@ -358,10 +358,7 @@ policy validation が失敗した場合は exit 1。`--actions-only` 以外の `
 
 **next actions**(#227): 具体的な command / 手順を言える warning は `action`(`lib-policy.sh`)経由で
 報告され、inline の `[warn]` 行はそのままに、末尾の `== next actions (N) ==` に理由と手順が番号つきで
-まとまる(global gitignore の欠損 / pattern drift、git hook gates の hooksPath 未設定 / 上書きされた shim / lingering、safe-gh と品質ループの hook 登録の残置(#201)、
-identity reset の欠損、identity file の不在 / partial / 値の無い key、private-backup の不完全な捕捉、
-managed-path orphan、managed drift、Codex projects trust の stale / home 全体、OpenCode の permission 床の
-欠損、herdr integration の body 不在 / outdated / work 機での未導入、herdr config の欠損 / `herdr config check` の不合格、残量の読み取り口の設定の欠損 / `--check` の不合格 / wrapper の未配備・旧版、agent-tools の dirty / stale)。
+まとまる。どの節がどの手順を出すかは、上の節ごとの説明を見る。
 判断が要る warning(catalog 外 package 等)は warn のまま。一覧に手順の無い warning が残っていれば、その件数を
 最後の行に出し、`next actions: none` とは言わない(#763。`--actions-only` でも同じ)。手順をほかの action が持つ
 warning は `warn_listed` で出し、件数に入れない。apply の前に済ませる手順は `action_first` で先頭に置く。
