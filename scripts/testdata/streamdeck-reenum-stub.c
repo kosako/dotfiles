@@ -13,18 +13,19 @@
 //            lists them, comma separated ("!" for one whose id cannot be
 //            read, "~" where the registry changes under the iterator: it
 //            gives no more devices and is no longer valid)
-//   OPEN     how opening goes: ok, plugin-fails, open-fails or
-//            reenumerate-fails
+//   OPEN     how opening goes: ok, plugin-fails, query-fails, open-fails
+//            or reenumerate-fails
 //   ARG...   the tool's arguments
 // The tool's own output is left as it is. The stubs write one line to
 // stderr for each call that reaches the registry or a device: "stub: search
 // <class> idVendor=<n> idProduct=<n>" with what the tool asks for, "stub:
 // valid?" when the iterator's validity is asked, "stub: plugin 0x<id>",
-// "stub: open 0x<id>", "stub: reenumerate 0x<id> options 0x<n>" and "stub:
-// close 0x<id>". A plug-in or an interface of another type than the one the
-// tool's code is written for, a release of no object, of an object not held
-// or of an interface already released, and the use of one already released
-// each give a line of their own. Last comes "stub: unreleased <n>": the
+// "stub: query interface 245", "stub: open 0x<id>", "stub: reenumerate
+// 0x<id> options 0x<n>" and "stub: close 0x<id>". A plug-in or an interface
+// of another type than the one the tool's code is written for, a release of
+// no object or of an object not held, and a call on an interface already
+// released or on another object than the interface it belongs to each give a
+// line of their own. Last comes "stub: unreleased <n>": the
 // iterator, the services and the interfaces handed out and not released.
 // Exit status: the tool's, or 99 for a usage error of the harness.
 #include <stdint.h>
@@ -57,7 +58,6 @@ static int stub_iterator_live = 0, stub_live[kStubMax + 1];
 // References to the plug-in and the device interface handed out.
 static int stub_plugin_refs = 0, stub_device_refs = 0;
 static const char *stub_open = "ok";
-static char stub_class[64] = "(no class)";
 static io_service_t stub_opened = IO_OBJECT_NULL;
 
 static uint64_t stub_id_of(io_service_t service) {
@@ -65,9 +65,14 @@ static uint64_t stub_id_of(io_service_t service) {
 }
 
 CFMutableDictionaryRef stub_IOServiceMatching(const char *name) {
-  snprintf(stub_class, sizeof stub_class, "%s", name);
-  return CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
-                                   &kCFTypeDictionaryValueCallBacks);
+  // The class is a key of the dictionary, as in IOKit, so a tool that drops
+  // it searches without one.
+  CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
+      NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFStringRef class = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+  CFDictionarySetValue(matching, CFSTR(kIOProviderClassKey), class);
+  CFRelease(class);
+  return matching;
 }
 
 // stub_key KEY MATCHING — the number under KEY in the search, -1 for none.
@@ -84,9 +89,14 @@ static int stub_key(CFStringRef key, CFDictionaryRef matching) {
 kern_return_t stub_IOServiceGetMatchingServices(mach_port_t port, CFDictionaryRef matching,
                                                 io_iterator_t *existing) {
   (void)port;
-  fprintf(stderr, "stub: search %s idVendor=%d idProduct=%d\n", stub_class,
+  char class[64] = "(no class)";
+  const void *name = CFDictionaryGetValue(matching, CFSTR(kIOProviderClassKey));
+  if (name != NULL && CFGetTypeID(name) == CFStringGetTypeID()) {
+    CFStringGetCString((CFStringRef)name, class, sizeof class, kCFStringEncodingUTF8);
+  }
+  fprintf(stderr, "stub: search %s idVendor=%d idProduct=%d\n", class,
           stub_key(CFSTR("idVendor"), matching), stub_key(CFSTR("idProduct"), matching));
-  if (CFDictionaryGetCount(matching) != 2) {
+  if (CFDictionaryGetCount(matching) != 3) {
     fprintf(stderr, "stub: search by %ld keys\n", (long)CFDictionaryGetCount(matching));
   }
   CFRelease(matching);
@@ -142,63 +152,66 @@ kern_return_t stub_IOObjectRelease(io_object_t object) {
   return KERN_SUCCESS;
 }
 
-// stub_held REFS WHAT — logs the use of an interface already released.
-static void stub_held(int refs, const char *what) {
+static IOCFPlugInInterface stub_plugin_table;
+static IOCFPlugInInterface *stub_plugin = &stub_plugin_table;
+static IOUSBDeviceInterface245 stub_device_table;
+static IOUSBDeviceInterface245 *stub_device = &stub_device_table;
+
+// stub_on_plugin SELF, stub_on_device SELF — logs a call on another object
+// than the interface the function belongs to, or on one already released.
+static void stub_on(const void *self, const void *want, int refs, const char *what) {
+  if (self != want) {
+    fprintf(stderr, "stub: call of the %s on another object\n", what);
+  }
   if (refs < 1) {
-    fprintf(stderr, "stub: use of a released %s\n", what);
+    fprintf(stderr, "stub: call of a released %s\n", what);
   }
 }
-static ULONG stub_release_one(int *refs, const char *what) {
-  if (*refs < 1) {
-    fprintf(stderr, "stub: bad release of the %s\n", what);
-    return 0;
-  }
-  return (ULONG)--*refs;
+static void stub_on_plugin(const void *self) {
+  stub_on(self, &stub_plugin, stub_plugin_refs, "plug-in");
+}
+static void stub_on_device(const void *self) {
+  stub_on(self, &stub_device, stub_device_refs, "device interface");
 }
 static ULONG stub_plugin_addref(void *self) {
-  (void)self;
+  stub_on_plugin(self);
   return (ULONG)++stub_plugin_refs;
 }
 static ULONG stub_plugin_release(void *self) {
-  (void)self;
-  return stub_release_one(&stub_plugin_refs, "plug-in");
+  stub_on_plugin(self);
+  return stub_plugin_refs < 1 ? 0 : (ULONG)--stub_plugin_refs;
 }
 static ULONG stub_device_addref(void *self) {
-  (void)self;
+  stub_on_device(self);
   return (ULONG)++stub_device_refs;
 }
 static ULONG stub_device_release(void *self) {
-  (void)self;
-  return stub_release_one(&stub_device_refs, "device interface");
+  stub_on_device(self);
+  return stub_device_refs < 1 ? 0 : (ULONG)--stub_device_refs;
 }
 static IOReturn stub_device_open(void *self) {
-  (void)self;
-  stub_held(stub_device_refs, "device interface");
+  stub_on_device(self);
   fprintf(stderr, "stub: open 0x%llx\n", (unsigned long long)stub_id_of(stub_opened));
   return strcmp(stub_open, "open-fails") == 0 ? kIOReturnExclusiveAccess : kIOReturnSuccess;
 }
 static IOReturn stub_device_close(void *self) {
-  (void)self;
-  stub_held(stub_device_refs, "device interface");
+  stub_on_device(self);
   fprintf(stderr, "stub: close 0x%llx\n", (unsigned long long)stub_id_of(stub_opened));
   return kIOReturnSuccess;
 }
 static IOReturn stub_device_reenumerate(void *self, UInt32 options) {
-  (void)self;
-  stub_held(stub_device_refs, "device interface");
+  stub_on_device(self);
   fprintf(stderr, "stub: reenumerate 0x%llx options 0x%x\n",
           (unsigned long long)stub_id_of(stub_opened), (unsigned int)options);
   return strcmp(stub_open, "reenumerate-fails") == 0 ? kIOReturnNoDevice : kIOReturnSuccess;
 }
-static IOUSBDeviceInterface245 stub_device_table;
-static IOUSBDeviceInterface245 *stub_device = &stub_device_table;
 static HRESULT stub_query(void *self, REFIID iid, LPVOID *ppv) {
-  (void)self;
-  stub_held(stub_plugin_refs, "plug-in");
-  // The table below is the interface of this id and no other.
+  stub_on_plugin(self);
+  // stub_device_table is the interface of this id and no other.
   CFUUIDBytes want = CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID245);
-  if (memcmp(&iid, &want, sizeof want) != 0) {
-    fprintf(stderr, "stub: query for another interface\n");
+  int known = memcmp(&iid, &want, sizeof want) == 0;
+  fprintf(stderr, "stub: query %s\n", known ? "interface 245" : "another interface");
+  if (!known || strcmp(stub_open, "query-fails") == 0) {
     *ppv = NULL;
     return E_NOINTERFACE;
   }
@@ -206,8 +219,6 @@ static HRESULT stub_query(void *self, REFIID iid, LPVOID *ppv) {
   *ppv = &stub_device;
   return S_OK;
 }
-static IOCFPlugInInterface stub_plugin_table;
-static IOCFPlugInInterface *stub_plugin = &stub_plugin_table;
 
 kern_return_t stub_IOCreatePlugInInterfaceForService(io_service_t service, CFUUIDRef pluginType,
                                                      CFUUIDRef interfaceType,
@@ -264,7 +275,8 @@ int main(int argc, char **argv) {
   }
   stub_open = argv[2];
   if (strcmp(stub_open, "ok") != 0 && strcmp(stub_open, "plugin-fails") != 0 &&
-      strcmp(stub_open, "open-fails") != 0 && strcmp(stub_open, "reenumerate-fails") != 0) {
+      strcmp(stub_open, "query-fails") != 0 && strcmp(stub_open, "open-fails") != 0 &&
+      strcmp(stub_open, "reenumerate-fails") != 0) {
     fprintf(stderr, "stub: unknown OPEN: %s\n", stub_open);
     return 99;
   }

@@ -1713,11 +1713,11 @@ case "$real_gate" in
         "no device" "$search_only" null-iterator ok
       stub_case "the real tool re-enumerates the one device with the id (0), and only it" 0 \
         "found registry id 0x100|open: 0x0|reenumerate: 0x0" \
-        "$search|stub: valid?|stub: plugin 0x100|stub: open 0x100|stub: reenumerate 0x100 options 0x0|stub: close 0x100|stub: unreleased 0" \
+        "$search|stub: valid?|stub: plugin 0x100|stub: query interface 245|stub: open 0x100|stub: reenumerate 0x100 options 0x0|stub: close 0x100|stub: unreleased 0" \
         0x100 ok --reenumerate 0x100
       stub_case "the real tool reads a 16-digit id back as the same device" 0 \
         "found registry id 0xffffffffffffffff|open: 0x0|reenumerate: 0x0" \
-        "$search|stub: valid?|stub: plugin 0xffffffffffffffff|stub: open 0xffffffffffffffff|stub: reenumerate 0xffffffffffffffff options 0x0|stub: close 0xffffffffffffffff|stub: unreleased 0" \
+        "$search|stub: valid?|stub: plugin 0xffffffffffffffff|stub: query interface 245|stub: open 0xffffffffffffffff|stub: reenumerate 0xffffffffffffffff options 0x0|stub: close 0xffffffffffffffff|stub: unreleased 0" \
         0xffffffffffffffff ok --reenumerate 0xffffffffffffffff
       stub_case "the real tool: another device than the id (swapped) is 4, nothing opened" 4 \
         "found registry id 0x500|not the one device: 0x100" "$searched" 0x500 ok --reenumerate 0x100
@@ -1739,13 +1739,16 @@ case "$real_gate" in
         "not the one device: 0x100" "$search_only" null-iterator ok --reenumerate 0x100
       stub_case "the real tool: an open that fails is 1, with no re-enumeration" 1 \
         "found registry id 0x100|open: 0xe00002c5" \
-        "$search|stub: valid?|stub: plugin 0x100|stub: open 0x100|stub: unreleased 0" 0x100 open-fails --reenumerate 0x100
+        "$search|stub: valid?|stub: plugin 0x100|stub: query interface 245|stub: open 0x100|stub: unreleased 0" 0x100 open-fails --reenumerate 0x100
+      stub_case "the real tool: a plug-in that gives no device interface is 1, and the plug-in is released" 1 \
+        "found registry id 0x100|query interface: 0x80000004" \
+        "$search|stub: valid?|stub: plugin 0x100|stub: query interface 245|stub: unreleased 0" 0x100 query-fails --reenumerate 0x100
       stub_case "the real tool: a plug-in that cannot be made is 1" 1 \
         "found registry id 0x100|plugin: 0xe00002c7" \
         "$search|stub: valid?|stub: plugin 0x100|stub: unreleased 0" 0x100 plugin-fails --reenumerate 0x100
       stub_case "the real tool: a re-enumeration that fails is 1, and the device is closed" 1 \
         "found registry id 0x100|open: 0x0|reenumerate: 0xe00002c0" \
-        "$search|stub: valid?|stub: plugin 0x100|stub: open 0x100|stub: reenumerate 0x100 options 0x0|stub: close 0x100|stub: unreleased 0" \
+        "$search|stub: valid?|stub: plugin 0x100|stub: query interface 245|stub: open 0x100|stub: reenumerate 0x100 options 0x0|stub: close 0x100|stub: unreleased 0" \
         0x100 reenumerate-fails --reenumerate 0x100
       # Arguments that are not a listing or one id in the listing's form are
       # a usage error (64), told before the registry is searched.
