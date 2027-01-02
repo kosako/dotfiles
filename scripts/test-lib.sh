@@ -65,13 +65,14 @@ suite_reached_end="" suite_cleanup=:
 if [[ "${BASH_SOURCE[1]:-}" == "$0" ]]; then
   suite_last_line="$(awk 'END { print NR }' "$0")"
   trap 'suite_exit_check "$?"' EXIT
+  suite_exit_trap="$(trap -p EXIT)"
   # Which words name EXIT (0, 00, exit, ...) is left to bash: what counts is
-  # the trap after the call.
+  # the trap after the call, which has to be the same to the letter.
   trap() {
     local rc=0
     # shellcheck disable=SC2064 # the caller's words, as they came
     builtin trap "$@" || rc=$?
-    if [[ "$BASH_SUBSHELL" -eq 0 && "$(builtin trap -p EXIT)" != *suite_exit_check* ]]; then
+    if [[ "$BASH_SUBSHELL" -eq 0 && "$(builtin trap -p EXIT)" != "$suite_exit_trap" ]]; then
       builtin trap 'suite_exit_check "$?"' EXIT
       fail "line ${BASH_LINENO[0]} sets the suite's EXIT trap; name the cleanup with on_suite_exit"
       exit 1

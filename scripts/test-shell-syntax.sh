@@ -603,7 +603,7 @@ done
 guard_case "suite_skip -> passed with its message" 0 "[[]warn] nothing to run here"$'\n'"cleaned" "$guard_cleanup"$'\nsuite_skip "nothing to run here"\nsuite_end'
 guard_case "suite_end before the last line -> failed" 1 "[[]fail] suite_end is called at line 5, before the suite's last line (6)"$'\n'"cleaned" \
   "$guard_cleanup"$'\nif true; then suite_end; fi\nsuite_end'
-for guard_trap in 'trap "echo own" EXIT' 'if true; then trap "echo own" EXIT; fi' 'trap "echo own" INT exit' 'trap -- "echo own" 0' 'trap "echo own" 00' 'trap "echo own" " +0"' 'trap - EXIT' 'trap EXIT'; do
+for guard_trap in 'trap "echo own" EXIT' 'if true; then trap "echo own" EXIT; fi' 'trap "echo own" INT exit' 'trap -- "echo own" 0' 'trap "echo own" 00' 'trap "echo own" " +0"' 'trap "$(trap -p EXIT)" EXIT' 'trap - EXIT' 'trap EXIT'; do
   guard_case "a trap of its own ($guard_trap), then exit 0 -> failed there" 1 "[[]fail] line 5 sets the suite's EXIT trap; name the cleanup with on_suite_exit"$'\n'"cleaned" \
     "$guard_cleanup"$'\n'"$guard_trap"$'\nexit 0\nsuite_end'
 done
@@ -633,7 +633,7 @@ suite_guard_problem() {
       want[3] = "source \"$SCRIPT_DIR/lib-policy.sh\""
       want[4] = "source \"$SCRIPT_DIR/test-lib.sh\""
     }
-    seen < 4 && !odd && !/^(#|$)/ { if ($0 == want[seen + 1]) seen++; else odd = NR }
+    seen < 4 && !odd && !/^[[:blank:]]*(#|$)/ { if ($0 == want[seen + 1]) seen++; else odd = NR }
     { last = $0 }
     END {
       if (seen < 4) print "has " (odd ? "another line (" odd ")" : "nothing") " in place of: " want[seen + 1]
@@ -664,7 +664,7 @@ guard_text_case() {
 }
 guard_dir='SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"'
 guard_policy='source "$SCRIPT_DIR/lib-policy.sh"' guard_source='source "$SCRIPT_DIR/test-lib.sh"'
-guard_start=$'#!/usr/bin/env bash\nset -euo pipefail\n\n# why\n'"$guard_dir"$'\n'"$guard_policy"$'\n'"$guard_source"
+guard_start=$'#!/usr/bin/env bash\nset -euo pipefail\n \n  # why\n'"$guard_dir"$'\n'"$guard_policy"$'\n'"$guard_source"
 guard_text_case "$guard_start"$'\n:\nsuite_end "$status"' ''
 guard_text_case "$guard_start"$'\nsuite_end' ''
 guard_text_case "$guard_source"$'\nexit 0\nsuite_end' 'has another line (1) in place of: set -euo pipefail'
