@@ -406,6 +406,54 @@ else
   status=1
 fi
 
+# The steps of docs/supply-chain-git.md that take the credential out, as the
+# doc writes them, under the managed config (#792): `die` refuses `git remote
+# set-url` on such a remote too. The repo is the one above, with a credential
+# in both url and pushurl. The first step prints no value.
+steps_doc="$DOTFILES_ROOT/docs/supply-chain-git.md"
+steps_repo="$fixture/src/personal/pushurl-demo"
+steps=()
+while IFS= read -r line; do
+  steps+=("$line")
+done < <(sed -n '/^## 検出された場合の対処$/,/^## /s/^ *\(git .*\)$/\1/p' "$steps_doc")
+# run_step TEXT — one command of the doc with its placeholders filled in. The
+# words are split here, not by eval: a quote is dropped, nothing is expanded.
+run_step() {
+  local words text="$1"
+  text="${text//<repo>/$steps_repo}"
+  text="${text//<remote>/origin}"
+  text="${text//<credential を含まない URL>/https://invalid.example/repo.git}"
+  text="${text//\'/}"
+  read -r -a words <<< "$text"
+  run_fixture "${words[@]}"
+}
+if [[ "${#steps[@]}" -ne 3 ]]; then
+  fail "test failed: docs/supply-chain-git.md must hold the 3 commands that take a credential out, got ${#steps[@]}"
+  status=1
+else
+  steps_keys="$(run_step "${steps[0]}")"
+  if [[ "$steps_keys" == $'file:.git/config\tremote.origin.url\nfile:.git/config\tremote.origin.pushurl' ]]; then
+    ok "test passed: the documented first step names the keys and shows no value"
+  else
+    fail "test failed: the documented first step must print the file and key of url and pushurl alone, got: $steps_keys"
+    status=1
+  fi
+  # Control: the managed config refuses the same command without the override.
+  steps_rc=0
+  run_git "$steps_repo" remote set-url origin https://invalid.example/repo.git >/dev/null 2>&1 || steps_rc=$?
+  steps_first="" steps_flagged="" steps_failed=""
+  run_step "${steps[1]}" || steps_failed=url
+  steps_first="$(fixture_remotes_with_credentials "$steps_repo")"
+  run_step "${steps[2]}" || steps_failed+=pushurl
+  steps_flagged="$(fixture_remotes_with_credentials "$steps_repo")"
+  if [[ "$steps_rc" -eq 128 && -z "$steps_failed" && "$steps_first" == origin && -z "$steps_flagged" ]]; then
+    ok "test passed: the documented steps take the credential out of url and pushurl under the managed config"
+  else
+    fail "test failed: documented credential removal: without the override exit $steps_rc (expected 128), failed steps '$steps_failed', flagged after url '$steps_first' (expected origin: pushurl still holds one), at the end '$steps_flagged' (expected none)"
+    status=1
+  fi
+fi
+
 # A URL kept only in a file the repo config includes is read too (#401):
 # `git config --local` leaves include.path off unless --includes is given.
 # The relative include path resolves next to .git/config.

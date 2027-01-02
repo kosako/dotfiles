@@ -57,8 +57,15 @@ config.local は **github.com に接続したときしか読まれない**(他 h
 
 1. **棚卸し**: 現 `~/.ssh/config` の中身を確認する(host alias、`IdentityAgent`、`HostName` 等)。
 2. **backup / 退避**: machine 固有の host を `~/.ssh/config.local` に移す。
+   次の command は、まず丸ごと退避する(現挙動を保てる)。`config.local` が既にあるときと、`~/.ssh/config` が
+   `config.local` を読む形のとき(managed 版はこの形)は、コピーしない。前の host の一覧を上書きするか、自分を
+   Include し続ける `config.local` になって、どの host への ssh も失敗するため(#793)。
    ```sh
-   cp ~/.ssh/config ~/.ssh/config.local   # まず丸ごと退避(現挙動を保てる)
+   if [ -e ~/.ssh/config.local ] || grep -qi 'include.*config\.local' ~/.ssh/config; then
+     echo "コピーしない。要る host だけを ~/.ssh/config.local に手で移す"
+   else
+     cp ~/.ssh/config ~/.ssh/config.local
+   fi
    ```
    `config.local` は末尾 Include されるので、managed が定義しない host(社内 VM 等)はそのまま効く。
    managed が `Host github.com` を定義するため、github.com の agent は managed 側が勝つ。

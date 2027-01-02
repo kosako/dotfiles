@@ -159,6 +159,39 @@ EOF
   fi
 fi
 
+section "moving an existing ~/.ssh/config (docs/ssh.md)"
+
+# 5) The copy of the migration steps, as the doc writes it, run in a HOME of
+#    its own (#793). It copies the hosts once, and leaves a config.local that
+#    is already there alone. The managed config copied to config.local would
+#    include itself, and ssh then fails for every host.
+move_block="$(sed -n '/^## 既存 `~\/.ssh\/config` からの移行$/,/^## /p' "$DOTFILES_ROOT/docs/ssh.md" \
+  | sed -n '/^ *```sh$/,/^ *```$/p' | sed '/^ *```/d')"
+move_case() {
+  local name="$1" home="$base/move-$2" config="$3" local_before="$4" local_after="$5" got
+  mkdir -p "$home/.ssh"
+  cp "$config" "$home/.ssh/config"
+  [[ -z "$local_before" ]] || printf '%s\n' "$local_before" > "$home/.ssh/config.local"
+  HOME="$home" sh -c "$move_block" >/dev/null
+  got="$(cat "$home/.ssh/config.local" 2>/dev/null || true)"
+  if [[ "$got" == "$local_after" ]] && cmp -s "$config" "$home/.ssh/config"; then
+    ok "test passed: migration copy: $name"
+  else
+    fail "test failed: migration copy: $name: config.local must be '$local_after', got '$got'"
+    status=1
+  fi
+}
+if [[ "$move_block" != *"cp ~/.ssh/config ~/.ssh/config.local"* ]]; then
+  fail "test failed: docs/ssh.md no longer holds the copy of the migration steps"
+  status=1
+else
+  printf 'Host old-vm\n  HostName 10.1.2.3\n' > "$base/move-old"
+  move_case "no config.local yet -> the hosts are copied" first "$base/move-old" "" "$(cat "$base/move-old")"
+  move_case "a config.local is there -> not overwritten" kept "$base/move-old" "Host mine" "Host mine"
+  move_case "the managed config -> not copied into the file it includes" managed "$on_cfg" "" ""
+  move_case "the managed config and a config.local -> not overwritten" both "$on_cfg" "Host mine" "Host mine"
+fi
+
 if [[ "$status" -eq 0 ]]; then
   ok "ssh tests passed"
 fi
