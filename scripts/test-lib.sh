@@ -17,6 +17,70 @@
 # helpers edit the YAML structurally via yq and fail closed when the target
 # does not exist.
 
+# A suite passes only by way of its last line, suite_end (#694, #791). bash
+# 3.2 exits 0 when set -u stops a script that has an EXIT trap (the trap sees
+# $? = 0), so a suite stopped halfway, say by an empty array it expands,
+# would pass: the rest of its cases skipped and the failures before it lost.
+# Sourcing this file arms the check, so nothing a suite does comes before it;
+# a harness that sources it in a `bash -c` is no suite and is left alone.
+#   on_suite_exit COMMAND  COMMAND is the suite's cleanup, in place of `trap
+#                          COMMAND EXIT`. One that fails under set -e still
+#                          fails the suite, as in a plain trap; it must not
+#                          call exit.
+#   suite_end [STATUS]     the suite's last line, in place of `exit STATUS`.
+#                          Anywhere else it fails the suite.
+#   suite_skip MESSAGE     the one other way to exit 0: nothing here can run.
+#   trap ...               the builtin, but an EXIT trap of the suite itself
+#                          fails it there: it would take the check away. A
+#                          subshell may have its own.
+# test-shell-syntax.sh checks that every suite sources this file first and
+# ends with suite_end.
+on_suite_exit() {
+  suite_cleanup="$1"
+}
+suite_run_cleanup() { # of its own, so that a return in COMMAND ends only this
+  eval "$suite_cleanup"
+}
+suite_exit_check() {
+  suite_run_cleanup
+  if [[ -z "$suite_reached_end" && "$1" -eq 0 ]]; then
+    fail "the suite stopped before its last line; the cases after that did not run"
+    exit 1
+  fi
+}
+suite_end() {
+  if [[ "${BASH_LINENO[0]}" -ne "$suite_last_line" ]]; then
+    fail "suite_end is called at line ${BASH_LINENO[0]}, before the suite's last line ($suite_last_line)"
+    exit 1
+  fi
+  suite_reached_end=1
+  exit "${1-0}"
+}
+suite_skip() {
+  warn "$1"
+  suite_reached_end=1
+  exit 0
+}
+suite_reached_end="" suite_cleanup=:
+if [[ "${BASH_SOURCE[1]:-}" == "$0" ]]; then
+  suite_last_line="$(awk 'END { print NR }' "$0")"
+  trap 'suite_exit_check "$?"' EXIT
+  suite_exit_trap="$(trap -p EXIT)"
+  # Which words name EXIT (0, 00, exit, ...) is left to bash: what counts is
+  # the trap after the call, which has to be the same to the letter.
+  trap() {
+    local rc=0
+    # shellcheck disable=SC2064 # the caller's words, as they came
+    builtin trap "$@" || rc=$?
+    if [[ "$BASH_SUBSHELL" -eq 0 && "$(builtin trap -p EXIT)" != "$suite_exit_trap" ]]; then
+      builtin trap 'suite_exit_check "$?"' EXIT
+      fail "line ${BASH_LINENO[0]} sets the suite's EXIT trap; name the cleanup with on_suite_exit"
+      exit 1
+    fi
+    return "$rc"
+  }
+fi
+
 # set_capability_all ROOT CAP VALUE
 # Set CAP to VALUE for every profile in ROOT/.chezmoidata/profiles.yaml.
 # All-profiles on purpose: the flip sites want fixtures independent of any

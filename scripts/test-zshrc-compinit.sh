@@ -18,13 +18,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
 source "$SCRIPT_DIR/lib-policy.sh"
+# shellcheck source=scripts/test-lib.sh
+source "$SCRIPT_DIR/test-lib.sh"
 
 command -v zsh >/dev/null || { fail "zsh is required for the compinit tests"; exit 1; }
 
 ZSHRC_SOURCE="$DOTFILES_ROOT/dot_zshrc"
 status=0
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-zshrc-compinit.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+on_suite_exit 'rm -rf "$fixture"'
 mkdir -p "$fixture/home"
 
 # Each marker must exist exactly once, and the extraction must hold both
@@ -98,4 +100,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "zshrc compinit tests passed"
 fi
-exit "$status"
+suite_end "$status"

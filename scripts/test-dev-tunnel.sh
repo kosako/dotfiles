@@ -57,7 +57,7 @@ cleanup() {
   chmod -R u+rwx "$base" 2>/dev/null || true
   rm -rf "$base"
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 rel=".local/bin/dev-tunnel"
 
@@ -1299,4 +1299,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "dev-tunnel tests passed"
 fi
-exit "$status"
+suite_end "$status"

@@ -23,8 +23,7 @@ if ! command -v age >/dev/null 2>&1 || ! command -v age-keygen >/dev/null 2>&1; 
     fail "age/age-keygen not found on CI; the private-backup tests must run there (the workflow installs a pinned age)"
     exit 1
   fi
-  warn "age/age-keygen not found; skipping private-backup round-trip tests"
-  exit 0
+  suite_skip "age/age-keygen not found; skipping private-backup round-trip tests"
 fi
 # The rule above, checked by running this suite again with a PATH that has no
 # age (only the system dirs): CI=true must fail, a local run must skip. Done
@@ -86,7 +85,7 @@ cleanup() {
   chmod -R u+rwX "$fixture_home" 2>/dev/null || true
   rm -rf "$fixture_home" || true
 }
-trap 'trap "" INT TERM; cleanup' EXIT
+on_suite_exit 'trap "" INT TERM; cleanup'
 trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
 trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
 [[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$fixture_home"
@@ -3309,4 +3308,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "private-backup tests passed"
 fi
-exit "$status"
+suite_end "$status"

@@ -36,7 +36,7 @@ cleanup() {
     rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 make_root() {
   root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-render-test.XXXXXX")"
@@ -962,4 +962,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "render tests passed"
 fi
-exit "$status"
+suite_end "$status"

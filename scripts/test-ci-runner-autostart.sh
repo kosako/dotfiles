@@ -108,7 +108,7 @@ cleanup() {
 }
 interrupt_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ci-runner-autostart-interrupt.XXXXXX")"
 tmp_roots+=("$interrupt_root")
-trap 'trap "" INT TERM; cleanup' EXIT
+on_suite_exit 'trap "" INT TERM; cleanup'
 trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
 trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
 [[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$interrupt_root"
@@ -1199,4 +1199,4 @@ else
   status=1
 fi
 
-exit "$status"
+suite_end "$status"

@@ -36,13 +36,7 @@ cleanup() {
     rm -rf "$dir"
   done
 }
-# bash 3.2 exits 0 when set -u stops a script that has an EXIT trap (the trap
-# sees $? = 0), so a part that reads a variable only another part sets would
-# end early and still pass. The suite fails unless it reached its last line
-# (policy_done) or is already failing (#694). Not in cleanup: it returns
-# early when no fixture was made.
-policy_done="" policy_exit_rc=0
-trap 'policy_exit_rc=$?; cleanup; [[ -n "$policy_done" || "$policy_exit_rc" -ne 0 ]] || exit 1' EXIT
+on_suite_exit cleanup
 
 make_fixture() {
   fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-policy-test.XXXXXX")"
@@ -2740,4 +2734,4 @@ fi # end of part 2
 
 # A case belongs inside a part: what is here runs in every part.
 ok "policy tests passed${TEST_POLICY_PART:+ (part $TEST_POLICY_PART of $policy_parts)}"
-policy_done=1
+suite_end

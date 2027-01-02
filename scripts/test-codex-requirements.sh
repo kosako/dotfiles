@@ -149,7 +149,7 @@ check_report "an unreadable path reports unchecked" unknown "dir 0 755" unknown 
 
 section "unit: path_facts on fixtures (#641)"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-codex-requirements.XXXXXX")"
-trap 'chmod -R u+rwX "$fixture" 2>/dev/null || true; rm -rf "$fixture"' EXIT
+on_suite_exit 'chmod -R u+rwX "$fixture" 2>/dev/null || true; rm -rf "$fixture"'
 mkdir -p "$fixture/dir" "$fixture/locked"
 printf 'x\n' > "$fixture/dir/file"
 chmod 0640 "$fixture/dir/file"
@@ -220,4 +220,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "codex-requirements tests passed"
 fi
-exit "$status"
+suite_end "$status"

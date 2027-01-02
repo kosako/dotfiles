@@ -4,12 +4,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
 source "$SCRIPT_DIR/lib-policy.sh"
+# shellcheck source=scripts/test-lib.sh
+source "$SCRIPT_DIR/test-lib.sh"
 
 require_yq
 command -v zsh >/dev/null || { fail "zsh is required for syntax gate tests"; exit 1; }
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-shell-syntax.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+on_suite_exit 'rm -rf "$fixture"'
 mkdir -p "$fixture/scripts"
 
 # Exercise the actual CI commands: multiple operands to shell -n parse only
@@ -561,4 +563,119 @@ else
   exit 1
 fi
 
+# A suite passes only by its last line (#791): test-lib.sh arms the check,
+# run here by the bash the suites run under, which is 3.2 in the bash32 job.
+# There the empty array is the case that used to pass: exit 0 from a suite
+# that stopped. `exit 0` halfway shows the check under any bash.
+guard_head='set -euo pipefail
+source "$LIB_DIR/lib-policy.sh"
+source "$LIB_DIR/test-lib.sh"'
+guard_case() {
+  local name="$1" want_rc="$2" want_out="$3" rc=0 out
+  printf '%s\n%s\n' "$guard_head" "$4" > "$fixture/guard.sh"
+  out="$(LIB_DIR="$SCRIPT_DIR" "$BASH" "$fixture/guard.sh" 2>&1)" || rc=$?
+  # shellcheck disable=SC2053 # a pattern
+  if [[ "$rc" -eq "$want_rc" && "$out" == $want_out ]]; then
+    ok "suite end guard: $name"
+  else
+    fail "suite end guard: $name: expected exit $want_rc and output like '$want_out', got exit $rc and '$out'"
+    exit 1
+  fi
+}
+guard_cleanup="on_suite_exit 'echo cleaned'"
+guard_stopped='[[]fail] the suite stopped before its last line; the cases after that did not run'
+# bash 5 exits 1 at the unbound name by itself, without the message; what
+# either prints for the name follows the locale.
+guard_case "an empty array stops the suite -> failed, cleanup run" 1 "*cleaned*" \
+  "$guard_cleanup"$'\nempty=()\nunset nowhere\nfor x in "${empty[@]}" "$nowhere"; do :; done\nsuite_end'
+guard_case "exit 0 before the last line -> failed, cleanup run" 1 "cleaned"$'\n'"$guard_stopped" "$guard_cleanup"$'\nexit 0\nsuite_end'
+guard_case "exit 0 before the cleanup is named -> failed" 1 "$guard_stopped" $'exit 0\n'"$guard_cleanup"$'\nsuite_end'
+guard_case "the last line lost -> failed" 1 "cleaned"$'\n'"$guard_stopped" "$guard_cleanup"$'\n:'
+guard_case "the last line reached -> passed, cleanup run" 0 "cleaned" "$guard_cleanup"$'\nsuite_end 0'
+guard_case "the last line reached, no cleanup -> passed" 0 "" 'suite_end'
+guard_case "the last line reached with a failed case -> failed" 1 "cleaned" "$guard_cleanup"$'\nsuite_end 1'
+guard_case "the last line reached with an empty status -> not passed, as exit" "$(rc=0; "$BASH" -c 'exit ""' 2> /dev/null || rc=$?; printf '%s' "$rc")" "*" 'suite_end ""'
+guard_case "an exit code of its own is kept" 3 "cleaned" "$guard_cleanup"$'\nexit 3\nsuite_end'
+guard_case "a cleanup that fails -> failed" 1 "" $'on_suite_exit false\nsuite_end'
+for guard_own in 'echo cleaned # all' 'echo cleaned; return 0'; do
+  guard_case "a cleanup the check is not to be skipped by ($guard_own) -> still failed" 1 "cleaned"$'\n'"$guard_stopped" "on_suite_exit '$guard_own'"$'\nexit 0\nsuite_end'
+done
+guard_case "suite_skip -> passed with its message" 0 "[[]warn] nothing to run here"$'\n'"cleaned" "$guard_cleanup"$'\nsuite_skip "nothing to run here"\nsuite_end'
+guard_case "suite_end before the last line -> failed" 1 "[[]fail] suite_end is called at line 5, before the suite's last line (6)"$'\n'"cleaned" \
+  "$guard_cleanup"$'\nif true; then suite_end; fi\nsuite_end'
+for guard_trap in 'trap "echo own" EXIT' 'if true; then trap "echo own" EXIT; fi' 'trap "echo own" INT exit' 'trap -- "echo own" 0' 'trap "echo own" 00' 'trap "echo own" " +0"' 'trap "$(trap -p EXIT)" EXIT' 'trap - EXIT' 'trap EXIT'; do
+  guard_case "a trap of its own ($guard_trap), then exit 0 -> failed there" 1 "[[]fail] line 5 sets the suite's EXIT trap; name the cleanup with on_suite_exit"$'\n'"cleaned" \
+    "$guard_cleanup"$'\n'"$guard_trap"$'\nexit 0\nsuite_end'
+done
+guard_case "other traps, and asking for the EXIT trap -> left alone" 0 "trap -- 'echo int' *INT"$'\n'"trap -- 'suite_exit_check *' EXIT"$'\n'"cleaned" \
+  "$guard_cleanup"$'\ntrap exit TERM\ntrap "echo int" INT\ntrap -p INT EXIT\nsuite_end'
+guard_case "a trap bash refuses -> its exit status" 0 "*refused 1"$'\n'"cleaned" "$guard_cleanup"$'\ntrap : NOSUCHSIGNAL || echo "refused $?"\nsuite_end'
+guard_case "a trap set by the cleanup -> passed" 0 "cleaned" $'on_suite_exit \'trap "" INT TERM; echo cleaned\'\nsuite_end'
+guard_case "a trap of a subshell -> passed" 0 "own"$'\n'"cleaned" "$guard_cleanup"$'\n(trap "echo own" EXIT; :)\nsuite_end'
+guard_harness_rc=0
+guard_harness="$(LIB_DIR="$SCRIPT_DIR" "$BASH" -c "$guard_head"$'\ntrap "echo own" EXIT\nexit 0' 2>&1)" || guard_harness_rc=$?
+if [[ "$guard_harness_rc" -eq 0 && "$guard_harness" == own ]] && LIB_DIR="$SCRIPT_DIR" "$BASH" -c "$guard_head"; then
+  ok "suite end guard: a harness that sources test-lib.sh in bash -c is no suite"
+else
+  fail "suite end guard: a harness that sources test-lib.sh in bash -c must be left alone (exit $guard_harness_rc: $guard_harness)"
+  exit 1
+fi
+
+# suite_guard_problem FILE — why FILE is not under that check from its first
+# case to its last line, or nothing: but for comments it starts with the four
+# lines every suite starts with, the last of which sources test-lib.sh, and
+# it ends with suite_end.
+suite_guard_problem() {
+  awk '
+    BEGIN {
+      want[1] = "set -euo pipefail"
+      want[2] = "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\""
+      want[3] = "source \"$SCRIPT_DIR/lib-policy.sh\""
+      want[4] = "source \"$SCRIPT_DIR/test-lib.sh\""
+    }
+    seen < 4 && !odd && !/^[[:blank:]]*(#|$)/ { if ($0 == want[seen + 1]) seen++; else odd = NR }
+    { last = $0 }
+    END {
+      if (seen < 4) print "has " (odd ? "another line (" odd ")" : "nothing") " in place of: " want[seen + 1]
+      else if (last != "suite_end" && last != "suite_end \"$status\"") print "does not end with suite_end"
+    }' "$1"
+}
+guard_bad=()
+for script in "$DOTFILES_ROOT"/scripts/test-*.sh; do
+  [[ "${script##*/}" != test-lib.sh ]] || continue
+  problem="$(suite_guard_problem "$script")"
+  [[ -z "$problem" ]] || guard_bad+=("${script##*/} $problem;")
+done
+if [[ "${#guard_bad[@]}" -eq 0 ]]; then
+  ok "every suite sources test-lib.sh first and ends with suite_end"
+else
+  fail "a suite that stops halfway would pass under bash 3.2 (test-lib.sh, suite_end): ${guard_bad[*]}"
+  exit 1
+fi
+# The check itself: what each body below lacks is what it names.
+guard_text_case() {
+  local got
+  printf '%s\n' "$1" > "$fixture/guard.sh"
+  got="$(suite_guard_problem "$fixture/guard.sh")"
+  if [[ "$got" != "$2" ]]; then
+    fail "suite guard check on '$1': expected '$2', got '$got'"
+    exit 1
+  fi
+}
+guard_dir='SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"'
+guard_policy='source "$SCRIPT_DIR/lib-policy.sh"' guard_source='source "$SCRIPT_DIR/test-lib.sh"'
+guard_start=$'#!/usr/bin/env bash\nset -euo pipefail\n \n  # why\n'"$guard_dir"$'\n'"$guard_policy"$'\n'"$guard_source"
+guard_text_case "$guard_start"$'\n:\nsuite_end "$status"' ''
+guard_text_case "$guard_start"$'\nsuite_end' ''
+guard_text_case "$guard_source"$'\nexit 0\nsuite_end' 'has another line (1) in place of: set -euo pipefail'
+guard_text_case $'set -euo pipefail; exit 0\nsuite_end' 'has another line (1) in place of: set -euo pipefail'
+guard_text_case $'set -euo pipefail\n'"$guard_dir || exit 0"$'\nsuite_end' "has another line (2) in place of: $guard_dir"
+guard_text_case $'set -euo pipefail\n'"$guard_dir"$'\n'"$guard_policy"$'\ncommand -v yq || exit 0\n'"$guard_source"$'\nsuite_end' "has another line (4) in place of: $guard_source"
+guard_text_case $'set -euo pipefail\n'"$guard_dir"$'\n'"$guard_policy"$'\n# '"$guard_source" "has nothing in place of: $guard_source"
+guard_text_case "$guard_start"$'\n:\nexit "$status"' 'does not end with suite_end'
+guard_text_case "$guard_start"$'\n:\n# suite_end' 'does not end with suite_end'
+guard_text_case "$guard_start"$'\nsuite_end\n:' 'does not end with suite_end'
+ok "the check names a suite that is not guarded from its first line or lacks its last line"
+
 ok "shell syntax gate tests passed"
+suite_end

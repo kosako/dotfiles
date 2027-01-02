@@ -23,7 +23,7 @@ cleanup() {
   pkill -KILL -f "$sleep_match" 2>/dev/null || true
   rm -rf "$fixture"
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 trap 'cleanup; trap - INT; kill -INT $$' INT
 trap 'cleanup; trap - TERM; kill -TERM $$' TERM
 
@@ -630,3 +630,4 @@ else
 fi
 
 ok "ci-run-suites tests passed"
+suite_end

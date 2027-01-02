@@ -21,7 +21,7 @@ cleanup() {
     rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 check_contains() {
   local name="$1"
@@ -163,8 +163,8 @@ fi
 section "fixture checks: identity resolution"
 
 if ! command -v git >/dev/null 2>&1; then
-  warn "git not found, skipping fixture checks"
-  exit "$status"
+  fail "git not found; the fixture checks need it"
+  exit 1
 fi
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-gitconfig-test.XXXXXX")"
@@ -636,4 +636,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "gitconfig tests passed"
 fi
-exit "$status"
+suite_end "$status"

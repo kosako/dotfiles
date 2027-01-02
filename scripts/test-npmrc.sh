@@ -13,6 +13,15 @@ NPMRC_TEMPLATE="$DOTFILES_ROOT/dot_npmrc.tmpl"
 CHEZMOIIGNORE="$DOTFILES_ROOT/.chezmoiignore"
 
 status=0
+tmp_roots=()
+
+cleanup() {
+  local dir
+  for dir in "${tmp_roots[@]:-}"; do
+    [[ -z "$dir" ]] || rm -rf "$dir"
+  done
+}
+on_suite_exit cleanup
 
 check_file_contains() {
   local name="$1"
@@ -192,14 +201,6 @@ section "rendered content (chezmoi)"
 if ! command -v chezmoi >/dev/null 2>&1; then
   warn "chezmoi not found; skipping rendered-content checks (the CI render job runs them)"
 else
-  tmp_roots=()
-  cleanup() {
-    for dir in "${tmp_roots[@]:-}"; do
-      [[ -n "$dir" ]] && rm -rf "$dir"
-    done
-  }
-  trap cleanup EXIT
-
   # render_personal_into comes from test-lib.sh (caller-creates-root
   # contract; see the #150 leak note there).
 
@@ -248,4 +249,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "npmrc tests passed"
 fi
-exit "$status"
+suite_end "$status"

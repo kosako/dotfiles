@@ -53,7 +53,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 plist_rel="Library/LaunchAgents/local.dotfiles.private-backup.plist"
 wrapper_rel=".config/dotfiles/private-backup-auto"
@@ -724,4 +724,4 @@ run_git "$fake_repo" revert --quiet --no-edit HEAD >/dev/null
 if [[ "$status" -eq 0 ]]; then
   ok "private-backup-auto tests passed"
 fi
-exit "$status"
+suite_end "$status"

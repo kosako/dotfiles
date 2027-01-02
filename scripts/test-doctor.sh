@@ -180,12 +180,7 @@ cleanup_fixtures() {
   chmod -R u+rwX "$fixture_home" 2>/dev/null || true
   rm -rf "$fixture_home" ${host_stub_dir:+"$host_stub_dir"}
 }
-# bash 3.2 exits 0 when set -u stops a script that has an EXIT trap (the trap
-# sees $? = 0), so a part that reads a variable only another part sets would
-# end early and still pass. The suite fails unless it reached its last line
-# (doctor_done) or is already failing (#694).
-doctor_done="" doctor_exit_rc=0
-trap 'doctor_exit_rc=$?; cleanup_fixtures; [[ -n "$doctor_done" || "$doctor_exit_rc" -ne 0 ]] || exit 1' EXIT
+on_suite_exit cleanup_fixtures
 trap 'cleanup_fixtures; trap - INT; kill -INT $$' INT
 trap 'cleanup_fixtures; trap - TERM; kill -TERM $$' TERM
 [[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$fixture_home"
@@ -11966,5 +11961,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "doctor tests passed${TEST_DOCTOR_PART:+ (part $TEST_DOCTOR_PART of $doctor_parts)}"
 fi
-doctor_done=1
-exit "$status"
+suite_end "$status"

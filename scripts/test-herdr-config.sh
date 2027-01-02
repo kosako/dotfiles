@@ -42,7 +42,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # Renders use render_profile_into (test-lib.sh) from the committed source
 # into ROOT/home, which the caller may have pre-seeded; the caller mktemps
@@ -141,4 +141,4 @@ else
   status=1
 fi
 
-exit "$status"
+suite_end "$status"

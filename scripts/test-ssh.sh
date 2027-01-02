@@ -33,7 +33,7 @@ base="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ssh.XXXXXX")"
 cleanup() {
   rm -rf "$base"
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # Renders use render_personal_into (test-lib.sh): each call gets its own
 # root (config + home) under base, which the single trap cleans up.
@@ -162,4 +162,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "ssh tests passed"
 fi
-exit "$status"
+suite_end "$status"

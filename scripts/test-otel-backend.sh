@@ -58,7 +58,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 managed_rel=".config/otel-lgtm/compose.yaml"
 lima_override_rel=".colima/_lima/_config/override.yaml"
@@ -844,4 +844,4 @@ else
   status=1
 fi
 
-exit "$status"
+suite_end "$status"

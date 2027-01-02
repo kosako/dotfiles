@@ -69,6 +69,9 @@ bash が入る前に preflight が走り、最小の PATH で起動された age
   error になる。
 - macOS の userland(BSD の `mktemp` / `sed` / `stat` / `date`)で動かす。GNU だけの option を使わない。BSD の `mktemp` は
   template が無いと `TMPDIR` を見ないので、template を付ける(#372)。
+- `test-*.sh` は、後始末を `trap … EXIT` でなく `on_suite_exit` に渡し、最後の行を `exit` でなく `suite_end` にする
+  (`test-lib.sh`)。EXIT trap のある script が `set -u` で止まると、3.2 は exit 0 で終わる。途中で止まった test を、成功に
+  数えないため(#791)。`test-shell-syntax.sh` が、どの test も、最初に `test-lib.sh` を読み、`suite_end` で終わることを見る。
 - 1 行目は `#!/usr/bin/env bash` にする。source して使うだけの library(`lib-policy.sh`・`test-lib.sh`)も同じ。
   agent-tools の品質ループの hook は、編集した `.sh` を shebang だけで見分け、bash なら `/bin/bash -O extglob -n`、それ以外は
   `/bin/sh -n` で読む(agent-tools#821)。sh は process substitution を読めないので、shebang の無い script は編集のたびに
@@ -457,7 +460,7 @@ yq が要る。yq が 4.54.1 より古いと、まとめ読みの memo と起動
 ## test-gitconfig.sh
 
 `dot_gitconfig` の identity の境界を守る。personal の identity と署名は他の context に漏れず、credential 入りの URL は拒否される。
-git が要る。無いと静的な検査だけを行う。
+git が要る。無いと、静的な検査の後に fail で終わる。
 
 ## test-npmrc.sh
 

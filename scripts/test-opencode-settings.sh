@@ -42,7 +42,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 section "opencode settings permission floor (#234)"
 
@@ -713,4 +713,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "opencode settings tests passed"
 fi
-exit "$status"
+suite_end "$status"

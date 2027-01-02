@@ -58,7 +58,7 @@ fi
 #    A fake `chezmoi` echoes a chosen `chezmoi data` payload and exit code;
 #    real yq stays resolvable because the fixture dir is only prepended.
 fixture_bin="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-gate-test.XXXXXX")"
-trap 'rm -rf "$fixture_bin"' EXIT
+on_suite_exit 'rm -rf "$fixture_bin"'
 fake_chezmoi() {
   # $1 = stdout payload, $2 = exit code
   write_fake_chezmoi "$fixture_bin" "$1" "$2"
@@ -280,4 +280,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "secrets-gate tests passed"
 fi
-exit "$status"
+suite_end "$status"
