@@ -97,7 +97,7 @@ environmentKind は飾りラベルではない。`validate-policy.sh` が、環�
 ### 前提
 
 - [chezmoi](https://www.chezmoi.io/)(home file の apply)
-- [mikefarah/yq](https://github.com/mikefarah/yq) v4(policy script が使用)
+- [mikefarah/yq](https://github.com/mikefarah/yq) v4(policy script が使用。自動の backup には 4.54.1 以降が要る)
 - macOS
 
 この repository は `~/dotfiles` に置く前提で運用している(下の手順の `--source ~/dotfiles` もこれに合わせている)。dotfiles 本体は「ディレクトリ規約」が判定対象にする開発 project ではなく home を管理する道具なので、置き場所は `~/dotfiles` を正本とする。

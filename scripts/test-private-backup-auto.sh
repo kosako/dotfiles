@@ -466,6 +466,38 @@ if w_outcome failed 0 5 "Automatic backup failed (exit 0). See ~/Library/Logs/do
 else
   miss "exit 0 without the archive at --out must be recorded failed (rc $w_rc)"
 fi
+# 6h-2) A yq older than 4.54.1 has no if in its expressions and could read
+#       neither the record nor the marker: nothing is backed up, the record
+#       stays as it is (not moved aside, no new count), the log names the yq,
+#       one note (#798). Once yq is up to date the same record is read again.
+w_yq_old="$w_root/yq-old"
+mkdir -p "$w_yq_old"
+write_old_yq "$w_yq_old/yq"
+printf 'complete\n' > "$w_root/fake-mode"
+: > "$w_root/fake-argv"
+w_set_state 0 "" 5
+w_before="$(cksum < "$w_state")"
+before_notes="$(w_notes_count)"
+w_bin_kept="$w_bin"
+w_bin="$w_yq_old:$w_bin"
+w_run
+w_bin="$w_bin_kept"
+if [[ "$w_rc" -eq 1 && "$(cksum < "$w_state")" == "$w_before" && -z "$(w_asides)" && ! -s "$w_root/fake-argv" \
+  && "$(w_notes_count)" -eq $((before_notes + 1)) ]] \
+  && tail -n 1 "$w_log" | grep -Fq "not backing up: this yq cannot read the record; yq 4.54.1 or later is needed ($w_yq_old/yq: yq (https://github.com/mikefarah/yq/) version v4.53.6)" \
+  && tail -n 1 "$w_notes" | grep -Fxq "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"; then
+  pass "a yq without if stops the run before the record is touched, and the log names it"
+else
+  miss "a yq without if must stop the run and leave the record as it is (rc $w_rc, asides: $(w_asides))"
+fi
+w_run
+if [[ "$w_rc" -eq 0 && "$(w_field .last_result)" == complete && "$(w_field .archives)" == 6 && -z "$(w_asides)" ]]; then
+  pass "with a yq that has if the same record is read and its count goes on"
+else
+  miss "with a yq that has if the same record must be read and its count go on (rc $w_rc)"
+fi
+w_set_state 0 "" 5
+w_edit '.last_attempt_day = "'"$(date +%Y-%m-%d)"'"'
 # 6i) Tried today: the next start waits for tomorrow, without a new note.
 before_notes="$(w_notes_count)"
 w_run

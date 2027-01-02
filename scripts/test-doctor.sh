@@ -2253,6 +2253,16 @@ if grep -Fq '.Config.Env' "$ob_state/calls"; then
   status=1
 fi
 cp "$ob_state/compose.keep" "$ob_managed"
+# a yq older than 4.54.1, which has no if in its expressions -> not checked,
+# naming the yq and not the definition (#798)
+mkdir -p "$ob_state/yq-old"
+write_old_yq "$ob_state/yq-old/yq"
+ob_healthy
+ob_path="$ob_state/yq-old:$ob_path"
+ob_expect "a yq without if -> environment not checked, names the yq" -- \
+  "[warn] otel backend environment not checked: the yq on PATH cannot read the definition's (yq 4.54.1 or later is needed)" \
+  "$ob_image_ok" ! "$ob_env_ok" "environment differs" "does not set its environment"
+ob_path="$ob_fakebin:$PATH"
 # OB-6d) a configuration file changed after the container started (#817): one
 #        second later -> action that names only that file and recreates the
 #        container (`up -d` alone would leave it). So for every file the
@@ -3915,6 +3925,18 @@ pa_expect "unreadable record and a relative destination -> warns" -- \
   "[warn] private-backup auto: record $pa_record unreadable (the wrapper moves it aside and starts a new count at its next run)" \
   "[warn] private-backup auto: destination file $pa_dest_file must hold one absolute directory path on one line; the wrapper stops and notifies until it does" \
   ! "$pa_dest_ok" "${pa_dest##*/}"
+# PA-5a) a sound record and a yq older than 4.54.1, which has no if in its
+#        expressions -> not checked, naming the yq, and not called unreadable:
+#        the wrapper does not move it aside either (#798).
+pa_healthy
+mkdir -p "$fixture_home/pa-yq-old"
+write_old_yq "$fixture_home/pa-yq-old/yq"
+pa_path="$fixture_home/pa-yq-old:$pa_path"
+pa_expect "sound record and a yq without if -> not checked, names the yq" -- \
+  "[warn] private-backup auto: record $pa_record not checked: the yq on PATH cannot read it (yq 4.54.1 or later is needed), and the wrapper backs nothing up with such a yq" \
+  "        update yq (Homebrew's: brew upgrade yq), then run doctor.sh again" \
+  "$pa_wrapper_ok" ! "record $pa_record unreadable" "last run 2026" "last complete automatic backup"
+pa_path="$pa_fakebin:$PATH"
 # PA-5b) a record of the right JSON but values of the wrong type or form
 #        (schema 2, an archive name not of the wrapper's form, a count that is
 #        a string) -> one warn naming the fields, and none of its values is
