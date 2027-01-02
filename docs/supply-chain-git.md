@@ -25,23 +25,25 @@
 
 remote URL から credential を取り除き、credential helper(macOS keychain、`gh auth` など)に移す。
 
+`'<…>'` は、引用符を残して中だけを置き換える。remote の名前に記号があると、shell が別の名前に読み替えるため。
+
 1. どの file のどの key に URL があるかを見る。値は出ない。`remote.<remote>.url` と `remote.<remote>.pushurl` を探す。
 
    ```sh
-   git -C <repo> config --local --includes --show-origin --name-only --get-regexp '^remote\..*\.(url|pushurl)$'
+   git -C '<repo>' config --local --includes --show-origin --name-only --get-regexp '^remote\..*\.(url|pushurl)$'
    ```
 
 2. `url` を、credential を含まない URL に置き換える。managed な設定の `die` は、credential の入った remote を直す
    command も断るので、この command だけ `allow` にする(#792)。
 
    ```sh
-   git -c transfer.credentialsInUrl=allow -C <repo> remote set-url <remote> <credential を含まない URL>
+   git -c transfer.credentialsInUrl=allow -C '<repo>' remote set-url '<remote>' '<credential を含まない URL>'
    ```
 
 3. 1 に `pushurl` があれば、それも置き換える。`url` だけを直しても、`pushurl` の credential は残る。
 
    ```sh
-   git -c transfer.credentialsInUrl=allow -C <repo> remote set-url --push <remote> <credential を含まない URL>
+   git -c transfer.credentialsInUrl=allow -C '<repo>' remote set-url --push '<remote>' '<credential を含まない URL>'
    ```
 
 4. `doctor.sh` をもう一度走らせ、その remote の警告が消えたことを見る。

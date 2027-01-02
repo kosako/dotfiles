@@ -416,39 +416,51 @@ steps=()
 while IFS= read -r line; do
   steps+=("$line")
 done < <(sed -n '/^## 検出された場合の対処$/,/^## /s/^ *\(git .*\)$/\1/p' "$steps_doc")
-# run_step TEXT — one command of the doc with its placeholders filled in, run
-# by sh as if it were pasted: a quote the doc lost shows here.
+# run_step TEXT REMOTE — one command of the doc with its placeholders filled
+# in, run by sh as if it were pasted: a quote the doc lost shows here.
 run_step() {
-  local text="$1" repo
-  repo="$(shell_single_quote "$steps_repo")"
-  text="${text//<repo>/$repo}"
-  text="${text//<remote>/origin}"
+  local text="$1"
+  text="${text//<repo>/$steps_repo}"
+  text="${text//<remote>/$2}"
   text="${text//<credential を含まない URL>/https://invalid.example/repo.git}"
   run_fixture sh -c "$text"
 }
+# A name git takes and the shell would read as something else: unquoted, it
+# is a syntax error, and without the parentheses it is the remote "team".
+steps_odd='team(qa)$unset'
+run_git "$steps_repo" config "remote.$steps_odd.url" "https://user:secret-placeholder@invalid.example/repo.git"
+run_git "$steps_repo" config "remote.$steps_odd.pushurl" "https://user:secret-placeholder@invalid.example/repo.git"
 if [[ "${#steps[@]}" -ne 3 ]]; then
   fail "test failed: docs/supply-chain-git.md must hold the 3 commands that take a credential out, got ${#steps[@]}"
   status=1
 else
-  steps_keys="$(run_step "${steps[0]}" 2>&1)" || steps_keys="exit $?: $steps_keys"
-  if [[ "$steps_keys" == $'file:.git/config\tremote.origin.url\nfile:.git/config\tremote.origin.pushurl' ]]; then
+  steps_keys="$(run_step "${steps[0]}" origin 2>&1)" || steps_keys="exit $?: $steps_keys"
+  steps_want=""
+  for remote in origin "$steps_odd"; do
+    steps_want+=$'file:.git/config\tremote.'"$remote"$'.url\nfile:.git/config\tremote.'"$remote"$'.pushurl\n'
+  done
+  if [[ "$steps_keys"$'\n' == "$steps_want" ]]; then
     ok "test passed: the documented first step names the keys and shows no value"
   else
-    fail "test failed: the documented first step must print the file and key of url and pushurl alone, got: $steps_keys"
+    fail "test failed: the documented first step must print the file and key of each url and pushurl alone, got: $steps_keys"
     status=1
   fi
   # Control: the managed config refuses the same command without the override.
   steps_rc=0
   run_git "$steps_repo" remote set-url origin https://invalid.example/repo.git >/dev/null 2>&1 || steps_rc=$?
-  steps_first="" steps_flagged="" steps_failed=""
-  run_step "${steps[1]}" || steps_failed=url
-  steps_first="$(fixture_remotes_with_credentials "$steps_repo")"
-  run_step "${steps[2]}" || steps_failed+=pushurl
+  # After url alone the remote is still flagged, for its pushurl.
+  steps_log=""
+  for remote in origin "$steps_odd"; do
+    run_step "${steps[1]}" "$remote" || steps_log+="url:$? "
+    fixture_remotes_with_credentials "$steps_repo" | grep -Fxq -e "$remote" || steps_log+="pushurl-not-seen "
+    run_step "${steps[2]}" "$remote" || steps_log+="pushurl:$? "
+  done
   steps_flagged="$(fixture_remotes_with_credentials "$steps_repo")"
-  if [[ "$steps_rc" -eq 128 && -z "$steps_failed" && "$steps_first" == origin && -z "$steps_flagged" ]]; then
-    ok "test passed: the documented steps take the credential out of url and pushurl under the managed config"
+  steps_remotes="$(run_git "$steps_repo" remote)"
+  if [[ "$steps_rc" -eq 128 && -z "$steps_log" && -z "$steps_flagged" && "$steps_remotes" == $'origin\n'"$steps_odd" ]]; then
+    ok "test passed: the documented steps take the credential out of url and pushurl under the managed config, for a remote name with shell characters too"
   else
-    fail "test failed: documented credential removal: without the override exit $steps_rc (expected 128), failed steps '$steps_failed', flagged after url '$steps_first' (expected origin: pushurl still holds one), at the end '$steps_flagged' (expected none)"
+    fail "test failed: documented credential removal: without the override exit $steps_rc (expected 128), failed steps '$steps_log', still flagged '$steps_flagged' (expected none), remotes '$steps_remotes'"
     status=1
   fi
 fi
