@@ -194,7 +194,7 @@ stage なら、dispatcher が `.git/hooks/<stage>` へ chain するので、配�
 ### 設定で定義する hook(git 2.54 以降、#802)
 
 git 2.54 からは、hook を file でなく設定でも定義できる(`git help git-hook`)。`core.hooksPath` の directory の hook とは別に
-走るので、配線を外さずに足せる。shim を置かない stage の hook も、これで走る。
+走るので、配線を外さずに足せる。shim を置かない stage にも、これで走るものがある(下の測定)。
 
 ```sh
 git -C <repo> config set --append hook.<名前>.event <stage>
@@ -203,8 +203,8 @@ git -C <repo> config set hook.<名前>.command <command>
 
 git 2.54.0 で、`core.hooksPath` を別の directory に向けた repo で測った。
 
-- `reference-transaction`・`post-index-change`・`push-to-checkout`・`pre-push`・`pre-commit` は走る。引数と標準入力も届く。
-  shim のある stage では、設定の hook の後に shim も走る。
+- `reference-transaction`・`post-index-change`・`push-to-checkout`・`pre-push`・`pre-commit` は走る。引数や標準入力を受け取る
+  stage では、それらも届く。shim のある stage では、設定の hook の後に shim も走る。
 - `proc-receive` は走らない。git は「cannot find hook 'proc-receive'」と出し、push を拒む。この stage の repo hook は、
   配線中は使えない。
 
