@@ -1005,22 +1005,28 @@ lima_instance_for_pid() {
   return 0
 }
 
-# lima_vm_restart_steps INSTANCE LOGIN_SERVICE CI_PLIST DOMAIN — the steps
+# lima_vm_restart_steps INSTANCE LOGIN_SERVICE CI_JOB CI_PLIST DOMAIN — the steps
 # that start the Colima VM INSTANCE (a Lima instance name) again, so that it
 # reads Lima's override, one "$ command" per line, in the order
 # docs/otel-backend.md gives ("Colima の動き"). The default VM (instance
 # colima) that brew services keeps running (LOGIN_SERVICE 1) is stopped
 # through the service first: `brew services stop` alone leaves the VM
 # running (measured, 2026-11-30). The CI runner's VM (colima-ci) starts with
-# --save-config=false (docs/ci-runner-vm.md). When its autostart's plist
-# CI_PLIST is there (empty otherwise), the autostart job (DOMAIN is its
-# launchd domain, gui/<uid>) goes down first and comes back last, and its
-# wrapper starts the VM with the managed settings and checks the guard
-# (docs/ci-runner-autostart.md): the VM is not stopped under a running
-# runner (Codex review, PR #689). An empty INSTANCE (no VM doctor could
-# name) gets `colima list`, to see which VMs run.
+# --save-config=false (docs/ci-runner-vm.md), and its steps follow CI_JOB,
+# what launchd says of its autostart job (docs/ci-runner-autostart.md; plist
+# CI_PLIST, launchd domain DOMAIN = gui/<uid>):
+#   loaded   the job goes down first and comes back last: launchd would start
+#            the wrapper again within a minute, and a runner may be running
+#            under it (Codex review, PR #689). The wrapper starts the VM with
+#            the managed settings and checks the guard.
+#   down     no job to touch. One a person took down for this login (its plist
+#            stays) must not come back with the VM (#806).
+#   unknown  neither is known to be right, so the step is to ask launchctl
+#            (Codex review, PR #734).
+# An empty INSTANCE (no VM doctor could name) gets `colima list`, to see
+# which VMs run.
 lima_vm_restart_steps() {
-  local inst="$1" service="$2" ci_plist="$3" domain="$4" profile
+  local inst="$1" service="$2" ci_job="$3" ci_plist="$4" domain="$5" profile
   case "$inst" in
     colima)
       if [[ "$service" == 1 ]]; then
@@ -1030,12 +1036,18 @@ lima_vm_restart_steps() {
       fi
       ;;
     colima-ci)
-      if [[ -n "$ci_plist" ]]; then
-        printf '%s\n' "\$ launchctl bootout $domain/local.dotfiles.ci-runner" '$ colima stop --profile ci' \
-          "\$ launchctl bootstrap $domain $(shell_quote_safe "$ci_plist")"
-      else
-        printf '%s\n' '$ colima stop --profile ci' '$ colima start --profile ci --save-config=false'
-      fi
+      case "$ci_job" in
+        loaded)
+          printf '%s\n' "\$ launchctl bootout $domain/local.dotfiles.ci-runner" '$ colima stop --profile ci' \
+            "\$ launchctl bootstrap $domain $(shell_quote_safe "$ci_plist")"
+          ;;
+        down)
+          printf '%s\n' '$ colima stop --profile ci' '$ colima start --profile ci --save-config=false'
+          ;;
+        *)
+          printf '%s\n' "\$ launchctl print $domain/local.dotfiles.ci-runner   # loaded, or not (exit 113): then the steps for it in docs/ci-runner-vm.md"
+          ;;
+      esac
       ;;
     colima-?*)
       profile="$(shell_quote_safe "${inst#colima-}")"
@@ -1047,17 +1059,29 @@ lima_vm_restart_steps() {
   esac
 }
 
+# lima_vm_restart_note INSTANCE CI_JOB — what the reason says about those
+# steps, where the CI runner's autostart job decides them: one line, or none.
+lima_vm_restart_note() {
+  [[ "$1" == colima-ci ]] || return 0
+  case "$2" in
+    loaded) printf '%s\n' " (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)" ;;
+    down) ;;
+    *) printf '%s\n' " (the steps depend on whether the CI runner's autostart job is loaded, and that could not be read)" ;;
+  esac
+}
+
 # report_lima_dns_forward JUDGMENT RC DEADLINE LIMA_HOME OVERRIDE
-# LOGIN_SERVICE CI_PLIST DOMAIN — turn lima_dns_forward_state's output
+# LOGIN_SERVICE CI_JOB CI_PLIST DOMAIN — turn lima_dns_forward_state's output
 # (JUDGMENT, from an lsof that exited RC; DEADLINE is the probe's limit in
 # seconds) into doctor's report: one action per forwarding process, naming
 # its VM when an instance's ha.pid under LIMA_HOME tells it, with that VM's
-# restart steps (lima_vm_restart_steps: LOGIN_SERVICE, CI_PLIST, DOMAIN).
+# restart steps (lima_vm_restart_steps: LOGIN_SERVICE, CI_JOB, CI_PLIST,
+# DOMAIN).
 # When OVERRIDE (the managed file) is not a file, restarting alone would
 # forward the port again, so its apply comes first. "clear" says only what
 # lsof showed: a stopped VM forwards nothing either way.
 report_lima_dns_forward() {
-  local judgment="$1" rc="$2" deadline="$3" home="$4" override="$5" service="$6" ci_plist="$7" domain="$8"
+  local judgment="$1" rc="$2" deadline="$3" home="$4" override="$5" service="$6" ci_job="$7" ci_plist="$8" domain="$9"
   local line pid addrs inst why who note step
   local lead=() steps=()
   case "${judgment%%$'\n'*}" in
@@ -1079,16 +1103,14 @@ report_lima_dns_forward() {
         note=""
         if [[ -n "$inst" ]]; then
           who="the Colima VM $inst forwards its DNS port 53 to this host (limactl pid $pid listens on ${addrs// /, })"
-          if [[ "$inst" == colima-ci && -n "$ci_plist" ]]; then
-            note=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
-          fi
+          note="$(lima_vm_restart_note "$inst" "$ci_job")"
         else
           who="a limactl process (pid $pid) listens on this host's TCP port 53 (${addrs// /, }), and no Colima VM's ha.pid names it (colima list shows which VMs run)"
         fi
         steps=()
         while IFS= read -r step; do
           steps+=("$step")
-        done < <(lima_vm_restart_steps "$inst" "$service" "$ci_plist" "$domain")
+        done < <(lima_vm_restart_steps "$inst" "$service" "$ci_job" "$ci_plist" "$domain")
         action "Lima override not in effect: $who — $why$note" ${lead[@]+"${lead[@]}"} ${steps[@]+"${steps[@]}"}
       done <<< "${judgment#*$'\n'}"
       ;;

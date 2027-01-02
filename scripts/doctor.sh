@@ -924,6 +924,16 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
       action_first "agent-tools deploy incomplete (dispatcher and/or a gate missing in $hook_gates_deploy_dir; agent-tools sync deploys them) and the wiring is also incomplete — commit behavior may be stage-dependent or blocked until sync and apply both complete" \
         "$hook_gates_redeploy" "$hook_gates_stays_off"
     fi
+    # The dispatcher and the gates start through `#!/usr/bin/env ruby` (#805).
+    # Only whether this PATH has one is looked at, and it is not run: git
+    # started elsewhere can have another PATH (docs/git-hook-gates.md).
+    if hook_gates_ruby="$(type -P ruby)"; then
+      ok "ruby on PATH for the dispatcher and the gates: $(display_safe "$hook_gates_ruby")"
+    elif [[ "$hook_gates_reached" == yes ]]; then
+      warn "ruby is not on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit is BLOCKED, and the other hooks fail too (docs/git-hook-gates.md)"
+    else
+      warn "ruby is not on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)"
+    fi
     item "best-effort guardrail: a repo-local core.hooksPath (husky etc.) bypasses the gates, --no-verify skips all but the git-identity check in prepare-commit-msg, and git am / an apply-backend rebase run none (docs/git-hook-gates.md)"
   else
     warn "enableGitHookGates=true but the git-hook-gates module is inactive for this profile (shims and hooksPath not managed — dangling capability)"
@@ -2205,7 +2215,7 @@ secret_read_probe_commands=(
 report_codex_rules_probes() {
   local codex_rules_dir codex_rules rules_file rules_name rules_args unmanaged_rules rules_listing_complete rules_dir_error
   local baseline_state
-  local outward_probes outward_allowed probe_failures probe verdict decision
+  local outward_probes outward_allowed probe_failures probes_run probe_unanswered probe decision
   codex_rules_dir="$HOME/.codex/rules"
   codex_rules="$codex_rules_dir/default.rules"
   # Codex loads EVERY *.rules in the rules dir, not only default.rules
@@ -2305,9 +2315,19 @@ report_codex_rules_probes() {
       outward_probes=("${outward_probe_commands[@]}" "${secret_read_probe_commands[@]}")
       outward_allowed=0
       probe_failures=0
+      probes_run=0
+      probe_unanswered=""
       for probe in "${outward_probes[@]}"; do
         # shellcheck disable=SC2086 # probes are fixed strings; word-splitting into tokens is intended
-        if verdict="$(codex execpolicy check "${rules_args[@]}" $probe 2>/dev/null)"; then
+        bounded_probe codex execpolicy check "${rules_args[@]}" $probe
+        # One that gives no answer ends the scan: each of the others could
+        # wait as long (#807).
+        if [[ -z "$probe_rc" ]]; then
+          probe_unanswered="$probe"
+          break
+        fi
+        probes_run=$((probes_run + 1))
+        if [[ "$probe_rc" == 0 ]]; then
           # Only the effective, top-level decision is authoritative. A
           # matched allow rule can coexist with a stronger forbidden rule.
           # The engine omits decision when no rules match; all other unknown
@@ -2317,7 +2337,7 @@ report_codex_rules_probes() {
             select(.decision == "allow" or .decision == "prompt" or .decision == "forbidden" or
               ((has("decision") | not) and (.matchedRules | tag) == "!!seq" and (.matchedRules | length) == 0)) |
             .decision // "no-match"
-          ' <<< "$verdict" 2>/dev/null)"; then
+          ' <<< "$probe_text" 2>/dev/null)"; then
             case "$decision" in
               allow)
                 outward_allowed=$((outward_allowed + 1))
@@ -2336,7 +2356,9 @@ report_codex_rules_probes() {
           probe_failures=$((probe_failures + 1))
         fi
       done
-      if [[ "$probe_failures" -gt 0 ]]; then
+      if [[ -n "$probe_unanswered" ]]; then
+        warn "rules-semantics scan INCOMPLETE: codex execpolicy check gave no answer within ${probe_deadline}s for '$probe_unanswered', so the scan stopped after $probes_run of ${#outward_probes[@]} probes ($probe_failures of them failed to evaluate); do NOT read this as clean"
+      elif [[ "$probe_failures" -gt 0 ]]; then
         warn "rules-semantics scan INCOMPLETE: $probe_failures of ${#outward_probes[@]} probes failed to evaluate (codex execpolicy error or invalid result — broken rules file or incompatible codex?); do NOT read this as clean"
       elif [[ "$outward_allowed" -eq 0 ]]; then
         ok "no outward/escalation/credential-display probe is auto-allowed by the live Codex rules (${#outward_probes[@]} probes over $(( ${#rules_args[@]} / 2 )) rules file(s) via codex execpolicy; $baseline_state)"
@@ -4170,13 +4192,28 @@ colima_login_service_registered() {
 # colima-<profile>) for every VM ever created, so without one no VM can
 # forward and nothing is probed; a directory that cannot be listed is "not
 # checked" (lima_instance_presence). lsof reads the kernel's socket table:
-# it opens no file and raised no privacy prompt (measured, 2026-12-06). The
-# CI runner's VM restarts through its autostart job when that job's plist
-# is there (the plist path the CI runner autostart section reads too).
+# it opens no file and raised no privacy prompt (measured, 2026-12-06).
 otel_lima_override="$otel_lima_home/_config/override.yaml"
-otel_ci_autostart_plist="$HOME/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
+# ci_autostart_job_read — ci_autostart_job is whether launchd has the CI
+# runner's autostart job loaded: "loaded", "down" (no plist, or launchctl
+# print exits 113: a person can take the job down for this login and the plist
+# stays) or "unknown" for any other answer. The steps that restart the VM
+# follow it (lima_vm_restart_steps), here and in the CI runner VM section.
+ci_autostart_label="local.dotfiles.ci-runner"
+ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
+ci_autostart_job=down
+ci_autostart_job_read() {
+  ci_autostart_job=down
+  [[ -f "$ci_autostart_plist" ]] || return 0
+  bounded_probe launchctl print "gui/$(id -u)/$ci_autostart_label"
+  case "$probe_rc" in
+    0) ci_autostart_job=loaded ;;
+    113) ;;
+    *) ci_autostart_job=unknown ;;
+  esac
+}
 report_otel_backend_dns_forward() {
-  local service=0 ci_plist="" domain="" judgment
+  local service=0 judgment rc
   case "$(lima_instance_presence "$otel_lima_home")" in
     present) ;;
     none)
@@ -4193,13 +4230,13 @@ report_otel_backend_dns_forward() {
     return 0
   fi
   colima_login_service_registered && service=1
-  if [[ -f "$otel_ci_autostart_plist" ]]; then
-    ci_plist="$otel_ci_autostart_plist"
-    domain="gui/$(id -u)"
-  fi
   bounded_probe lsof -nP -Fpcn -iTCP -sTCP:LISTEN
-  judgment="$(lima_dns_forward_state "$probe_rc" "$probe_lines")"
-  report_lima_dns_forward "$judgment" "$probe_rc" "$probe_deadline" "$otel_lima_home" "$otel_lima_override" "$service" "$ci_plist" "$domain"
+  rc="$probe_rc"
+  judgment="$(lima_dns_forward_state "$rc" "$probe_lines")"
+  # Only a VM to restart makes the job's state matter.
+  [[ "$judgment" != forwarded* ]] || ci_autostart_job_read
+  report_lima_dns_forward "$judgment" "$rc" "$probe_deadline" "$otel_lima_home" "$otel_lima_override" "$service" \
+    "$ci_autostart_job" "$ci_autostart_plist" "gui/$(id -u)"
 }
 # report_otel_backend_runtime — the runtime checks, run only when the
 # managed definition is present. Without docker or a daemon nothing else
@@ -4730,44 +4767,24 @@ ci_vm_table="dotfiles_ci_guard"
 # after a start from `mounts: null`) and runs the provision scripts again.
 # ci_vm_restart_action REASON — record REASON as an action with those steps.
 # The autostart's wrapper is applied with the VM's file: the new file must
-# not meet an old wrapper, now or at the next login. While the autostart job
-# is loaded (the next section) it goes down first and brings the VM back
-# (lima_vm_restart_steps): launchd starts the wrapper again within a minute,
-# which would start the VM from the old file between the stop and the apply,
-# and serve may be running a CI job. A job a person took down for this login
-# (its plist stays; launchctl print exits 113) stays down: the VM alone
-# restarts. With any other answer neither is known to be right, so the step
-# is to ask launchctl (Codex review, PR #734).
-ci_autostart_label="local.dotfiles.ci-runner"
-ci_autostart_plist="$HOME/Library/LaunchAgents/$ci_autostart_label.plist"
+# not meet an old wrapper, now or at the next login. What the steps do with
+# the autostart job (the next section) follows its state
+# (ci_autostart_job_read, lima_vm_restart_steps): while it is loaded, launchd
+# would also start the VM from the old file between the stop and the apply.
 ci_autostart_wrapper="$HOME/.config/dotfiles/ci-runner-autostart"
 ci_vm_restart_action() {
-  local reason="$1" domain plist="" step steps=() targets=("$ci_vm_config")
-  domain="gui/$(id -u)"
+  local reason="$1" step steps=() targets=("$ci_vm_config")
   if module_active_for_profile "$profile" ci-runner-autostart; then
     targets+=("$ci_autostart_wrapper")
   fi
-  if [[ -f "$ci_autostart_plist" ]]; then
-    bounded_probe launchctl print "$domain/$ci_autostart_label"
-    case "$probe_rc" in
-      0)
-        plist="$ci_autostart_plist"
-        reason+=" (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)"
-        ;;
-      113) ;;
-      *)
-        action "$reason (the steps depend on whether the CI runner's autostart job is loaded, and that could not be read)" \
-          "\$ launchctl print $domain/$ci_autostart_label   # loaded, or not (exit 113): then the steps for it in docs/ci-runner-vm.md"
-        return 0
-        ;;
-    esac
-  fi
+  ci_autostart_job_read
+  reason+="$(lima_vm_restart_note "colima-$ci_vm_profile" "$ci_autostart_job")"
   while IFS= read -r step; do
     steps+=("$step")
     if [[ "$step" == "\$ colima stop --profile $ci_vm_profile" ]]; then
       steps+=("$(chezmoi_apply_step "${targets[@]}")")
     fi
-  done < <(lima_vm_restart_steps "colima-$ci_vm_profile" 0 "$plist" "$domain")
+  done < <(lima_vm_restart_steps "colima-$ci_vm_profile" 0 "$ci_autostart_job" "$ci_autostart_plist" "gui/$(id -u)")
   action "$reason" "${steps[@]}"
 }
 # report_ci_vm_runtime — the profile's state, then the running VM's checks.
@@ -5417,6 +5434,13 @@ section "agent-tools (report-only)"
 # report an empty repo (#73); since agent-tools#305 it defaults to its own
 # repo, but doctor still pins --root to the resolved checkout so the
 # inspected tree is explicit on older checkouts too.
+# status.sh is run through bounded_probe (#807). It took 2.5 seconds on a Mac
+# with 10 CPUs at load 28, so its deadline is far above that, as chezmoi's.
+agent_tools_status_deadline=30
+agent_tools_status_ask() {
+  local probe_deadline="$agent_tools_status_deadline"
+  bounded_probe "$agent_tools_status" --root "$agent_tools_dir" --json
+}
 if [[ "$(capability_value "$profile" enableAiPolicy)" != "true" ]]; then
   ok "AI policy disabled; skipping agent-tools check"
 else
@@ -5435,9 +5459,12 @@ else
     ok "agent-tools present; status read disabled (set enableAgentToolsStatus=true to let doctor run its status.sh)"
   elif [[ ! -x "$agent_tools_status" ]]; then
     warn "agent-tools present but scripts/status.sh is missing or not executable"
-  elif ! status_json="$("$agent_tools_status" --root "$agent_tools_dir" --json 2>/dev/null)" || [[ -z "$status_json" ]]; then
+  elif agent_tools_status_ask; [[ -z "$probe_rc" ]]; then
+    warn "agent-tools status.sh gave no answer within ${agent_tools_status_deadline}s (skipping summary)"
+  elif [[ "$probe_rc" != 0 || -z "$probe_lines" ]]; then
     warn "agent-tools status.sh produced no usable output (skipping summary)"
   else
+    status_json="$probe_lines"
     # Null-safe queries plus `|| true` keep doctor report-only even if
     # the JSON is malformed (a failed substitution would trip set -e).
     sj() { display_safe "$(printf '%s' "$status_json" | yq -p json "$1" 2>/dev/null || true)"; }

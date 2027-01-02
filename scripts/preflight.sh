@@ -340,6 +340,13 @@ elif [[ "$hook_gates_on" == "true" ]]; then
   else
     ok "agent-tools deploy complete: apply arms the commit gates (fail-closed on the normal git commit path)"
   fi
+  # The dispatcher and the gates start through `#!/usr/bin/env ruby` (#805).
+  # Only whether this PATH has one is looked at, as in doctor.
+  if hook_gates_ruby="$(type -P ruby)"; then
+    ok "ruby on PATH for the dispatcher and the gates: $(display_safe "$hook_gates_ruby")"
+  else
+    warn "ruby is not on PATH, and the dispatcher and the gates start through env ruby: once apply arms them, every git commit run with this PATH fails; put a ruby on PATH before apply (docs/git-hook-gates.md)"
+  fi
   if command -v git >/dev/null 2>&1; then
     # The managed value lives in the INCLUDED hooks.gitconfig (#196).
     hook_gates_setting="$(git_path_setting core.hooksPath)"
