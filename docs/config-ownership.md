@@ -73,8 +73,8 @@ build / sync)あり、さらにどちらにも属さない unmanaged なファ�
    dotfiles の template を変更して PR。live の `~/.claude/settings.json` を直接編集
    しない(managed-wins。`chezmoi apply` で戻る)。新しい session の model と effort は、
    `.chezmoidata/profiles.yaml` の `claudeLaunchBaseline` を変えて PR(#539)。`/model` で変えても、次に
-   zsh から `claude` で始めた session は基準に戻る。apply で残る live の `model`(#360)が効くのは、関数を通らない起動と、
-   基準の file が無い machine。
+   zsh から `claude` で始めた session は基準に戻る。apply で残る live の `model`(#360)が効くのは、起動のときに model を
+   明示せず、関数も基準の `--model` を足さないとき(足さない条件は [shell](shell.md#claude-の新しい-session-の基準539))。
 2. skill / 指示文 / hook スクリプトの中身を変えたい → agent-tools(herdr hook の body は herdr の
    release。手で編集しない — `herdr integration install` で上書きされる)。
 3. 参照先・個人 context を変えたい → ユーザー手書きファイル(agent は書き換えず、
