@@ -57,11 +57,11 @@ config.local は **github.com に接続したときしか読まれない**(他 h
 
 1. **棚卸し**: 現 `~/.ssh/config` の中身を確認する(host alias、`IdentityAgent`、`HostName` 等)。
 2. **backup / 退避**: machine 固有の host を `~/.ssh/config.local` に移す。
-   次の command は、まず丸ごと退避する(現挙動を保てる)。`config.local` が既にあるときと、`~/.ssh/config` が
-   `config.local` を読む形のとき(managed 版はこの形)は、コピーしない。前の host の一覧を上書きするか、自分を
-   Include し続ける `config.local` になって、どの host への ssh も失敗するため(#793)。
+   次の command は、まず丸ごと退避する(現挙動を保てる)。`config.local` が既にあるときと、`~/.ssh/config` に
+   `Include` があるとき(managed 版にもある)は、コピーしない。前の host の一覧を上書きするか、`config.local` が自分を
+   Include し続けて、どの host への ssh も失敗しうるため(#793)。
    ```sh
-   if [ -e ~/.ssh/config.local ] || grep -qi 'include.*config\.local' ~/.ssh/config; then
+   if [ -e ~/.ssh/config.local ] || grep -qiE '^[[:space:]]*include[[:space:]=]' ~/.ssh/config; then
      echo "コピーしない。要る host だけを ~/.ssh/config.local に手で移す"
    else
      cp ~/.ssh/config ~/.ssh/config.local

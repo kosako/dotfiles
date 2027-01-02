@@ -25,10 +25,10 @@
 
 remote URL から credential を取り除き、credential helper(macOS keychain、`gh auth` など)に移す。
 
-1. どの file のどの key に URL があるかを見る。値は出ない。
+1. どの file のどの key に URL があるかを見る。値は出ない。`remote.<remote>.url` と `remote.<remote>.pushurl` を探す。
 
    ```sh
-   git -C <repo> config --local --includes --show-origin --name-only --get-regexp '^remote\.<remote>\.(url|pushurl)$'
+   git -C <repo> config --local --includes --show-origin --name-only --get-regexp '^remote\..*\.(url|pushurl)$'
    ```
 
 2. `url` を、credential を含まない URL に置き換える。managed な設定の `die` は、credential の入った remote を直す
@@ -46,7 +46,8 @@ remote URL から credential を取り除き、credential helper(macOS keychain�
 
 4. `doctor.sh` をもう一度走らせ、その remote の警告が消えたことを見る。
 
-1 に `.git/config` 以外の file が出たときは、`set-url` ではその file の値が残るので、その file を手で直す。
+1 に `.git/config` 以外の file が出たときと、同じ key が 2 回以上出たときは、`set-url` では直しきれない。1 に出た file を
+手で直す。
 この操作は手動で行う。script からは実行しない。手順の command は `scripts/test-gitconfig.sh` が managed な設定の下で
 走らせて見る。
 

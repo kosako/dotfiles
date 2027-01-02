@@ -416,22 +416,21 @@ steps=()
 while IFS= read -r line; do
   steps+=("$line")
 done < <(sed -n '/^## 検出された場合の対処$/,/^## /s/^ *\(git .*\)$/\1/p' "$steps_doc")
-# run_step TEXT — one command of the doc with its placeholders filled in. The
-# words are split here, not by eval: a quote is dropped, nothing is expanded.
+# run_step TEXT — one command of the doc with its placeholders filled in, run
+# by sh as if it were pasted: a quote the doc lost shows here.
 run_step() {
-  local words text="$1"
-  text="${text//<repo>/$steps_repo}"
+  local text="$1" repo
+  repo="$(shell_single_quote "$steps_repo")"
+  text="${text//<repo>/$repo}"
   text="${text//<remote>/origin}"
   text="${text//<credential を含まない URL>/https://invalid.example/repo.git}"
-  text="${text//\'/}"
-  read -r -a words <<< "$text"
-  run_fixture "${words[@]}"
+  run_fixture sh -c "$text"
 }
 if [[ "${#steps[@]}" -ne 3 ]]; then
   fail "test failed: docs/supply-chain-git.md must hold the 3 commands that take a credential out, got ${#steps[@]}"
   status=1
 else
-  steps_keys="$(run_step "${steps[0]}")"
+  steps_keys="$(run_step "${steps[0]}" 2>&1)" || steps_keys="exit $?: $steps_keys"
   if [[ "$steps_keys" == $'file:.git/config\tremote.origin.url\nfile:.git/config\tremote.origin.pushurl' ]]; then
     ok "test passed: the documented first step names the keys and shows no value"
   else

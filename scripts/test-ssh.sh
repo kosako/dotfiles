@@ -185,11 +185,19 @@ if [[ "$move_block" != *"cp ~/.ssh/config ~/.ssh/config.local"* ]]; then
   fail "test failed: docs/ssh.md no longer holds the copy of the migration steps"
   status=1
 else
-  printf 'Host old-vm\n  HostName 10.1.2.3\n' > "$base/move-old"
-  move_case "no config.local yet -> the hosts are copied" first "$base/move-old" "" "$(cat "$base/move-old")"
-  move_case "a config.local is there -> not overwritten" kept "$base/move-old" "Host mine" "Host mine"
+  printf 'Host old-vm\n  HostName 10.1.2.3\n' > "$base/conf-old"
+  move_case "no config.local yet -> the hosts are copied" first "$base/conf-old" "" "$(cat "$base/conf-old")"
+  move_case "a config.local is there -> not overwritten" kept "$base/conf-old" "Host mine" "Host mine"
   move_case "the managed config -> not copied into the file it includes" managed "$on_cfg" "" ""
   move_case "the managed config and a config.local -> not overwritten" both "$on_cfg" "Host mine" "Host mine"
+  # An Include that reads config.local without naming it, in the forms ssh
+  # takes: a pattern, and a keyword in another case joined by "=".
+  printf 'Include config.*\nHost old-vm\n  HostName 10.1.2.3\n' > "$base/conf-glob"
+  move_case "an Include with a pattern -> not copied" glob "$base/conf-glob" "" ""
+  printf 'Host old-vm\n  HostName 10.1.2.3\n\tinclude="config.local"\n' > "$base/conf-equals"
+  move_case "an include=... -> not copied" equals "$base/conf-equals" "" ""
+  printf '# Include nothing here\nHost include-vm\n  HostName 10.1.2.3\n' > "$base/conf-comment"
+  move_case "the word in a comment or a host name -> the hosts are copied" comment "$base/conf-comment" "" "$(cat "$base/conf-comment")"
 fi
 
 if [[ "$status" -eq 0 ]]; then
