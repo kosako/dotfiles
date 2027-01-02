@@ -72,7 +72,7 @@ fi
 #    and then missing chezmoi must each produce the intended refusal (exit 1).
 #    The yq refusal must stop before profile resolution can also fail with exit 1.
 fixture_bin="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-install-test.XXXXXX")"
-trap 'rm -rf "$fixture_bin"' EXIT
+on_suite_exit 'rm -rf "$fixture_bin"'
 # installer の run には空の fixture HOME を渡す (実 home の設定を読ませない)。
 fixture_home="$fixture_bin/home"
 mkdir -p "$fixture_home"
@@ -470,4 +470,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "install-packages tests passed"
 fi
-exit "$status"
+suite_end "$status"

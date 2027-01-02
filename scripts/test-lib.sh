@@ -17,6 +17,32 @@
 # helpers edit the YAML structurally via yq and fail closed when the target
 # does not exist.
 
+# on_suite_exit [COMMAND] / suite_end [STATUS] — every suite calls the first
+# once, in place of `trap COMMAND EXIT`, and the second as its last line, in
+# place of `exit STATUS`. COMMAND is the suite's cleanup.
+#
+# bash 3.2 exits 0 when set -u stops a script that has an EXIT trap (the trap
+# sees $? = 0), so a suite stopped halfway, say by an empty array it expands,
+# would pass: the rest of its cases skipped and the failures before it lost
+# (#694, #791). A suite therefore passes only by way of suite_end. A cleanup
+# that fails under set -e still fails the suite, as it does in a plain trap.
+# test-shell-syntax.sh checks that every suite uses both.
+on_suite_exit() {
+  suite_reached_end="" suite_exit_rc=0
+  # shellcheck disable=SC2064 # COMMAND is the caller's text, run in the trap
+  trap "suite_exit_rc=\$?; ${1:-:}; suite_exit_check" EXIT
+}
+suite_exit_check() {
+  if [[ -z "$suite_reached_end" && "$suite_exit_rc" -eq 0 ]]; then
+    fail "the suite stopped before its last line; the cases after that did not run"
+    exit 1
+  fi
+}
+suite_end() {
+  suite_reached_end=1
+  exit "${1:-0}"
+}
+
 # set_capability_all ROOT CAP VALUE
 # Set CAP to VALUE for every profile in ROOT/.chezmoidata/profiles.yaml.
 # All-profiles on purpose: the flip sites want fixtures independent of any

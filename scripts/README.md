@@ -69,6 +69,9 @@ bash が入る前に preflight が走り、最小の PATH で起動された age
   error になる。
 - macOS の userland(BSD の `mktemp` / `sed` / `stat` / `date`)で動かす。GNU だけの option を使わない。BSD の `mktemp` は
   template が無いと `TMPDIR` を見ないので、template を付ける(#372)。
+- `test-*.sh` は、`trap … EXIT` の代わりに `on_suite_exit` を、最後の行の `exit` の代わりに `suite_end` を使う
+  (`test-lib.sh`)。EXIT trap のある script が `set -u` で止まると、3.2 は exit 0 で終わる。途中で止まった test を、成功に
+  数えないため(#791)。`test-shell-syntax.sh` が、どの test も使っていることを見る。
 - 1 行目は `#!/usr/bin/env bash` にする。source して使うだけの library(`lib-policy.sh`・`test-lib.sh`)も同じ。
   agent-tools の品質ループの hook は、編集した `.sh` を shebang だけで見分け、bash なら `/bin/bash -O extglob -n`、それ以外は
   `/bin/sh -n` で読む(agent-tools#821)。sh は process substitution を読めないので、shebang の無い script は編集のたびに

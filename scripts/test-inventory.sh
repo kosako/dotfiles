@@ -15,7 +15,7 @@ source "$SCRIPT_DIR/test-lib.sh"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-inventory-test.XXXXXX")"
 # The #576 case takes search permission away from a dir; give it back first
 # so an interrupted run still removes the whole fixture.
-trap 'chmod -R u+rwX "$fixture" 2>/dev/null || true; rm -rf "$fixture"' EXIT
+on_suite_exit 'chmod -R u+rwX "$fixture" 2>/dev/null || true; rm -rf "$fixture"'
 mkdir -p "$fixture/bin" "$fixture/repo/scripts" "$fixture/repo/.chezmoidata" \
   "$fixture/gobin" "$fixture/gopath/bin" "$fixture/caller" "$fixture/home"
 cp "$SCRIPT_DIR/lib-policy.sh" "$SCRIPT_DIR/install-packages.sh" "$fixture/repo/scripts/"
@@ -715,3 +715,4 @@ if ! grep -Fq 'catalog uses YAML anchors, aliases or merge keys (<<); skipping d
   exit 1
 fi
 ok "catalog drift warns and judges no entry when the catalog uses a merge key (exit 0)"
+suite_end

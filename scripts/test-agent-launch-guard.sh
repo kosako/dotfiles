@@ -36,7 +36,7 @@ status=0
 fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-agent-guard-test space's.XXXXXX")"
 # Case 7 makes a directory unsearchable: open the modes again first, or
 # rm -rf could not enter it.
-trap 'chmod -R u+rwX "$fixture_root" 2>/dev/null || true; rm -rf "$fixture_root"' EXIT
+on_suite_exit 'chmod -R u+rwX "$fixture_root" 2>/dev/null || true; rm -rf "$fixture_root"'
 fixture_root="$(cd -P "$fixture_root" && pwd)"
 h="$fixture_root/home"
 outside="$fixture_root/outside"
@@ -384,4 +384,4 @@ mkdir "$baseline_file"
 expect_claude_args "baseline is a directory" ' [-p]' -p
 rmdir "$baseline_file"
 
-exit "$status"
+suite_end "$status"

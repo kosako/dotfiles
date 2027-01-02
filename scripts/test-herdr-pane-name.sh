@@ -46,6 +46,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
 source "$SCRIPT_DIR/lib-policy.sh"
+# shellcheck source=scripts/test-lib.sh
+source "$SCRIPT_DIR/test-lib.sh"
 
 zsh_bin="$(command -v zsh || true)"
 [[ -n "$zsh_bin" ]] || { fail "zsh is required for the herdr pane name tests"; exit 1; }
@@ -55,7 +57,7 @@ python_bin="$(command -v python3 || true)"
 ZSHRC_SOURCE="$DOTFILES_ROOT/dot_zshrc"
 status=0
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-herdr-pane-name.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+on_suite_exit 'rm -rf "$fixture"'
 mkdir -p "$fixture/bin" "$fixture/nojq" "$fixture/noherdr" "$fixture/home" "$fixture/cases" "$fixture/work"
 
 # Extract the block. Each marker must be there exactly once, and the block must
@@ -528,4 +530,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "herdr pane name tests passed"
 fi
-exit "$status"
+suite_end "$status"

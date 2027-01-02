@@ -74,7 +74,7 @@ cleanup() {
   chmod -R u+rwx "$tmp" 2>/dev/null || true
   rm -rf "$tmp"
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # pass NAME / flunk NAME — one case's result.
 pass() { ok "test passed: $1"; }
@@ -1786,4 +1786,4 @@ esac
 if [[ "$status" -eq 0 ]]; then
   ok "streamdeck-heal tests passed"
 fi
-exit "$status"
+suite_end "$status"

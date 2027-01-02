@@ -25,6 +25,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
 source "$SCRIPT_DIR/lib-policy.sh"
+# shellcheck source=scripts/test-lib.sh
+source "$SCRIPT_DIR/test-lib.sh"
 
 zsh_bin="$(command -v zsh || true)"
 [[ -n "$zsh_bin" ]] || { fail "zsh is required for the interactive zshrc tests"; exit 1; }
@@ -33,7 +35,7 @@ python_bin="$(command -v python3 || true)"
 
 status=0
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-zshrc-interactive.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+on_suite_exit 'rm -rf "$fixture"'
 # The path as a shell in it shows it (TMPDIR may end in a slash).
 fixture="$(cd "$fixture" && pwd)"
 work="$fixture/work"
@@ -230,4 +232,4 @@ if [[ "$status" -ne 0 ]]; then
 else
   ok "interactive zshrc tests passed"
 fi
-exit "$status"
+suite_end "$status"

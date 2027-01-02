@@ -17,7 +17,7 @@ source "$SCRIPT_DIR/test-lib.sh"
 status=0
 
 fixture_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-preflight-test.XXXXXX")"
-trap 'rm -rf "$fixture_home"' EXIT
+on_suite_exit 'rm -rf "$fixture_home"'
 
 # profile_paths PROFILE — "MODULE PATH" for every path its active modules
 # declare; profile_path_count PROFILE — how many.
@@ -1114,4 +1114,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "preflight tests passed"
 fi
-exit "$status"
+suite_end "$status"

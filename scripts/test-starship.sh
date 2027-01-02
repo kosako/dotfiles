@@ -127,7 +127,7 @@ fi
 section "fixture checks: git identity classification"
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-starship-test.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+on_suite_exit 'rm -rf "$fixture"'
 fixture="$(cd "$fixture" && pwd -P)"
 mkdir -p "$fixture/home/.config/git" "$fixture/xdg" "$fixture/empty-template" "$fixture/outside"
 
@@ -368,4 +368,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "starship tests passed"
 fi
-exit "$status"
+suite_end "$status"

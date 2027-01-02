@@ -86,7 +86,7 @@ cleanup() {
   chmod -R u+rwX "$fixture_home" 2>/dev/null || true
   rm -rf "$fixture_home" || true
 }
-trap 'trap "" INT TERM; cleanup' EXIT
+on_suite_exit 'trap "" INT TERM; cleanup'
 trap 'trap "" INT TERM; cleanup; trap - INT; kill -INT $$' INT
 trap 'trap "" INT TERM; cleanup; trap - TERM; kill -TERM $$' TERM
 [[ -z "${SUITE_INTERRUPT_CUE:-}" ]] || suite_interrupt_inner "$SUITE_INTERRUPT_CUE" "$fixture_home"
@@ -3309,4 +3309,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "private-backup tests passed"
 fi
-exit "$status"
+suite_end "$status"

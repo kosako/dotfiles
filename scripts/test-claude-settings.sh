@@ -78,7 +78,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # Renders use render_personal_into (test-lib.sh): the caller mktemps the
 # root and registers it in tmp_roots, then reads the rendered
@@ -2570,4 +2570,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "claude settings tests passed"
 fi
-exit "$status"
+suite_end "$status"

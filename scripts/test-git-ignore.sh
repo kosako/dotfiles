@@ -40,7 +40,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # Renders use render_profile_into (test-lib.sh): the caller mktemps ROOT and
 # registers it in tmp_roots (caller-creates-root contract, see the #150 note
@@ -190,4 +190,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "git-ignore tests passed"
 fi
-exit "$status"
+suite_end "$status"

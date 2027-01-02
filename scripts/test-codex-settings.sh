@@ -61,7 +61,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # Renders use render_personal_into (test-lib.sh): the caller mktemps the
 # root and registers it in tmp_roots, then inspects ROOT/home
@@ -856,4 +856,4 @@ check_codex_profile_off worker review codexWorkerEffort
 if [[ "$status" -eq 0 ]]; then
   ok "codex settings tests passed"
 fi
-exit "$status"
+suite_end "$status"

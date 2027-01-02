@@ -53,7 +53,7 @@ check_state "unrecorded comes before absent" "unrecorded" "" 0 ""
 # A `*` in the output must stay a word: with pathname expansion it would
 # match the file named like the checked version in the current directory.
 glob_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-versions-test.XXXXXX")"
-trap 'rm -rf "$glob_dir"' EXIT
+on_suite_exit 'rm -rf "$glob_dir"'
 : > "$glob_dir/1.2.3"
 glob_state="$(cd "$glob_dir" && cli_checked_version_state 1.2.3 1 "*")"
 if [[ "$glob_state" == unreadable ]]; then
@@ -97,4 +97,4 @@ else
   status=1
 fi
 
-exit "$status"
+suite_end "$status"

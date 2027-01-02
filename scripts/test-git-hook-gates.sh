@@ -63,7 +63,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 # The complete deploy — four scripts since agent-tools#281 added the
 # git-identity gate to the pre-commit stage (#239). Must match the probe list
@@ -740,4 +740,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "git hook gates tests passed"
 fi
-exit "$status"
+suite_end "$status"

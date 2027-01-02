@@ -47,7 +47,7 @@ check_state "human_review of another check needs attention" attention agent_tool
 
 section "unit: the step that applies one target (#764)"
 step_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-doctor-states.XXXXXX")"
-trap 'rm -rf "$step_dir"' EXIT
+on_suite_exit 'rm -rf "$step_dir"'
 mkdir -p "$step_dir/there"
 check_state "the parent is there: no -P, which would change its mode" "\$ chezmoi apply $(shell_quote_safe "$step_dir/there/f")" chezmoi_apply_step "$step_dir/there/f"
 check_state "the parent is missing" "\$ chezmoi apply -P $(shell_quote_safe "$step_dir/none/f")" chezmoi_apply_step "$step_dir/none/f"
@@ -1108,4 +1108,4 @@ else
   ok "test skipped: reading a plist needs plutil (macOS) and jq"
 fi
 
-exit "$status"
+suite_end "$status"

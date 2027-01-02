@@ -26,7 +26,7 @@ status=0
 
 # All cases exercise a fixture path containing both whitespace and a quote.
 fixture_home="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-gclone-test space's.XXXXXX")"
-trap 'rm -rf "$fixture_home"' EXIT
+on_suite_exit 'rm -rf "$fixture_home"'
 
 # Extract exactly one marker-delimited function body from the managed source.
 # The guards make extraction failures loud instead of vacuous: exactly one
@@ -171,4 +171,4 @@ run_gclone "unterminated malformed last line falls through to abort" 1 "" \
 if [[ "$status" -eq 0 ]]; then
   ok "gclone tests passed"
 fi
-exit "$status"
+suite_end "$status"

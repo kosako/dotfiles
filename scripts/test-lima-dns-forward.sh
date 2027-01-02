@@ -45,7 +45,7 @@ source "$SCRIPT_DIR/test-lib.sh"
 
 status=0
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-lima-dns.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+on_suite_exit 'rm -rf "$tmp"'
 
 # lsof -Fpcn fields for one process: PID COMMAND then FD NAME pairs.
 lsof_proc() {
@@ -256,4 +256,4 @@ check_report "an unchecked listing is a warning with lsof's exit, not ok" unchec
 check_report "no answer in time names the limit" unchecked "" "$override" 0 "" \
   "[warn] Lima override not checked: lsof did not list this host's listening TCP sockets in a form doctor reads (exit none within 10s), so a VM forwarding its DNS port 53 cannot be ruled out"
 
-exit "$status"
+suite_end "$status"

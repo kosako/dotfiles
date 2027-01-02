@@ -36,6 +36,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib-policy.sh
 source "$SCRIPT_DIR/lib-policy.sh"
+# shellcheck source=scripts/test-lib.sh
+source "$SCRIPT_DIR/test-lib.sh"
 
 zsh_bin="$(command -v zsh || true)"
 [[ -n "$zsh_bin" ]] || { fail "zsh is required for the ai-clip tests"; exit 1; }
@@ -43,7 +45,7 @@ zsh_bin="$(command -v zsh || true)"
 ZSHRC_SOURCE="$DOTFILES_ROOT/dot_zshrc"
 status=0
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-ai-clip.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+on_suite_exit 'rm -rf "$fixture"'
 mkdir -p "$fixture/tmp" "$fixture/bin" "$fixture/nobin" "$fixture/home" "$fixture/cases"
 
 # Extract exactly the helper functions (strip / copy / run) from the managed
@@ -625,4 +627,4 @@ fi
 if [[ "$status" -eq 0 ]]; then
   ok "ai-clip tests passed"
 fi
-exit "$status"
+suite_end "$status"

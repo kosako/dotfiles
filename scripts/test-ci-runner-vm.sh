@@ -46,7 +46,7 @@ cleanup() {
     [[ -n "$dir" ]] && rm -rf "$dir"
   done
 }
-trap cleanup EXIT
+on_suite_exit cleanup
 
 managed_rel=".colima/ci/colima.yaml"
 # The guard the provision script loads: its own nftables table, the drop of
@@ -506,4 +506,4 @@ else
   status=1
 fi
 
-exit "$status"
+suite_end "$status"
