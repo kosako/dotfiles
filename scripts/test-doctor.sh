@@ -7606,10 +7606,8 @@ hg_expect "wired + complete deploy -> all ok" -- \
 #        ruby on PATH its path is an ok line, without one a warning that says
 #        whether commits are blocked now or once the gates are wired, also
 #        with the rest complete. The PATH without one is the system
-#        directories less ruby, and yq and git.
-hg_ruby="$(type -P ruby)"
-hg_expect "wired + complete deploy, a ruby on PATH -> ok naming it" -- \
-  "[ok] ruby on PATH for the dispatcher and the gates: $hg_ruby" ! "ruby is not on PATH"
+#        directories less ruby, and yq and git; the one with one puts a stub
+#        in front of it. A file ruby that cannot be executed is none.
 hg_noruby="$fixture_home/hg-noruby"
 mkdir -p "$hg_noruby"
 ln -s /bin/* "$hg_noruby/"
@@ -7620,15 +7618,24 @@ ln -sf "$(command -v git)" "$hg_noruby/git"
 for host_tool in op herdr codex opencode brew npm gh; do
   ln -sf "$host_stub_dir/bin/$host_tool" "$hg_noruby/$host_tool"
 done
+mkdir "$fixture_home/hg-ruby"
+printf '#!/bin/sh\nexit 1\n' > "$fixture_home/hg-ruby/ruby"
+chmod +x "$fixture_home/hg-ruby/ruby"
+hg_path="$fixture_home/hg-ruby:$hg_noruby" hg_expect "wired + complete deploy, a ruby on PATH -> ok naming it" -- \
+  "[ok] ruby on PATH for the dispatcher and the gates: $fixture_home/hg-ruby/ruby" ! "no executable ruby on PATH"
 hg_path="$hg_noruby" hg_expect "wired + complete deploy, no ruby on PATH -> commits are blocked" -- \
   "$hg_all_ok" "$hg_complete" \
-  "[warn] ruby is not on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit is BLOCKED, and the other hooks fail too (docs/git-hook-gates.md)" \
+  "[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit is BLOCKED, and the other hooks fail too (docs/git-hook-gates.md)" \
   ! "[ok] ruby on PATH"
 hg_setup 0 "${hg_all[@]}"
 hg_path="$hg_noruby" hg_expect "not wired, no ruby on PATH -> commits fail once the gates are wired" -- \
-  "[warn] ruby is not on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)" \
+  "[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)" \
   ! "[ok] ruby on PATH" "is BLOCKED"
-rm -rf "$hg_noruby"
+chmod -x "$fixture_home/hg-ruby/ruby"
+hg_path="$fixture_home/hg-ruby:$hg_noruby" hg_expect "a ruby on PATH that is not executable -> as without one" -- \
+  "[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)" \
+  ! "[ok] ruby on PATH"
+rm -rf "$hg_noruby" "$fixture_home/hg-ruby"
 # HG-1b) the same with one pass-through shim (pre-push) gone -> that shim is
 #        named, and the all-present line is not claimed.
 hg_setup 1 "${hg_all[@]}"

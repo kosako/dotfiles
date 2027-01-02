@@ -927,12 +927,12 @@ if [[ "$(capability_value "$profile" enableGitHookGates)" == "true" ]]; then
     # The dispatcher and the gates start through `#!/usr/bin/env ruby` (#805).
     # Only whether this PATH has one is looked at, and it is not run: git
     # started elsewhere can have another PATH (docs/git-hook-gates.md).
-    if hook_gates_ruby="$(type -P ruby)"; then
+    if hook_gates_ruby="$(ruby_on_path)"; then
       ok "ruby on PATH for the dispatcher and the gates: $(display_safe "$hook_gates_ruby")"
     elif [[ "$hook_gates_reached" == yes ]]; then
-      warn "ruby is not on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit is BLOCKED, and the other hooks fail too (docs/git-hook-gates.md)"
+      warn "no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit is BLOCKED, and the other hooks fail too (docs/git-hook-gates.md)"
     else
-      warn "ruby is not on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)"
+      warn "no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)"
     fi
     item "best-effort guardrail: a repo-local core.hooksPath (husky etc.) bypasses the gates, --no-verify skips all but the git-identity check in prepare-commit-msg, and git am / an apply-backend rebase run none (docs/git-hook-gates.md)"
   else

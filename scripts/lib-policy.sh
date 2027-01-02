@@ -3808,6 +3808,16 @@ git_hook_gate_script_armable() {
   (( (8#$mode / 64) % 2 == 1 ))
 }
 
+# ruby_on_path — the ruby that `#!/usr/bin/env ruby` starts with this PATH
+# (#805); fails when there is none. With no executable one on PATH, type -P
+# names a file that only has the name, which env cannot start.
+ruby_on_path() {
+  local path
+  path="$(type -P ruby)" || return 1
+  [[ -f "$path" && -x "$path" ]] || return 1
+  printf '%s\n' "$path"
+}
+
 # git_hook_shim_managed SHIM STAGE — whether the file SHIM is still the
 # managed git-hook-gates shim for STAGE (#615, #646). Every shim rendered from
 # .chezmoitemplates/git-hook-shim is a `#!/bin/sh` line, comment lines and the
