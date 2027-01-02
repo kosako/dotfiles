@@ -84,6 +84,14 @@ if ! command -v yq >/dev/null 2>&1; then
   notify "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"
   exit 1
 fi
+# The same with a yq older than 4.54.1: its expressions have no if, which the
+# reads below use, so every sound record would be moved aside as unreadable
+# and every backup taken again (#798). Tried, not read from the version.
+if [[ "$(yq -n 'if true then "ok" else "no" end' 2>/dev/null)" != ok ]]; then
+  say "not backing up: this yq cannot read the record; yq 4.54.1 or later is needed ($(command -v yq): $(yq --version 2>&1 | head -n 1))"
+  notify "Automatic backup did not run: yq 4.54.1 or later is needed. See ~/Library/Logs/dotfiles-private-backup.log"
+  exit 1
+fi
 
 int_re='^(0|[1-9][0-9]{0,14})$'
 exit_re='^(0|[1-9][0-9]{0,2}|null)$'

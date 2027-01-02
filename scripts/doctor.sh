@@ -1726,6 +1726,12 @@ pba_time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 pba_day_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 pba_int_re='^(0|[1-9][0-9]{0,14})$'
 pba_name_re='^private-backup-auto-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.age$'
+# yq_has_if — whether the yq on PATH takes if in an expression (4.54.1 and
+# later do). Asked only after a read failed, to tell a yq that cannot read a
+# sound file from a file that is not sound (#798).
+yq_has_if() {
+  [[ "$(yq -n 'if true then "ok" else "no" end' 2>/dev/null)" == ok ]]
+}
 # report_pba_record CONFIGURED — the wrapper's record. With CONFIGURED 0 (no
 # destination file: the job is stopped) nothing is warned about its age.
 # Every field must have the JSON type and the form the wrapper writes, and
@@ -1780,6 +1786,11 @@ report_pba_record() {
       (if (.pending_archive | tag) == "!!str" then .pending_archive else "x" end),
       "."
     ] | join("|")' "$pba_record" 2>/dev/null)"; then
+    if [[ -f "$pba_record" && ! -L "$pba_record" ]] && ! yq_has_if; then
+      action "private-backup auto: record $pba_record not checked: the yq on PATH cannot read it (yq 4.54.1 or later is needed), and the wrapper backs nothing up with such a yq" \
+        "update yq (Homebrew's: brew upgrade yq), then run doctor.sh again"
+      return 0
+    fi
     warn "private-backup auto: record $pba_record unreadable (the wrapper moves it aside and starts a new count at its next run)"
     return 0
   fi
@@ -4372,6 +4383,10 @@ report_otel_backend_env() {
           then error("not a plain NAME: single-line string")
           else .key + "=" + .value
         end)' "$otel_compose" 2>/dev/null)" || [[ -z "$want" ]]; then
+    if ! yq_has_if; then
+      warn "otel backend environment not checked: the yq on PATH cannot read the definition's (yq 4.54.1 or later is needed)"
+      return 0
+    fi
     warn "otel backend environment not checked: $otel_compose does not set its environment as a map of single-line strings"
     return 0
   fi

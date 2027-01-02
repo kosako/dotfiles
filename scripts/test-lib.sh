@@ -246,6 +246,19 @@ ci_gate() {
   fi
 }
 
+# write_old_yq FILE — a yq at FILE that fails on an expression with if, as a
+# v4 older than 4.54.1 does, and is the real yq otherwise (#798).
+write_old_yq() {
+  cat > "$1" <<SH
+#!/bin/sh
+[ "\$*" = --version ] && { echo "yq (https://github.com/mikefarah/yq/) version v4.53.6"; exit 0; }
+case " \$* " in
+  *"if "*" then "*) echo "Error: 1:1: invalid input text \\"if\\"" >&2; exit 1 ;;
+esac
+exec $(shell_single_quote "$(command -v yq)") "\$@"
+SH
+  chmod 755 "$1"
+}
 # yq_batch_ready — whether the yq on PATH is 4.54.1 or later, which the
 # batched policy reads of lib-policy.sh need (if / elif / else / end, #695).
 # An older v4 reads every entry per entry with the same results, so the
