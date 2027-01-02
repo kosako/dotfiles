@@ -29,21 +29,23 @@
        exists") and suggests --force; pre-commit install refuses to run
        while core.hooksPath is set. Never --force: every repo shares these
        shims, so the LFS hooks would replace the pre-push / post-checkout /
-       post-commit / post-merge shims, and every repo would lose the gates
-       and the chain to its own .git/hooks for those stages. The tool's
-       hook belongs in the repo's .git/hooks/<stage>, which the shim chains
-       to; the exact per-tool steps are unverified (docs/git-hook-gates.md).
-       doctor warns when a shim no longer carries its dispatcher exec line,
-       and chezmoi apply restores it. */ -}}
+       post-commit / post-merge shims, and every repo would lose the chain
+       to its own .git/hooks for those stages (they have no gate; the commit
+       gates stay). The tool's hook belongs in the repo's .git/hooks/<stage>,
+       which the shim chains to, or, from git 2.54, in the repo's own config
+       as hook.<name>.event / command; the exact per-tool steps are
+       unverified (docs/git-hook-gates.md). doctor warns when a shim no
+       longer has the form rendered here, and chezmoi apply restores it. */ -}}
 {{- if and (index $caps "enableGitHookGates") $armed -}}
 # Managed by chezmoi from kosako/dotfiles (git-hook-gates, #196).
 # Read via the unconditional [include] in ~/.gitconfig. Points every repo's
 # hooks at the managed shim directory; the shims run the personal gates
 # (pre-commit / commit-msg, and git-identity alone in pre-merge-commit /
 # prepare-commit-msg) and chain to the repo's own .git/hooks/<stage>.
-# Of the stages without a shim, the repo hooks of reference-transaction,
-# post-index-change, push-to-checkout and proc-receive do not run while this
-# is set (git looks for them only in the core.hooksPath directory).
+# Of the stages without a shim, a hook in the repo's .git/hooks for
+# reference-transaction, post-index-change, push-to-checkout or proc-receive
+# does not run while this is set. From git 2.54 the first three run when the
+# repo's own config defines them (hook.<name>.event / command).
 # fsmonitor-watchman is unaffected: git runs it from the path in
 # core.fsmonitor, not from the hooks directory (docs/git-hook-gates.md).
 [core]

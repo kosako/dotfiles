@@ -41,7 +41,8 @@ agent-tools が build / sync で配備し(実体 = agent-tools・配線 = dotfil
   `.git/hooks/<stage>`(linked worktree でも common dir 側)へ chain するので、shim を置いた stage の既存
   repo hook は動き続ける(契約の詳細は agent-tools 側 doc)。shim を置いていない 5 stage は、hook の呼ばれ方で
   2 つに分かれる。`reference-transaction` / `post-index-change` / `push-to-checkout` / `proc-receive` の 4 つは、
-  git が `core.hooksPath` の directory だけで探す。このため、これらの repo hook は配線中は**実行されない**。
+  repo の `.git/hooks` に置いた hook が配線中は**実行されない**。git は hook の file を `core.hooksPath` の directory だけで
+  探すため。git 2.54 以降では、`proc-receive` を除く 3 つは repo の設定で定義すれば走る(下記「設定で定義する hook」)。
   `fsmonitor-watchman` は影響を受けない。git はこれを hooks の directory から探さず、`core.fsmonitor` に書いた
   path で呼ぶ。
 - shim は共通の template `.chezmoitemplates/git-hook-shim` から stage ごとに描く(source の file は stage 名を
@@ -110,7 +111,7 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
 - `preflight` は apply **前**に 4 本の配備状態と「apply が武装するか」を報告する
   (apply impact)。`doctor` は apply **後**の配線 chain(shim とその中身 / hooksPath /
   4 script)を report-only で監視し、「配線済みで、今の user が実行できない script がある = commit が
-  止まっている」を最も強い警告にする(shim の中身の検査は下記「hook を入れる tool との衝突」)。
+  止まっている」を最も強い警告にする(shim の中身の検査は下記「doctor の shim の検査」)。
   apply が今の user の動かせない script で武装するときは、持ち主と mode を直す action(`ls -l` と `ls -lL`)を、
   next actions の中で、ほかの action が案内する `chezmoi apply` より前に出す。`--actions-only` でも出る。
   stat が mode を読めないときは、武装するかを「確かめられない」と出し、武装しないとは言わない(chezmoi は mode を自分で読む)。
@@ -175,18 +176,41 @@ global の `core.hooksPath` は、全 repo の hook を共有の shim の direct
 - pre-commit(`pre-commit install`)は、`core.hooksPath` が設定されていると install を拒む。
 
 勧めに従って `--force` で上書きしない。共有の directory の shim は全 repo が使う。上書きすると、pre-push・
-post-checkout・post-commit・post-merge の shim が LFS の hook に置き換わる。その stage では、どの repo でも gate が
-走らず、repo 自身の `.git/hooks` への chain も切れる。pre-commit の拒否を避けようと global の `core.hooksPath` を外すと、
-gate と chain の配線がすべて外れる。
+post-checkout・post-commit・post-merge の shim が LFS の hook に置き換わり、どの repo でも、その stage の repo 自身の
+`.git/hooks` への chain が切れる。この 4 stage は gate の無い素通しなので、commit の gate は残る。gate も失うのは、gate の
+ある stage(上記「構成」の pre-commit・commit-msg・pre-merge-commit・prepare-commit-msg)の shim が上書きされたとき。
+pre-commit の拒否を避けようと global の `core.hooksPath` を外すと、gate と chain の配線がすべて外れる。
 
-tool の hook は、repo 自身の `.git/hooks/<stage>` に置く。shim のある stage なら、dispatcher がそこへ chain するので、
-配線中も動く。置く手順は tool ごとに違い、#615 では確かめていない。次は文書から拾った候補で、どれも**未検証**。
+tool の hook は、repo 自身の `.git/hooks/<stage>` に置くか、git 2.54 以降なら repo の設定で定義する(下記)。shim のある
+stage なら、dispatcher が `.git/hooks/<stage>` へ chain するので、配線中も動く。置く手順は tool ごとに違い、#615 では
+確かめていない。次は文書から拾った候補で、どれも**未検証**。
 
 - (未検証)git-lfs の `git lfs update --manual` は、hook に足す行を表示するだけで、file には書かない。表示された行を、
   repo の `.git/hooks/<stage>` に自分で書く。
 - (未検証)git-lfs の `git lfs install --skip-repo` は、hook に触れずに filter の設定だけを入れる。hook は上の方法で
   別に置く。
 - pre-commit を repo の `.git/hooks` に入れる手順は、候補も確かめていない。
+
+### 設定で定義する hook(git 2.54 以降、#802)
+
+git 2.54 からは、hook を file でなく設定でも定義できる(`git help git-hook`)。`core.hooksPath` の directory の hook とは別に
+走るので、配線を外さずに足せる。shim を置かない stage の hook も、これで走る。
+
+```sh
+git -C <repo> config set --append hook.<名前>.event <stage>
+git -C <repo> config set hook.<名前>.command <command>
+```
+
+git 2.54.0 で、`core.hooksPath` を別の directory に向けた repo で測った。
+
+- `reference-transaction`・`post-index-change`・`push-to-checkout`・`pre-push`・`pre-commit` は走る。引数と標準入力も届く。
+  shim のある stage では、設定の hook の後に shim も走る。
+- `proc-receive` は走らない。git は「cannot find hook 'proc-receive'」と出し、push を拒む。この stage の repo hook は、
+  配線中は使えない。
+
+2.54 より古い git は、この設定を何も言わずに無視する。
+
+### doctor の shim の検査
 
 doctor は、shim が在って実行できるとき、中身の形を見る。描画した shim は、`#!/bin/sh` の行、comment の行、
 `exec "$HOME/.claude/agent-tools/scripts/personal-git-hook-dispatcher" <stage> "$@"` の行 1 つだけでできている。

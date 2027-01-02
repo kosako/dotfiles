@@ -27,10 +27,8 @@ set -euo pipefail
 #     gate would leave a fail-closed shim lingering, the #184 lesson).
 #   - 武装後に deploy が消えた: 同じ source の再 apply でも配線を prune する
 #     (readiness 側の鍵。docs/git-hook-gates.md「配備が消えた場合」)。
-#   - enableGitSigning=false must NOT disturb the gates: they live OUTSIDE
-#     ~/.config/git on purpose, because chezmoiignore drops a disabled
-#     module's directory subtree wholesale (.config/git belongs to
-#     git-signing), which would silently unwire the gates.
+#   - enableGitSigning=false must NOT disturb the gates (why they are not
+#     under ~/.config/git: docs/git-hook-gates.md).
 # Renders into throwaway destinations; never touches the real home directory.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -312,9 +310,10 @@ expected_gitconfig="$(printf '%s\n' \
   '# hooks at the managed shim directory; the shims run the personal gates' \
   '# (pre-commit / commit-msg, and git-identity alone in pre-merge-commit /' \
   '# prepare-commit-msg) and chain to the repo'"'"'s own .git/hooks/<stage>.' \
-  '# Of the stages without a shim, the repo hooks of reference-transaction,' \
-  '# post-index-change, push-to-checkout and proc-receive do not run while this' \
-  '# is set (git looks for them only in the core.hooksPath directory).' \
+  "# Of the stages without a shim, a hook in the repo's .git/hooks for" \
+  '# reference-transaction, post-index-change, push-to-checkout or proc-receive' \
+  '# does not run while this is set. From git 2.54 the first three run when the' \
+  "# repo's own config defines them (hook.<name>.event / command)." \
   '# fsmonitor-watchman is unaffected: git runs it from the path in' \
   '# core.fsmonitor, not from the hooks directory (docs/git-hook-gates.md).' \
   '[core]' \
@@ -549,14 +548,11 @@ else
   status=1
 fi
 
-# 6) Independence from git-signing: the gates live OUTSIDE ~/.config/git on
-#    purpose — that directory belongs to the git-signing module, and
-#    chezmoiignore drops a disabled module's directory subtree WHOLESALE, so
-#    gates placed under it would silently unwire when signing is off. Pin the
-#    placement: with enableGitSigning=false (and a full deploy) the gates must
-#    still arm, fully: gate_wiring_armed checks every declared shim and
-#    hooks.gitconfig against case 3's exact bytes, so one shim lost to the
-#    flip fails here.
+# 6) Independence from git-signing: with enableGitSigning=false (and a full
+#    deploy) the gates must still arm, fully: gate_wiring_armed checks every
+#    declared shim and hooks.gitconfig against case 3's exact bytes, so one
+#    shim lost to the flip fails here. Why the gates are not under
+#    ~/.config/git: docs/git-hook-gates.md.
 signing_off_src="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-git-hook-gates-signoff.XXXXXX")"
 tmp_roots+=("$signing_off_src")
 make_flipped_source "$signing_off_src"
@@ -571,9 +567,9 @@ if ! render_personal_into "$signing_off_src/src" "$signing_off_root"; then
   status=1
 elif gate_wiring_armed "$signing_off_root/home" \
   && [[ ! -e "$signing_off_root/home/.config/git/signing.gitconfig" ]]; then
-  ok "test passed: enableGitSigning=false keeps the gates armed (placement outside ~/.config/git is load-bearing)"
+  ok "test passed: enableGitSigning=false keeps every gate armed"
 else
-  fail "test failed: enableGitSigning=false disturbed the gate wiring (were the gates moved under ~/.config/git?)"
+  fail "test failed: enableGitSigning=false disturbed the gate wiring"
   status=1
 fi
 
