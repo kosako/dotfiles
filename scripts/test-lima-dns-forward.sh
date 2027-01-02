@@ -29,12 +29,15 @@ set -euo pipefail
 #     a directory that is not colima / colima-<profile>, a link to a
 #     directory or to a pid file;
 #   - lima_vm_restart_steps gives the steps of docs/otel-backend.md for the
-#     default VM with and without brew services, the CI runner's VM with
-#     and without its autostart (bootout, stop, bootstrap), any other
-#     profile (quoted), and `colima list` when no VM is named;
+#     default VM with and without brew services, the CI runner's VM by the
+#     state of its autostart job (loaded: bootout, stop, bootstrap; down: the
+#     VM alone, whether or not the plist is there; unknown: ask launchctl and
+#     nothing else, #806), any other profile (quoted), and `colima list` when
+#     no VM is named;
 #   - report_lima_dns_forward reports clear as ok, forwarded as one action
 #     per process (the apply of the override first when it is missing; the
-#     CI runner's VM under its autostart says a running job is cut off), and
+#     CI runner's VM under its autostart says a running job is cut off, and
+#     the default VM says nothing of that job), and
 #     unchecked as a warning with lsof's exit, never as ok.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -180,10 +183,10 @@ check_instance "a link to a pid file is not read" 9191 ""
 
 section "unit: lima_vm_restart_steps"
 ci_plist="$tmp/LaunchAgents/local.dotfiles.ci-runner.plist"
-# check_steps NAME INSTANCE SERVICE CI_PLIST WANT
+# check_steps NAME INSTANCE SERVICE CI_JOB WANT
 check_steps() {
   local got
-  got="$(lima_vm_restart_steps "$2" "$3" "$4" gui/501)"
+  got="$(lima_vm_restart_steps "$2" "$3" "$4" "$ci_plist" gui/501)"
   if [[ "$got" == "$5" ]]; then
     ok "test passed: $1"
   else
@@ -192,28 +195,30 @@ check_steps() {
     status=1
   fi
 }
-check_steps "the default VM under brew services stops the service first" colima 1 "$ci_plist" \
+check_steps "the default VM under brew services stops the service first" colima 1 loaded \
   $'$ brew services stop colima\n$ colima stop\n$ brew services start colima'
-check_steps "the default VM started by hand" colima 0 "" $'$ colima stop\n$ colima start'
-check_steps "the CI runner's VM without its autostart keeps --save-config=false" colima-ci 1 "" \
+check_steps "the default VM started by hand" colima 0 down $'$ colima stop\n$ colima start'
+check_steps "the CI runner's VM with its autostart job down: the VM alone, with --save-config=false" colima-ci 1 down \
   $'$ colima stop --profile ci\n$ colima start --profile ci --save-config=false'
-check_steps "the CI runner's VM under its autostart: bootout, stop, bootstrap" colima-ci 0 "$ci_plist" \
+ci_ask='$ launchctl print gui/501/local.dotfiles.ci-runner   # loaded, or not (exit 113): then the steps for it in docs/ci-runner-vm.md'
+check_steps "the CI runner's VM, its autostart job's state not read: ask launchctl, nothing else" colima-ci 0 unknown "$ci_ask"
+check_steps "the CI runner's VM under its autostart: bootout, stop, bootstrap" colima-ci 0 loaded \
   "\$ launchctl bootout gui/501/local.dotfiles.ci-runner"$'\n$ colima stop --profile ci\n'"\$ launchctl bootstrap gui/501 $(shell_quote_safe "$ci_plist")"
-check_steps "another profile is named in both steps" colima-dev 0 "$ci_plist" \
+check_steps "another profile is named in both steps" colima-dev 0 loaded \
   $'$ colima stop --profile dev\n$ colima start --profile dev'
-check_steps "a profile name is quoted for the shell" 'colima-a b' 0 "" \
+check_steps "a profile name is quoted for the shell" 'colima-a b' 0 down \
   $'$ colima stop --profile a\\ b\n$ colima start --profile a\\ b'
-check_steps "no VM named gives colima list" "" 1 "$ci_plist" '$ colima list'
+check_steps "no VM named gives colima list" "" 1 loaded '$ colima list'
 
 section "unit: report_lima_dns_forward"
 override="$tmp/override.yaml"
 printf 'portForwards: []\n' > "$override"
 missing_override="$tmp/no-override.yaml"
 named_why="Lima reads the override that keeps the port in the VM ($override) only when a VM starts, so the VM must start again"
-# check_report NAME JUDGMENT RC OVERRIDE SERVICE CI_PLIST EXPECT...
+# check_report NAME JUDGMENT RC OVERRIDE SERVICE CI_JOB EXPECT...
 check_report() {
   local name="$1" out
-  out="$( { report_lima_dns_forward "$2" "$3" 10 "$lima" "$4" "$5" "$6" gui/501; report_actions; } 2>&1)"
+  out="$( { report_lima_dns_forward "$2" "$3" 10 "$lima" "$4" "$5" "$6" "$ci_plist" gui/501; report_actions; } 2>&1)"
   shift 6
   if expect_report "$out" "$@"; then
     ok "test passed: $name"
@@ -222,17 +227,20 @@ check_report() {
     status=1
   fi
 }
-check_report "clear is ok, with no action" clear 0 "$override" 0 "" \
+check_report "clear is ok, with no action" clear 0 "$override" 0 down \
   "[ok] Lima override: no limactl process listens on this host's TCP port 53" \
   "[info] == next actions (0) ==" "[ok] next actions: none" ! "[warn]"
-check_report "the default VM forwarding is an action with its restart steps" $'forwarded\n4242 *:53 [::]:53' 0 "$override" 0 "" \
+check_report "the default VM forwarding is an action with its restart steps" $'forwarded\n4242 *:53 [::]:53' 0 "$override" 0 loaded \
   "[warn] Lima override not in effect: the Colima VM colima forwards its DNS port 53 to this host (limactl pid 4242 listens on *:53, [::]:53) — $named_why" \
-  "[info] == next actions (1) ==" '        $ colima stop' '        $ colima start' ! "chezmoi apply" "brew services"
-check_report "a missing override comes first, then the CI runner VM's steps" $'forwarded\n5151 127.0.0.1:53' 0 "$missing_override" 1 "" \
+  "[info] == next actions (1) ==" '        $ colima stop' '        $ colima start' ! "chezmoi apply" "brew services" "autostart" "launchctl"
+check_report "a missing override comes first, then the CI runner VM's steps" $'forwarded\n5151 127.0.0.1:53' 0 "$missing_override" 1 down \
   "[warn] Lima override not in effect: the Colima VM colima-ci forwards its DNS port 53 to this host (limactl pid 5151 listens on 127.0.0.1:53) — the Lima override that keeps the port in the VM ($missing_override) is missing; apply it, then start the VM again" \
   "[info] == next actions (1) ==" "        \$ chezmoi apply $(shell_quote_safe "$missing_override")" \
-  '        $ colima stop --profile ci' '        $ colima start --profile ci --save-config=false'
-out="$( { report_lima_dns_forward $'forwarded\n5151 127.0.0.1:53' 0 10 "$lima" "$missing_override" 1 "" gui/501; report_actions; } 2>&1)"
+  '        $ colima stop --profile ci' '        $ colima start --profile ci --save-config=false' ! "autostart" "launchctl"
+check_report "the CI runner's VM, its autostart job's state not read: one step, to ask" $'forwarded\n5151 127.0.0.1:53' 0 "$override" 0 unknown \
+  "[warn] Lima override not in effect: the Colima VM colima-ci forwards its DNS port 53 to this host (limactl pid 5151 listens on 127.0.0.1:53) — $named_why (the steps depend on whether the CI runner's autostart job is loaded, and that could not be read)" \
+  "        $ci_ask" ! "colima stop" "colima start" "bootstrap"
+out="$( { report_lima_dns_forward $'forwarded\n5151 127.0.0.1:53' 0 10 "$lima" "$missing_override" 1 down "$ci_plist" gui/501; report_actions; } 2>&1)"
 if [[ "$(grep -n -F -e 'chezmoi apply' -e 'colima stop --profile ci' <<< "$out" | cut -d: -f1 | tr '\n' ' ')" =~ ^([0-9]+)\ ([0-9]+)\ $ ]] \
   && (( BASH_REMATCH[1] < BASH_REMATCH[2] )); then
   ok "test passed: the apply of a missing override is the first step"
@@ -241,19 +249,19 @@ else
   fail "test failed: the apply of a missing override must come before the restart"
   status=1
 fi
-check_report "a limactl no ha.pid names is an action pointing at colima list" $'forwarded\n31337 *:53' 0 "$override" 0 "$ci_plist" \
+check_report "a limactl no ha.pid names is an action pointing at colima list" $'forwarded\n31337 *:53' 0 "$override" 0 loaded \
   "[warn] Lima override not in effect: a limactl process (pid 31337) listens on this host's TCP port 53 (*:53), and no Colima VM's ha.pid names it (colima list shows which VMs run) — $named_why" \
   "[info] == next actions (1) ==" '        $ colima list'
-check_report "two forwarding processes are two actions" $'forwarded\n4242 *:53\n5151 127.0.0.1:53' 0 "$override" 1 "" \
+check_report "two forwarding processes are two actions" $'forwarded\n4242 *:53\n5151 127.0.0.1:53' 0 "$override" 1 down \
   "[info] == next actions (2) ==" '        $ brew services stop colima' '        $ colima stop --profile ci'
-check_report "the CI runner's VM under its autostart says a running job is cut off" $'forwarded\n5151 127.0.0.1:53' 0 "$override" 0 "$ci_plist" \
+check_report "the CI runner's VM under its autostart says a running job is cut off" $'forwarded\n5151 127.0.0.1:53' 0 "$override" 0 loaded \
   "[warn] Lima override not in effect: the Colima VM colima-ci forwards its DNS port 53 to this host (limactl pid 5151 listens on 127.0.0.1:53) — $named_why (the CI runner's autostart job goes down first and brings the VM back, which cuts off a CI job it is running: do it while the runner is idle)" \
   '        $ launchctl bootout gui/501/local.dotfiles.ci-runner' "        \$ launchctl bootstrap gui/501 $(shell_quote_safe "$ci_plist")" \
   ! '--save-config=false'
-check_report "an unchecked listing is a warning with lsof's exit, not ok" unchecked 1 "$override" 0 "" \
+check_report "an unchecked listing is a warning with lsof's exit, not ok" unchecked 1 "$override" 0 down \
   "[warn] Lima override not checked: lsof did not list this host's listening TCP sockets in a form doctor reads (exit 1), so a VM forwarding its DNS port 53 cannot be ruled out" \
   "[info] == next actions (0) ==" ! "[ok] Lima override"
-check_report "no answer in time names the limit" unchecked "" "$override" 0 "" \
+check_report "no answer in time names the limit" unchecked "" "$override" 0 down \
   "[warn] Lima override not checked: lsof did not list this host's listening TCP sockets in a form doctor reads (exit none within 10s), so a VM forwarding its DNS port 53 cannot be ruled out"
 
 exit "$status"

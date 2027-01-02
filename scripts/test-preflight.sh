@@ -593,6 +593,40 @@ pf_hg_reported_ready() {
     && grep -Fxq "[ok] global core.hooksPath already points at the managed shim directory" <<< "$pf_out"
 }
 printf '[core]\n\thooksPath = ~/.config/git-hook-gates/hooks\n' > "$pf_hg_home/.gitconfig"
+# The dispatcher and the gates start through env ruby (#805): a ruby on PATH
+# is an ok line, none a warning, whatever the deploy. The PATH without one is
+# the system directories less ruby, and yq and git; the others put a stub in
+# front of it, which counts only when it can be executed, and only where env
+# finds it: env does not expand a ~ in PATH, as bash does.
+pf_noruby="$pf_hg_home/noruby-bin" pf_ruby="$pf_hg_home/ruby-bin"
+mkdir -p "$pf_noruby" "$pf_ruby"
+ln -s /bin/* "$pf_noruby/"
+ln -sf /usr/bin/* "$pf_noruby/"
+rm -f "$pf_noruby/ruby"
+ln -sf "$(command -v yq)" "$pf_noruby/yq"
+ln -sf "$(command -v git)" "$pf_noruby/git"
+printf '#!/bin/sh\nexit 1\n' > "$pf_ruby/ruby"
+pf_ruby_ok="[ok] ruby on PATH for the dispatcher and the gates: "
+pf_ruby_warn="[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: once apply arms them, every git commit run with this PATH fails; put a ruby on PATH before apply (docs/git-hook-gates.md)"
+for pf_case in "no ruby" "a ruby that is not executable" "a ruby" "a ruby in a directory with a literal ~"; do
+  pf_path="$pf_ruby:$pf_noruby" pf_want="$pf_ruby_warn" pf_not="$pf_ruby_ok"
+  # shellcheck disable=SC2088 # the ~ stays as it is
+  case "$pf_case" in
+    "no ruby") pf_path="$pf_noruby" ;;
+    *"literal ~") pf_path="~/ruby-bin:$pf_noruby" ;;
+    "a ruby") chmod +x "$pf_ruby/ruby"; pf_want="$pf_ruby_ok$pf_ruby/ruby" pf_not="$pf_ruby_warn" ;;
+  esac
+  pf_rc=0
+  pf_out="$(env -i PATH="$pf_path" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
+  if [[ "$pf_rc" -eq 0 ]] && grep -Fxq -- "$pf_want" <<< "$pf_out" && ! grep -Fq -- "$pf_not" <<< "$pf_out" \
+    && grep -Fxq "[ok] agent-tools deploy complete: apply arms the commit gates (fail-closed on the normal git commit path)" <<< "$pf_out"; then
+    pass "git hook gates: $pf_case on PATH, preflight says so"
+  else
+    printf '%s\n' "$pf_out" >&2
+    miss "git hook gates: $pf_case on PATH, preflight must say so (exit $pf_rc)"
+  fi
+done
+rm -rf "$pf_noruby" "$pf_ruby"
 pf_rc=0
 pf_out="$(env -i PATH="$PATH" HOME="$pf_hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/preflight.sh" personal 2>&1)" || pf_rc=$?
 if pf_hg_reported_ready; then

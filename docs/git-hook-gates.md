@@ -97,6 +97,12 @@ commit を止める**。つまり配備が不完全なマシンに配線だけ�
    PR #197 と同型の穴になる)。probe list は armed template / doctor / preflight /
    `test-git-hook-gates.sh` の 4 箇所で同一に保つ。
 
+2 つの鍵のほかに、**PATH の `ruby`** が前提になる(#805)。dispatcher と 3 つの gate は、どれも `#!/usr/bin/env ruby` で始まる。
+git を起動した環境の PATH に ruby が無いと、`env: ruby: No such file or directory` で hook が失敗し、commit が止まる。
+ruby の有無は、武装の条件にしない。apply のときの PATH と、hook が動くときの PATH は、同じとは限らないため。doctor と preflight は、
+自分が動いている PATH に、実行権限のある ruby があるかだけを見て、無ければ warn する。ほかの環境から起動した git の PATH と、その ruby が動くかは
+見ていない。今の macOS には `/usr/bin/ruby` がある。
+
 挙動:
 
 - **新規マシン**(agent-tools 未配備)で apply → 配線は render されず素通り

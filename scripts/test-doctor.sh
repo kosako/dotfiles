@@ -644,6 +644,39 @@ chmod +x "$agent_scripts/status.sh"
 doctor_expect "status.sh failure is a warning (exit 0)" \
   env HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal -- "~no usable output"
 
+# F2) Opt-in + a status.sh that does not end (#807): ended at the deadline (2
+# seconds in this copy) with the child it waited for, it reads no stdin of
+# doctor's, and the report goes on to its end.
+at_pids="$fixture_home/at-pids"
+cat > "$agent_scripts/status.sh" <<SH
+#!/bin/sh
+[ /dev/stdin -ef /dev/null ] || echo leaked >> $(shell_single_quote "$at_pids")
+echo "\$\$" >> $(shell_single_quote "$at_pids")
+sleep 300 &
+echo "\$!" >> $(shell_single_quote "$at_pids")
+wait
+SH
+chmod +x "$agent_scripts/status.sh"
+sed 's/^agent_tools_status_deadline=30$/agent_tools_status_deadline=2/' "$SCRIPT_DIR/doctor.sh" > "$optin_root/scripts/doctor.sh"
+if cmp -s "$SCRIPT_DIR/doctor.sh" "$optin_root/scripts/doctor.sh"; then
+  fail "test failed: F2 fixture: agent_tools_status_deadline not found in doctor.sh"
+  status=1
+fi
+doctor_expect "a status.sh that hangs is ended at the deadline, and the report goes on" \
+  env HOME="$fixture_home" "$optin_root/scripts/doctor.sh" personal -- \
+  "[warn] agent-tools status.sh gave no answer within 2s (skipping summary)" "~[info] == next actions (" \
+  ! "no usable output" "agent-tools working tree clean"
+at_seen="$(tr '\n' ' ' < "$at_pids")"
+# shellcheck disable=SC2086 # two numbers
+if [[ "$at_seen" =~ ^[0-9]+\ [0-9]+\ $ ]] && gone_soon $at_seen; then
+  ok "test passed: the status.sh ended at the deadline is gone, with its child, and had /dev/null as stdin"
+else
+  fail "test failed: status.sh and its child must be gone and stdin not doctor's (two process ids expected, got: $at_seen)"
+  status=1
+fi
+rm -f "$at_pids"
+cp "$SCRIPT_DIR/doctor.sh" "$optin_root/scripts/doctor.sh"
+
 # G) Opt-in + 壊れた status JSON: 契約の gate が未知の version と同じく拒否する
 #    (yq が何も返さないので contract_version は unknown と読まれる) こと、field を
 #    1 つも解釈しないこと、exit 0 を固定する (#332 F58)。C と同じ sentinel の不在も
@@ -2697,6 +2730,53 @@ else
   fail "test failed: otel backend Lima VM forwarding port 53 -> expected exit 0 (got $ob_rc), the action naming VM colima, consecutive colima stop / colima start steps, and exactly one lsof -nP -Fpcn -iTCP -sTCP:LISTEN"
   status=1
 fi
+# OB-16b) the same for the CI runner's VM (#806): the steps follow what
+#         launchd says of its autostart job, not its plist, which stays when
+#         a person takes the job down for this login. launchctl is a fake:
+#         the real one would answer for this host's own job.
+mkdir -p "$ob_lima/colima-ci" "$ob_home/Library/LaunchAgents"
+printf '5151\n' > "$ob_lima/colima-ci/ha.pid"
+ob_ci_job="gui/$(id -u)/local.dotfiles.ci-runner"
+ob_ci_plist="$ob_home/Library/LaunchAgents/local.dotfiles.ci-runner.plist"
+cat > "$ob_fakebin/launchctl" <<SH
+#!/bin/sh
+[ "\$*" = "print $ob_ci_job" ] || exit 97
+exit "\$(cat $(shell_single_quote "$ob_state/launchctl-rc"))"
+SH
+chmod +x "$ob_fakebin/launchctl"
+ob_ci_loaded="        \$ launchctl bootout $ob_ci_job
+        \$ colima stop --profile ci
+        \$ launchctl bootstrap ${ob_ci_job%/*} $(shell_quote_safe "$ob_ci_plist")"
+ob_ci_alone="        \$ colima stop --profile ci
+        \$ colima start --profile ci --save-config=false"
+ob_ci_ask="        \$ launchctl print $ob_ci_job   # loaded, or not (exit 113): then the steps for it in docs/ci-runner-vm.md"
+for ob_case in "no-plist 0" "plist 113" "plist 0" "plist 5"; do
+  ob_healthy
+  printf '%s\n' p5151 climactl f12 'n127.0.0.1:53' > "$ob_state/lsof-out"
+  printf '%s' "${ob_case#* }" > "$ob_state/launchctl-rc"
+  rm -f "$ob_ci_plist"
+  [[ "$ob_case" == no-plist* ]] || : > "$ob_ci_plist"
+  case "$ob_case" in
+    "plist 0") ob_want="$ob_ci_loaded" ;;
+    "plist 5") ob_want="$ob_ci_ask" ;;
+    *) ob_want="$ob_ci_alone" ;;
+  esac
+  ob_rc=0
+  ob_out="$(ob_doctor "$ob_path" personal 2>&1)" || ob_rc=$?
+  ob_got="$(awk '
+    /^        / { if (on) print; next }
+    { on = 0 }
+    /^\[info\] [0-9]+\. Lima override not in effect: the Colima VM colima-ci / { on = 1 }' <<< "$ob_out")"
+  if [[ "$ob_rc" -eq 0 && "$ob_got" == "$ob_want" ]]; then
+    ok "test passed: otel backend CI runner VM forwarding port 53, $ob_case -> the steps for that state of its autostart job"
+  else
+    printf '%s\n' "$ob_out" >&2
+    fail "test failed: otel backend CI runner VM forwarding port 53, $ob_case -> expected exit 0 (got $ob_rc) and exactly these steps: $ob_want"
+    status=1
+  fi
+done
+rm -f "$ob_ci_plist" "$ob_fakebin/launchctl"
+rm -rf "$ob_lima/colima-ci" "$ob_home/Library"
 ob_healthy
 ob_expect "Lima instance, nothing on port 53 -> ok" -- \
   "[ok] Lima override: no limactl process listens on this host's TCP port 53" \
@@ -7493,13 +7573,14 @@ hg_setup() {
 # (test-lib.sh): the "~" and "!" rules of doctor_expect apply, and an empty
 # ABSENT_SUBSTRING is not skipped (it matches any output). hg_listed=N in
 # front of it says how many warnings leave their steps to an action (none
-# otherwise); the report stays in hg_out.
+# otherwise), hg_path=DIRS the PATH doctor runs with; the report stays in
+# hg_out.
 hg_out=""
 hg_expect() {
   local label="$1" out
   shift 2
   hg_out=""
-  if ! out="$(env -i PATH="$PATH" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
+  if ! out="$(env -i PATH="${hg_path:-$PATH}" HOME="$hg_home" GIT_CONFIG_NOSYSTEM=1 "$SCRIPT_DIR/doctor.sh" personal 2>&1)"; then
     printf '%s\n' "$out" >&2
     fail "test failed: doctor must stay exit 0 (hook gates readiness $label)"
     status=1
@@ -7521,6 +7602,40 @@ hg_expect "wired + complete deploy -> all ok" -- \
   "$hg_all_ok" \
   "[ok] global core.hooksPath -> managed shim directory" \
   "$hg_complete" ! "deploy INCOMPLETE" "deploy incomplete (" "shim missing" "shim overwritten" "shim that cannot be read"
+# HG-1a) the dispatcher and the gates start through env ruby (#805): with a
+#        ruby on PATH its path is an ok line, without one a warning that says
+#        whether commits are blocked now or once the gates are wired, also
+#        with the rest complete. The PATH without one is the system
+#        directories less ruby, and yq and git; the one with one puts a stub
+#        in front of it. A file ruby that cannot be executed is none.
+hg_noruby="$fixture_home/hg-noruby"
+mkdir -p "$hg_noruby"
+ln -s /bin/* "$hg_noruby/"
+ln -sf /usr/bin/* "$hg_noruby/"
+rm -f "$hg_noruby/ruby"
+ln -sf "$(command -v yq)" "$hg_noruby/yq"
+ln -sf "$(command -v git)" "$hg_noruby/git"
+for host_tool in op herdr codex opencode brew npm gh; do
+  ln -sf "$host_stub_dir/bin/$host_tool" "$hg_noruby/$host_tool"
+done
+mkdir "$fixture_home/hg-ruby"
+printf '#!/bin/sh\nexit 1\n' > "$fixture_home/hg-ruby/ruby"
+chmod +x "$fixture_home/hg-ruby/ruby"
+hg_path="$fixture_home/hg-ruby:$hg_noruby" hg_expect "wired + complete deploy, a ruby on PATH -> ok naming it" -- \
+  "[ok] ruby on PATH for the dispatcher and the gates: $fixture_home/hg-ruby/ruby" ! "no executable ruby on PATH"
+hg_path="$hg_noruby" hg_expect "wired + complete deploy, no ruby on PATH -> commits are blocked" -- \
+  "$hg_all_ok" "$hg_complete" \
+  "[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit is BLOCKED, and the other hooks fail too (docs/git-hook-gates.md)" \
+  ! "[ok] ruby on PATH"
+hg_setup 0 "${hg_all[@]}"
+hg_path="$hg_noruby" hg_expect "not wired, no ruby on PATH -> commits fail once the gates are wired" -- \
+  "[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)" \
+  ! "[ok] ruby on PATH" "is BLOCKED"
+chmod -x "$fixture_home/hg-ruby/ruby"
+hg_path="$fixture_home/hg-ruby:$hg_noruby" hg_expect "a ruby on PATH that is not executable -> as without one" -- \
+  "[warn] no executable ruby on PATH, and the dispatcher and the gates start through env ruby: with this PATH every git commit fails once it reaches the gates (docs/git-hook-gates.md)" \
+  ! "[ok] ruby on PATH"
+rm -rf "$hg_noruby" "$fixture_home/hg-ruby"
 # HG-1b) the same with one pass-through shim (pre-push) gone -> that shim is
 #        named, and the all-present line is not claimed.
 hg_setup 1 "${hg_all[@]}"
@@ -8982,6 +9097,7 @@ cat > "$codex_fakebin/codex" <<'SH'
 # - logs the basename of every --rules path to $CODEX_FAKE_RULES_LOG, NUL-
 #   delimited (pins the rules-file SET doctor hands to the engine, newline in
 #   a name included, #316)
+# - CODEX_FAKE_HANG=<probe> -> no answer to that probe (#807)
 # - CODEX_FAKE_MODE=fail -> exit 1 (engine-evaluation failure path; real codex
 #   exits 1 on a broken/missing rules file, verified 0.142.5)
 # - else emits an allow verdict iff the probe appears in $CODEX_FAKE_ALLOWS —
@@ -8998,6 +9114,7 @@ done
 probe="$*"
 [ -n "${CODEX_FAKE_LOG:-}" ] && printf '%s\n' "$probe" >> "$CODEX_FAKE_LOG"
 [ "${CODEX_FAKE_MODE:-}" = "fail" ] && exit 1
+[ "$probe" != "${CODEX_FAKE_HANG:-}" ] || exec sleep 300
 if [ -n "${CODEX_FAKE_RESULT:-}" ]; then
   cat "$CODEX_FAKE_RESULT"
   exit 0
@@ -9272,15 +9389,16 @@ fi
 # Invalid JSON and unknown result shapes must remain report-only INCOMPLETE.
 # As with the trust forms, each result shape runs the probe loop alone:
 # report_codex_rules_probes and the two probe lists it reads, taken from
-# doctor.sh, in a bash of its own under set -euo pipefail with the fake codex
-# in front of PATH (it must return 0 there too). AIP-2 keeps the full run
-# that pins the probe set and the wiring. Skipped (after a failure) when one
-# of the three is not found.
-aip_probe_fns="$(sed -n '/^outward_probe_commands=(/,/^)$/p; /^secret_read_probe_commands=(/,/^)$/p; /^report_codex_rules_probes() {/,/^}/p' "$SCRIPT_DIR/doctor.sh")"
-if [[ "$aip_probe_fns" != *"outward_probe_commands=("* \
+# doctor.sh with the bounded probe it uses, in a bash of its own under set
+# -euo pipefail with the fake codex in front of PATH (it must return 0 there
+# too). AIP-2 keeps the full run that pins the probe set and the wiring.
+# Skipped (after a failure) when one of them is not found.
+aip_probe_fns="$(sed -n '/^probe_deadline=5$/,/^probe_text=""$/p; /^probe_cleanup() {/,/^}/p; /^bounded_probe() {/,/^}/p; /^outward_probe_commands=(/,/^)$/p; /^secret_read_probe_commands=(/,/^)$/p; /^report_codex_rules_probes() {/,/^}/p' "$SCRIPT_DIR/doctor.sh")"
+if [[ "$aip_probe_fns" != *"probe_deadline=5"*"probe_cleanup() {"*"bounded_probe() {"* \
+  || "$aip_probe_fns" != *"outward_probe_commands=("* \
   || "$aip_probe_fns" != *"secret_read_probe_commands=("* \
   || "$aip_probe_fns" != *"report_codex_rules_probes() {"* ]]; then
-  fail "test failed: outward_probe_commands / secret_read_probe_commands / report_codex_rules_probes not found in doctor.sh"
+  fail "test failed: the bounded probe / outward_probe_commands / secret_read_probe_commands / report_codex_rules_probes not found in doctor.sh"
   status=1
   aip_probe_fns=""
 fi
@@ -9332,6 +9450,29 @@ for aip_case in forbidden prompt pretty-allow malformed empty unknown missing nu
   fi
 done
 rm -f "$aip_result"
+# AIP-4b) A codex that gives no answer (#807) ends the scan at its deadline (2
+# seconds here): the probes after it are not run, the scan is INCOMPLETE and
+# never clean, and what the ones before it found is still reported.
+if [[ -n "$aip_probe_fns" ]]; then
+  : > "$aip_probe_log"
+  aip_rc=0
+  aip_out="$(HOME="$fixture_home" PATH="$codex_fakebin:$PATH" CODEX_FAKE_LOG="$aip_probe_log" CODEX_FAKE_ALLOWS="git push" CODEX_FAKE_HANG="gh pr create" \
+    bash -c 'set -euo pipefail; source "$1"; eval "$2"; probe_deadline=2; report_codex_rules_probes' _ "$SCRIPT_DIR/lib-policy.sh" "$aip_probe_fns" 2>&1)" || aip_rc=$?
+  aip_ran="$(wc -l < "$aip_probe_log")"
+  aip_ran=$((aip_ran))
+  if [[ "$aip_rc" -ne 0 ]]; then
+    aip_fn_exit_fail report_codex_rules_probes "a codex that hangs" "$aip_rc" "$aip_out"
+  elif [[ "$aip_ran" -gt 1 && "$aip_ran" -lt 41 && "$(tail -n 1 "$aip_probe_log")" == "gh pr create" ]] \
+    && grep -Fxq "[warn] rules-semantics scan INCOMPLETE: codex execpolicy check gave no answer within 2s for 'gh pr create', so the scan stopped after $((aip_ran - 1)) of 41 probes (0 of them failed to evaluate); do NOT read this as clean" <<< "$aip_out" \
+    && grep -Fq "outward/escalation/credential-display probe auto-allowed by live Codex rules: 'git push'" <<< "$aip_out" \
+    && ! grep -Fq "no outward/escalation/credential-display probe is auto-allowed" <<< "$aip_out"; then
+    ok "test passed: a codex that hangs ends the scan at the deadline: INCOMPLETE, no later probe, the finding before it kept"
+  else
+    printf '%s\n' "$aip_out" >&2
+    fail "test failed: a codex that hangs must end the scan at that probe as INCOMPLETE, with the finding before it ($aip_ran probes run)"
+    status=1
+  fi
+fi
 
 # AIP-5) Every *.rules Codex loads is probed, not only default.rules (#316).
 #        Codex reads each regular file with the .rules extension in the rules
