@@ -469,7 +469,8 @@ fi
 # 6h-2) A yq older than 4.54.1 has no if in its expressions and could read
 #       neither the record nor the marker: nothing is backed up, the record
 #       stays as it is (not moved aside, no new count), the log names the yq,
-#       one note (#798). Once yq is up to date the same record is read again.
+#       one note that says why (#798). Once yq is up to date the same record
+#       is read again.
 w_yq_old="$w_root/yq-old"
 mkdir -p "$w_yq_old"
 write_old_yq "$w_yq_old/yq"
@@ -485,8 +486,8 @@ w_bin="$w_bin_kept"
 if [[ "$w_rc" -eq 1 && "$(cksum < "$w_state")" == "$w_before" && -z "$(w_asides)" && ! -s "$w_root/fake-argv" \
   && "$(w_notes_count)" -eq $((before_notes + 1)) ]] \
   && tail -n 1 "$w_log" | grep -Fq "not backing up: this yq cannot read the record; yq 4.54.1 or later is needed ($w_yq_old/yq: yq (https://github.com/mikefarah/yq/) version v4.53.6)" \
-  && tail -n 1 "$w_notes" | grep -Fxq "Automatic backup did not run. See ~/Library/Logs/dotfiles-private-backup.log"; then
-  pass "a yq without if stops the run before the record is touched, and the log names it"
+  && tail -n 1 "$w_notes" | grep -Fxq "Automatic backup did not run: yq 4.54.1 or later is needed. See ~/Library/Logs/dotfiles-private-backup.log"; then
+  pass "a yq without if stops the run before the record is touched, and the log and the note say why"
 else
   miss "a yq without if must stop the run and leave the record as it is (rc $w_rc, asides: $(w_asides))"
 fi

@@ -3935,7 +3935,7 @@ pa_path="$fixture_home/pa-yq-old:$pa_path"
 pa_expect "sound record and a yq without if -> not checked, names the yq" -- \
   "[warn] private-backup auto: record $pa_record not checked: the yq on PATH cannot read it (yq 4.54.1 or later is needed), and the wrapper backs nothing up with such a yq" \
   "        update yq (Homebrew's: brew upgrade yq), then run doctor.sh again" \
-  "$pa_wrapper_ok" ! "record $pa_record unreadable" "last run 2026" "last complete automatic backup"
+  "$pa_wrapper_ok" ! "record $pa_record unreadable" "private-backup auto: last run " "last complete automatic backup"
 pa_path="$pa_fakebin:$PATH"
 # PA-5b) a record of the right JSON but values of the wrong type or form
 #        (schema 2, an archive name not of the wrapper's form, a count that is
