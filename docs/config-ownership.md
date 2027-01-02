@@ -12,6 +12,7 @@ build / sync)あり、さらにどちらにも属さない unmanaged なファ�
 | 資産 | 正本 | 配布 | 変更フロー |
 | --- | --- | --- | --- |
 | ハーネス環境設定 `~/.claude/settings.json`(model の既定 / permissions(#538 の local の allow は local の file から)/ hooks **登録** / telemetry の `env`(#523。送り先は local の file)/ plugin / statusLine / tui 等の global preference。`/model` の選択・`modelSettings`・`autoMode` などの手元の key は apply で残す。#360) | dotfiles(`dot_claude/modify_settings.json.tmpl`。modify script) | `chezmoi apply` | dotfiles の Issue + PR |
+| Claude Code の新しい session の **model と effort の基準** `~/.config/dotfiles/claude-launch-baseline`(zsh の `claude` 関数が起動のたびに読む 2 行。#539) | dotfiles(`.chezmoidata/profiles.yaml` の `claudeLaunchBaseline`。file は `claude-settings` module が render する。[claude-settings](claude-settings.md)) | `chezmoi apply`(personal のみ。基準を持たない profile では置かない) | dotfiles の Issue + PR(file を直接書き換えても、次の apply で戻る) |
 | Codex user 層 hooks **登録** `~/.codex/hooks.json`(safe-gh 誘導の PreToolUse hook・#181、品質ループの PostToolUse / Stop hook・#199、herdr integration の SessionStart hook・#225) | dotfiles(`dot_codex/hooks.json.tmpl`、hooks object は `.chezmoitemplates/agent-hooks-json` で Claude と共有) | `chezmoi apply`(+ Codex で一度 `/hooks` trust。hook 定義を変えるたびに再 trust) | dotfiles の Issue + PR |
 | Codex 承認 rules の **baseline** `~/.codex/rules/default.rules`(コマンド allowlist の read-only baseline・#139、作業を捨てる git の prompt と hook の skip の forbidden・#304。gate は `enableAiPolicy` による template 自己 gate) | dotfiles(`dot_codex/rules/default.rules.tmpl`、[ai-policy](ai-policy.md)) | `chezmoi apply`(承認で堆積した grant は drift として見え、apply で baseline に戻る) | dotfiles の Issue + PR。live で足した grant は次の apply で消える |
 | Codex の **managed requirements** `/etc/codex/requirements.toml`(`~/.ssh`・`~/.aws` とほかのアプリのデータの置き場の `deny_read`。#641・#686) | dotfiles(中身。repo の `system/codex/requirements.toml`、`codex-requirements` module) | 人が sudo で install(`/etc` は `$HOME` の外なので chezmoi は置かない。[ai-environment-boundary](ai-environment-boundary.md)) | dotfiles の Issue + PR。変えたら同じ手順で置き直す |
@@ -70,8 +71,10 @@ build / sync)あり、さらにどちらにも属さない unmanaged なファ�
 1. ハーネスの振る舞い(model の既定 / permission / hooks 登録 / sandbox / plugin /
    statusLine 等の global preference)を変えたい →
    dotfiles の template を変更して PR。live の `~/.claude/settings.json` を直接編集
-   しない(managed-wins。`chezmoi apply` で戻る)。ただし template の `model` は file に無いときの
-   既定だけで、既存の machine で使う model は `/model` で選ぶ(live の `model` は apply で残る。#360)。
+   しない(managed-wins。`chezmoi apply` で戻る)。新しい session の model と effort は、
+   `.chezmoidata/profiles.yaml` の `claudeLaunchBaseline` を変えて PR(#539)。`/model` で変えても、次に
+   zsh から `claude` で始めた session は基準に戻る。apply で残る live の `model`(#360)が効くのは、起動のときに model を
+   明示せず、関数も基準の `--model` を足さないとき(足さない条件は [shell](shell.md#claude-の新しい-session-の基準539))。
 2. skill / 指示文 / hook スクリプトの中身を変えたい → agent-tools(herdr hook の body は herdr の
    release。手で編集しない — `herdr integration install` で上書きされる)。
 3. 参照先・個人 context を変えたい → ユーザー手書きファイル(agent は書き換えず、
