@@ -45,9 +45,9 @@ VS Code は未使用のため管理しない(#16。将来採用する場合の�
     profile のとき、絶対 path が 1 行だけ書かれているかを見る。path は表示せず、置き場にも触れない(#671・#662。
     [private-backup](private-backup.md) の「doctor」)。
   - git hook gates の shim(`~/.config/git-hook-gates/hooks/<stage>`。managed)は、`enableGitHookGates=true` で
-    `git-hook-gates` module が active な profile のとき、通常の file で実行できるものだけを読む。dispatcher を exec する
-    行があるかを、固定文字列の行の一致で見る。出すのは、上書きされたとみなした stage と読めなかった stage の名前と、
-    shim の path だけで、中身は表示しない(#615。[git-hook-gates](git-hook-gates.md) の「hook を入れる tool との衝突」)。
+    `git-hook-gates` module が active な profile のとき、通常の file で実行できるものだけを読む。shim の全体が
+    描画した形のままかを見る(条件は [git-hook-gates](git-hook-gates.md) の「doctor の shim の検査」)。出すのは、上書きされた
+    とみなした stage と読めなかった stage の名前と、shim の path だけで、中身は表示しない(#615・#646)。
   - Git identity の local file(`~/.config/git/<context>.gitconfig`)は、在るときに git が parse できるかと、
     `user.name` / `user.email` に値があるかだけを見る(#202。[git-identity](git-identity.md) の「検査」)。
     global の `core.hooksPath`・`core.excludesFile`・`credential.helper` などの照会は、repo の外(`/`)から行う(#767)。
