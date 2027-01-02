@@ -406,6 +406,68 @@ else
   status=1
 fi
 
+# The steps of docs/supply-chain-git.md that take the credential out, as the
+# doc writes them, under the managed config (#792): `die` refuses `git remote
+# set-url` on such a remote too. The repo is the one above, with a credential
+# in both url and pushurl. The first step prints no value.
+steps_doc="$DOTFILES_ROOT/docs/supply-chain-git.md"
+steps_repo="$fixture/src/personal/pushurl-demo"
+steps=()
+while IFS= read -r line; do
+  steps+=("$line")
+done < <(sed -n '/^## 検出された場合の対処$/,/^## /s/^ *\(git .*\)$/\1/p' "$steps_doc")
+# run_step TEXT REMOTE — one command of the doc with its placeholders filled
+# in, run by sh as if it were pasted. A placeholder is filled in with the
+# quotes the doc gives it, so one that lost them stays and fails here.
+run_step() {
+  local text="$1" value
+  value="$(shell_single_quote "$steps_repo")"
+  text="${text//"'<repo>'"/$value}"
+  value="$(shell_single_quote "$2")"
+  text="${text//"'<remote>'"/$value}"
+  text="${text//"'<credential を含まない URL>'"/'https://invalid.example/repo.git'}"
+  run_fixture sh -c "$text"
+}
+# A name git takes and the shell would read as something else: unquoted, it
+# is a syntax error, and without the parentheses it is the remote "team".
+steps_odd="team(qa)\$unset O'Brien"
+run_git "$steps_repo" config "remote.$steps_odd.url" "https://user:secret-placeholder@invalid.example/repo.git"
+run_git "$steps_repo" config "remote.$steps_odd.pushurl" "https://user:secret-placeholder@invalid.example/repo.git"
+if [[ "${#steps[@]}" -ne 3 ]]; then
+  fail "test failed: docs/supply-chain-git.md must hold the 3 commands that take a credential out, got ${#steps[@]}"
+  status=1
+else
+  steps_keys="$(run_step "${steps[0]}" origin 2>&1)" || steps_keys="exit $?: $steps_keys"
+  steps_want=""
+  for remote in origin "$steps_odd"; do
+    steps_want+=$'file:.git/config\tremote.'"$remote"$'.url\nfile:.git/config\tremote.'"$remote"$'.pushurl\n'
+  done
+  if [[ "$steps_keys"$'\n' == "$steps_want" ]]; then
+    ok "test passed: the documented first step names the keys and shows no value"
+  else
+    fail "test failed: the documented first step must print the file and key of each url and pushurl alone, got: $steps_keys"
+    status=1
+  fi
+  # Control: the managed config refuses the same command without the override.
+  steps_rc=0
+  run_git "$steps_repo" remote set-url origin https://invalid.example/repo.git >/dev/null 2>&1 || steps_rc=$?
+  # After url alone the remote is still flagged, for its pushurl.
+  steps_log=""
+  for remote in origin "$steps_odd"; do
+    run_step "${steps[1]}" "$remote" || steps_log+="url:$? "
+    fixture_remotes_with_credentials "$steps_repo" | grep -Fx -e "$remote" >/dev/null || steps_log+="pushurl-not-seen "
+    run_step "${steps[2]}" "$remote" || steps_log+="pushurl:$? "
+  done
+  steps_flagged="$(fixture_remotes_with_credentials "$steps_repo")"
+  steps_remotes="$(run_git "$steps_repo" remote)"
+  if [[ "$steps_rc" -eq 128 && -z "$steps_log" && -z "$steps_flagged" && "$steps_remotes" == $'origin\n'"$steps_odd" ]]; then
+    ok "test passed: the documented steps take the credential out of url and pushurl under the managed config, for a remote name with shell characters too"
+  else
+    fail "test failed: documented credential removal: without the override exit $steps_rc (expected 128), failed steps '$steps_log', still flagged '$steps_flagged' (expected none), remotes '$steps_remotes'"
+    status=1
+  fi
+fi
+
 # A URL kept only in a file the repo config includes is read too (#401):
 # `git config --local` leaves include.path off unless --includes is given.
 # The relative include path resolves next to .git/config.

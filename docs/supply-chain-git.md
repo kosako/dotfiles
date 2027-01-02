@@ -5,10 +5,12 @@
 ## 二段構え
 
 1. 予防: `transfer.credentialsInUrl = die`(`dot_gitconfig`)
-   - password 部を含む URL での fetch / push / clone を Git 自体が拒否する。
+   - password 部を含む URL での fetch / push / clone を Git 自体が拒否する。`git remote set-url` や
+     `git remote get-url` のように、設定済みの remote を読む command も拒否する。
 2. 検出: `doctor.sh` の remote URL scan(report-only)
    - すでに設定済みの remote URL に credential らしき userinfo(`scheme://user:password@host`)が残っていないかを検査する。
-   - `transfer.credentialsInUrl` は転送時にしか効かないため、設定済み remote の棚卸しは doctor が担当する。
+   - `transfer.credentialsInUrl` が効くのは、その remote を使う command を走らせたときだけなので、設定済み remote の
+     棚卸しは doctor が担当する。
 
 ## doctor の remote URL scan
 
@@ -23,11 +25,34 @@
 
 remote URL から credential を取り除き、credential helper(macOS keychain、`gh auth` など)に移す。
 
-```sh
-git -C <repo> remote set-url <remote> <credential を含まない URL>
-```
+`'<…>'` は、引用符を残して中だけを置き換える。remote の名前に記号があると、shell が別の名前に読み替えるため。値に `'` が
+あれば、そこは `'\''` と書く(`O'Brien` なら `'O'\''Brien'`)。
 
-この操作は手動で行う。script からは実行しない。
+1. どの file のどの key に URL があるかを見る。値は出ない。`remote.<remote>.url` と `remote.<remote>.pushurl` を探す。
+
+   ```sh
+   git -C '<repo>' config --local --includes --show-origin --name-only --get-regexp '^remote\..*\.(url|pushurl)$'
+   ```
+
+2. `url` を、credential を含まない URL に置き換える。managed な設定の `die` は、credential の入った remote を直す
+   command も断るので、この command だけ `allow` にする(#792)。
+
+   ```sh
+   git -c transfer.credentialsInUrl=allow -C '<repo>' remote set-url '<remote>' '<credential を含まない URL>'
+   ```
+
+3. 1 に `pushurl` があれば、それも置き換える。`url` だけを直しても、`pushurl` の credential は残る。
+
+   ```sh
+   git -c transfer.credentialsInUrl=allow -C '<repo>' remote set-url --push '<remote>' '<credential を含まない URL>'
+   ```
+
+4. `doctor.sh` をもう一度走らせ、その remote の警告が消えたことを見る。
+
+1 に `.git/config` 以外の file が出たときと、同じ key が 2 回以上出たときは、`set-url` では直しきれない。1 に出た file を
+手で直す。
+この操作は手動で行う。script からは実行しない。手順の command は `scripts/test-gitconfig.sh` が managed な設定の下で
+走らせて見る。
 
 ## 対象外
 
